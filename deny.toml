@@ -3,6 +3,14 @@ targets = [{ triple = "x86_64-pc-windows-msvc" }]
 
 [advisories]
 yanked = "deny"
+# Accepted, not fixed. Both advisories are "unmaintained" notices rather than
+# vulnerabilities, and RustSec offers no safe upgrade for either. chrono and chrono-tz
+# are direct dependencies of the clock widget, and there is no drop-in replacement,
+# so revisit this when a successor lands or the widget moves to another date library.
+ignore = [
+  "RUSTSEC-2026-0543", # chrono is unmaintained
+  "RUSTSEC-2026-0555", # chrono-tz is unmaintained
+]
 
 [licenses]
 allow = [
