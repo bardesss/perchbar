@@ -1944,6 +1944,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn check_updates_off_saves_automatic_as_off() {
+        let rig = Rig::start();
+        rig.state.set_auto_update(true).unwrap();
+        rig.state.set_check_updates(false).unwrap();
+        // The file itself: `prefs::load` would hide a leftover true.
+        let text = std::fs::read_to_string(rig.dir.path().join("app.json")).unwrap();
+        let raw: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(raw["checkUpdates"], false);
+        assert_eq!(raw["autoUpdate"], false);
+    }
+
+    #[tokio::test]
+    async fn an_update_setting_that_cannot_be_saved_is_an_error() {
+        let rig = Rig::start();
+        // A folder where the temporary file goes makes every save fail.
+        std::fs::create_dir(rig.dir.path().join("app.json.tmp")).unwrap();
+        for result in [
+            rig.state.set_check_updates(false),
+            rig.state.set_auto_update(true),
+        ] {
+            assert_eq!(
+                result.unwrap_err().message,
+                "Cannot save the update setting"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn update_settings_keep_the_other_preferences() {
         let rig = Rig::start();
         rig.state.set_edge_offset(12).unwrap();
