@@ -645,7 +645,7 @@ impl State {
     /// The room the strip has on the taskbar now.
     fn limits(&self, info: &TaskbarInfo) -> Limits {
         let rects: Vec<RECT> = self.neighbours.iter().map(|n| n.rect).collect();
-        placement::limits(info, &rects, self.tray_offset)
+        placement::limits(info, &rects, self.tray_offset, 0)
     }
 
     fn render_key(&self, info: &TaskbarInfo) -> RenderKey {

@@ -304,6 +304,17 @@ mod tests {
     }
 
     #[test]
+    fn bad_tray_offset_does_not_count_as_a_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        for bad in ["-5", "1.5", "\"10\"", "null"] {
+            let json = format!(r#"{{"autostart": false, "trayOffset": {bad}}}"#);
+            std::fs::write(&path, json).unwrap();
+            assert_eq!(load(&path), Some(prefs(false)), "{bad}");
+        }
+    }
+
+    #[test]
     fn first_run_turns_autostart_on() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");

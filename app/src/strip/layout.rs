@@ -404,6 +404,11 @@ fn plus_width(count: usize, m: &dyn Measure) -> f32 {
     m.text_width(&plus_text(count), TextSize::Normal) + PLUS_N_PAD_DIP
 }
 
+/// The width in DIPs the strip needs to show every slot.
+pub fn full_width(_model: &StripModel, _m: &dyn Measure) -> f32 {
+    0.0
+}
+
 pub fn layout(
     model: &StripModel,
     rot: &RotationState,
@@ -680,6 +685,19 @@ mod tests {
         assert_eq!(l.items[0].x_dip, 0.0);
         assert_eq!(l.width_dip, 85.0);
         assert!(l.overflow.is_empty());
+    }
+
+    #[test]
+    fn full_width_is_the_width_with_room_to_spare() {
+        for m in [
+            model(vec![]),
+            model(vec![btc("s1")]),
+            model(vec![btc("s1"), btc("s2"), btc("s3")]),
+        ] {
+            let full = full_width(&m, &Fake);
+            assert_eq!(full, run(&m, 5000.0).width_dip);
+            assert!(run(&m, full).overflow.is_empty());
+        }
     }
 
     #[test]

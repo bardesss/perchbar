@@ -77,7 +77,12 @@ pub fn is_neighbour(rect: &RECT, taskbar: &RECT) -> bool {
 /// (`neighbours`) leave free, less the user's `offset_dip` on the right.
 /// Neighbours beside the tray push the right limit left, one after another.
 /// One further away becomes the left limit instead.
-pub fn limits(info: &TaskbarInfo, neighbours: &[RECT], offset_dip: u32) -> Limits {
+pub fn limits(
+    info: &TaskbarInfo,
+    neighbours: &[RECT],
+    offset_dip: u32,
+    _needed_px: i32,
+) -> Limits {
     let near = scaled(NEIGHBOUR_GAP_DIP, info.scale());
     let mut right = info.tray_left;
     // Ends: `right` gets smaller every time, and there are finitely many.
@@ -117,10 +122,8 @@ pub fn compute(
 /// Pixels the strip may use between the limits.
 pub fn available_px(info: &TaskbarInfo, limits: &Limits) -> i32 {
     let scale = info.scale();
-    let free = limits.right
-        - limits.left
-        - scaled(APP_GAP_DIP, scale)
-        - scaled(TRAY_GAP_DIP, scale);
+    let free =
+        limits.right - limits.left - scaled(APP_GAP_DIP, scale) - scaled(TRAY_GAP_DIP, scale);
     free.max(0)
 }
 
@@ -303,7 +306,7 @@ mod tests {
 
     /// The limits with no neighbours and no offset.
     fn free(i: &TaskbarInfo) -> Limits {
-        limits(i, &[], 0)
+        limits(i, &[], 0, 0)
     }
 
     #[test]
@@ -315,7 +318,7 @@ mod tests {
     #[test]
     fn neighbour_at_the_tray_moves_the_right_limit() {
         let i = info(1700, 1100, 96, false);
-        let l = limits(&i, &[row(1500, 1698)], 0);
+        let l = limits(&i, &[row(1500, 1698)], 0, 200);
         assert_eq!((l.left, l.right), (1100, 1500));
         assert_eq!(compute(&i, &l, 200), Some((1298, 0, 200, 48)));
         assert_eq!(available_px(&i, &l), 390);
@@ -325,49 +328,78 @@ mod tests {
     fn neighbours_in_a_row_chain_in_any_order() {
         let i = info(1700, 1100, 96, false);
         let (near, far) = (row(1500, 1698), row(1400, 1498));
-        assert_eq!(limits(&i, &[near, far], 0).right, 1400);
-        assert_eq!(limits(&i, &[far, near], 0).right, 1400);
+        assert_eq!(limits(&i, &[near, far], 0, 200).right, 1400);
+        assert_eq!(limits(&i, &[far, near], 0, 200).right, 1400);
     }
 
     #[test]
     fn neighbour_overlapping_the_tray_edge_counts() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(limits(&i, &[row(1600, 1750)], 0).right, 1600);
+        assert_eq!(limits(&i, &[row(1600, 1750)], 0, 200).right, 1600);
     }
 
     #[test]
     fn detached_neighbour_raises_the_left_limit() {
         let i = info(1700, 1100, 96, false);
-        let l = limits(&i, &[row(1200, 1400)], 0);
+        let l = limits(&i, &[row(1200, 1400)], 0, 200);
         assert_eq!((l.left, l.right), (1400, 1700));
+    }
+
+    #[test]
+    fn strip_goes_past_a_neighbour_when_the_gap_is_too_narrow() {
+        // 205 pixels beside the tray hold 195 of strip.
+        let i = info(1700, 1100, 96, false);
+        let n = [row(1400, 1495)];
+        let l = limits(&i, &n, 0, 195);
+        assert_eq!((l.left, l.right), (1495, 1700));
+        let l = limits(&i, &n, 0, 196);
+        assert_eq!((l.left, l.right), (1100, 1400));
+    }
+
+    #[test]
+    fn strip_that_fits_nowhere_gets_the_widest_gap() {
+        let i = info(1700, 1100, 96, false);
+        let l = limits(&i, &[row(1300, 1400)], 0, 900);
+        assert_eq!((l.left, l.right), (1400, 1700));
+        let l = limits(&i, &[row(1500, 1600)], 0, 900);
+        assert_eq!((l.left, l.right), (1100, 1500));
+    }
+
+    #[test]
+    fn offset_moves_the_strip_past_a_detached_neighbour() {
+        let i = info(1700, 1100, 96, false);
+        let l = limits(&i, &[row(1400, 1500)], 0, 180);
+        assert_eq!((l.left, l.right), (1500, 1700));
+        let l = limits(&i, &[row(1400, 1500)], 50, 180);
+        assert_eq!((l.left, l.right), (1100, 1350));
     }
 
     #[test]
     fn neighbour_left_of_the_buttons_changes_nothing() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(limits(&i, &[row(0, 300)], 0), free(&i));
+        assert_eq!(limits(&i, &[row(0, 300)], 0, 200), free(&i));
     }
 
     #[test]
     fn neighbour_distance_scales_with_dpi() {
         // 16 DIP is 24 pixels at 150%.
         let i = info(1700, 1100, 144, false);
-        assert_eq!(limits(&i, &[row(1500, 1676)], 0).right, 1500);
-        assert_eq!(limits(&i, &[row(1500, 1675)], 0).right, 1700);
+        assert_eq!(limits(&i, &[row(1500, 1676)], 0, 0).right, 1500);
+        assert_eq!(limits(&i, &[row(1500, 1675)], 0, 0).right, 1700);
     }
 
     #[test]
     fn offset_scales_and_applies_after_neighbours() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(limits(&i, &[row(1500, 1698)], 100).right, 1400);
+        assert_eq!(limits(&i, &[row(1500, 1698)], 100, 200).right, 1400);
         let i = info(1700, 1100, 144, false);
-        assert_eq!(limits(&i, &[], 100).right, 1550);
+        assert_eq!(limits(&i, &[], 100, 200).right, 1550);
     }
 
     #[test]
     fn offset_beyond_the_free_space_leaves_nothing() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(available_px(&i, &limits(&i, &[], 2000)), 0);
+        assert_eq!(available_px(&i, &limits(&i, &[], 2000, 200)), 0);
     }
 
     #[test]
