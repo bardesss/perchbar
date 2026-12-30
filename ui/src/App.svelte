@@ -272,8 +272,11 @@
   aside {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    /* The list keeps room for two whole widgets. */
-    grid-template-rows: auto minmax(116px, 1fr) auto minmax(0, auto);
+    /*
+     * The list keeps room for two whole widgets, and for one when the window is
+     * low in CSS pixels (large Windows text), so the settings keep room too.
+     */
+    grid-template-rows: auto minmax(clamp(56px, 23vh, 116px), 1fr) auto minmax(0, auto);
     min-height: 0;
   }
 
@@ -296,6 +299,16 @@
 
   .add {
     padding: 8px 12px 12px;
+  }
+
+  @media (max-height: 360px) {
+    h1 {
+      padding-block: 8px 4px;
+    }
+
+    .add {
+      padding-block: 4px 8px;
+    }
   }
 
   main {

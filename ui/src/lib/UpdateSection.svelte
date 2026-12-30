@@ -26,7 +26,7 @@
 
   // Why a button did not work, and why a switch could not be saved.
   let error: string | null = $state(null);
-  let switchError: string | null = $state(null);
+  let switchError: { which: "check" | "auto"; message: string } | null = $state(null);
   // The switch that is being saved.
   let saving: "check" | "auto" | null = $state(null);
   // What the user asked for here, until its answer is in `update`.
@@ -43,11 +43,12 @@
         : null,
   );
 
-  // A new version stands out; without one the line stays quiet.
+  // A new version stands out, also while it downloads and installs; without
+  // one the line stays quiet. Not so while an answer is being waited for.
   const tone = $derived(
     update.phase === "error" && !busy
       ? "field-error"
-      : !busy && ["available", "downloading", "installing"].includes(update.phase)
+      : !(asking && !running) && ["available", "downloading", "installing"].includes(update.phase)
         ? "news"
         : "muted",
   );
@@ -112,7 +113,7 @@
     try {
       await (which === "check" ? setCheckUpdates : setAutoUpdate)(box.checked);
     } catch (err) {
-      switchError = (err as CommandError).message;
+      switchError = { which, message: (err as CommandError).message };
     }
     // Show what is saved now, whichever way it went.
     await onchanged();
@@ -186,7 +187,7 @@
       </button>
     {/if}
     {#if offerNotes}
-      <button type="button" class="btn" onclick={openNotes}>Release notes</button>
+      <button type="button" class="btn notes" onclick={openNotes}>Release notes</button>
     {/if}
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
@@ -198,10 +199,14 @@
       type="checkbox"
       role="switch"
       checked={checkUpdates}
+      aria-describedby={switchError?.which === "check" ? "check-updates-error" : undefined}
       aria-busy={saving === "check"}
       onchange={(e) => toggle("check", e)}
     />
   </div>
+  {#if switchError?.which === "check"}
+    <p id="check-updates-error" class="field-error" role="alert">{switchError.message}</p>
+  {/if}
   <div class="row">
     <label for="auto-update">Install updates automatically</label>
     <input
@@ -211,7 +216,12 @@
       role="switch"
       checked={autoUpdate}
       disabled={!checkUpdates}
-      aria-describedby={checkUpdates ? undefined : "auto-update-note"}
+      aria-describedby={[
+        checkUpdates ? "" : "auto-update-note",
+        switchError?.which === "auto" ? "auto-update-error" : "",
+      ]
+        .join(" ")
+        .trim() || undefined}
       aria-busy={saving === "auto"}
       onchange={(e) => toggle("auto", e)}
     />
@@ -219,7 +229,9 @@
   {#if !checkUpdates}
     <p id="auto-update-note" class="muted">Turn on the daily check to use this.</p>
   {/if}
-  {#if switchError}<p class="field-error" role="alert">{switchError}</p>{/if}
+  {#if switchError?.which === "auto"}
+    <p id="auto-update-error" class="field-error" role="alert">{switchError.message}</p>
+  {/if}
 </div>
 
 <style>
@@ -252,8 +264,20 @@
     gap: 8px;
   }
 
+  /*
+   * Check for updates keeps its own width in every state, so Install does not
+   * appear where it was just clicked: that one takes the rest of the row.
+   */
   .buttons .btn {
+    flex: none;
+  }
+
+  .buttons .accent {
     flex: 1 1 auto;
+  }
+
+  .buttons .notes {
+    flex: 1 0 100%;
   }
 
   /* The version with its status under it, and What's new beside them. */

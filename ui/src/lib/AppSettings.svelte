@@ -218,7 +218,7 @@
       </div>
     {/if}
   </div>
-  <div class="card" role="group" aria-label="Perchbar">
+  <div class="card">
     <div class="buttons">
       <button type="button" class="btn" onclick={() => atBottom(openLogFolder)}>
         Open log folder

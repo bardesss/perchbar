@@ -487,6 +487,11 @@
     min-width: 28px;
   }
 
+  /* They touch the edge of the list, which would cut a ring around them off. */
+  .move .btn:focus-visible {
+    outline-offset: -2px;
+  }
+
   .menu {
     display: grid;
     gap: 2px;

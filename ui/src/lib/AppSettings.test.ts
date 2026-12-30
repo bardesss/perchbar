@@ -597,10 +597,12 @@ test.each(BOTTOM)("an error of %s shows below those buttons", async (name) => {
   expect(inOrder(button("Quit Perchbar"), alert)).toBe(true);
 });
 
-test("an error of Start with Windows shows below its switch", async () => {
+test("an error of Start with Windows stays with its switch, apart from the bottom", async () => {
   const { user, autostart, side } = await mount(refuse("No luck"));
   await user.click(autostart);
-  expect(inOrder(autostart, await screen.findByRole("alert"), side)).toBe(true);
+  const alert = await screen.findByRole("alert");
+  expect(screen.getByRole("group", { name: "Taskbar" }).contains(alert)).toBe(true);
+  expect(inOrder(autostart, alert, side)).toBe(true);
 });
 
 test("a refused check shows why below its button, which stays where it was", async () => {
@@ -609,20 +611,25 @@ test("a refused check shows why below its button, which stays where it was", asy
   expect(inOrder(checkButton(), await screen.findByRole("alert"), daily())).toBe(true);
 });
 
-test("a switch that cannot be saved shows why below the switches", async () => {
+test.each([
+  ["Check for updates daily", daily, () => automatic()],
+  ["Install updates automatically", () => automatic(), () => button("Open log folder")],
+])("why %s cannot be saved shows under it", async (_, box, next) => {
   const { user } = await mount(refuse("Disk full"));
-  await user.click(daily());
-  expect(inOrder(automatic(), await screen.findByRole("alert"), button("Open log folder"))).toBe(true);
+  await user.click(box());
+  const alert = await screen.findByRole("alert");
+  expect(inOrder(box(), alert, next())).toBe(true);
+  expect(box().getAttribute("aria-describedby")).toBe(alert.id);
 });
 
-test("the settings are in three named groups", async () => {
+test("the settings are in groups, named where the section's name is not enough", async () => {
   await mount();
   const group = (name: string) => screen.getByRole("group", { name });
   expect(group("Taskbar").contains(screen.getByLabelText("Extra space at the edge"))).toBe(true);
   expect(group("Updates").contains(screen.getByText("Version 1.2.3"))).toBe(true);
   expect(group("Updates").contains(automatic())).toBe(true);
-  expect(group("Perchbar").contains(button("Quit Perchbar"))).toBe(true);
-  expect(screen.getAllByRole("group")).toHaveLength(3);
+  // The card with the two buttons has no name of its own: the section's is enough.
+  expect(screen.getAllByRole("group")).toHaveLength(2);
 });
 
 test("every button has the same style, and only installing stands out", async () => {
@@ -639,4 +646,12 @@ test("a new version is not told in the quiet grey", async () => {
   saved.update = LATEST;
   await onchanged();
   expect(screen.getByText("You have the latest version.").classList.contains("muted")).toBe(true);
+});
+
+test.each([
+  ["downloading", "Downloading 0.5.0"],
+  ["installing", "Installing 0.5.0. Perchbar restarts by itself."],
+] as const)("while %s the status is not told in the quiet grey", async (phase, text) => {
+  await mount(undefined, { update: { ...AVAILABLE, phase } });
+  expect(screen.getByText(text).classList.contains("muted")).toBe(false);
 });
