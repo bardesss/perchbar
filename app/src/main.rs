@@ -87,9 +87,9 @@ fn main() {
     } = setup::boot(&paths::data_dir());
 
     let (tx, rx) = mpsc::channel();
-    let tray_offset = prefs::load(&paths::prefs_file()).map_or(0, |p| p.tray_offset);
+    let edge_offset = prefs::load(&paths::prefs_file()).map_or(0, |p| p.edge_offset);
     // The strip reads it before it first shows.
-    let _ = tx.send(StripEvent::TrayOffset(tray_offset));
+    let _ = tx.send(StripEvent::EdgeOffset(edge_offset));
     let offset_tx = tx.clone();
     let publish_tx = tx.clone();
     let (bridge, bridge_rx) = StateBridge::new();
@@ -118,7 +118,7 @@ fn main() {
         autostart,
         paths::data_dir(),
         Box::new(move |dip| {
-            let _ = offset_tx.send(StripEvent::TrayOffset(dip));
+            let _ = offset_tx.send(StripEvent::EdgeOffset(dip));
             strip::wake();
         }),
     );

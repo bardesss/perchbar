@@ -162,7 +162,7 @@ struct State {
     /// Other apps' widgets on the taskbar, as of the last tick.
     neighbours: Vec<Neighbour>,
     /// Extra room to leave next to the tray, in DIPs.
-    tray_offset: u32,
+    edge_offset: u32,
     /// Width of the strip with every slot shown, in DIPs.
     full_width: f32,
     /// The limits of the last refresh.
@@ -335,7 +335,7 @@ fn setup(
             palette,
             info: None,
             neighbours: Vec::new(),
-            tray_offset: 0,
+            edge_offset: 0,
             full_width: 0.0,
             limits: None,
             layout: StripLayout::default(),
@@ -387,7 +387,7 @@ impl State {
         loop {
             match self.rx.try_recv() {
                 Ok(StripEvent::Model(m)) => latest = Some(m),
-                Ok(StripEvent::TrayOffset(dip)) => offset = Some(dip),
+                Ok(StripEvent::EdgeOffset(dip)) => offset = Some(dip),
                 Ok(StripEvent::Quit) | Err(TryRecvError::Disconnected) => {
                     self.quit();
                     return;
@@ -395,8 +395,8 @@ impl State {
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if let Some(dip) = offset.filter(|&dip| dip != self.tray_offset) {
-            self.tray_offset = dip;
+        if let Some(dip) = offset.filter(|&dip| dip != self.edge_offset) {
+            self.edge_offset = dip;
             self.refresh();
         }
         if let Some(m) = latest {
@@ -654,7 +654,7 @@ impl State {
     fn limits(&self, info: &TaskbarInfo) -> Limits {
         let rects: Vec<RECT> = self.neighbours.iter().map(|n| n.rect).collect();
         let needed = (self.full_width * info.scale()).ceil() as i32;
-        placement::limits(info, &rects, self.tray_offset, needed)
+        placement::limits(info, &rects, self.edge_offset, needed)
     }
 
     fn render_key(&self, info: &TaskbarInfo, limits: &Limits) -> RenderKey {

@@ -133,7 +133,7 @@
     {#if view}
       <AppSettings
         autostart={view.autostart}
-        trayOffset={view.trayOffset}
+        edgeOffset={view.edgeOffset}
         version={view.version}
         onchanged={refresh}
       />

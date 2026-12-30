@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Largest `tray_offset`, in DIPs.
-pub const TRAY_OFFSET_MAX: u32 = 2000;
+/// Largest `edge_offset`, in DIPs.
+pub const EDGE_OFFSET_MAX: u32 = 2000;
 
 /// Preferences of the app itself, as opposed to its widgets. A field added
 /// later needs a serde default: a file that does not load counts as a first
@@ -17,14 +17,14 @@ pub struct AppPrefs {
     pub autostart: bool,
     /// Extra room to leave next to the tray, in DIPs.
     #[serde(default, deserialize_with = "lenient_offset")]
-    pub tray_offset: u32,
+    pub edge_offset: u32,
 }
 
 /// Anything but a whole number counts as 0, so a bad value never makes the
 /// whole file unreadable. Values over the maximum become the maximum.
 fn lenient_offset<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let n = serde_json::Value::deserialize(d)?.as_u64().unwrap_or(0);
-    Ok(n.min(TRAY_OFFSET_MAX.into()) as u32)
+    Ok(n.min(EDGE_OFFSET_MAX.into()) as u32)
 }
 
 /// Reads `app.json`. None when it is missing or corrupt.
@@ -74,7 +74,7 @@ pub fn startup(prefs_path: &Path, autostart: &dyn Autostart, exe: &Path) -> AppP
         None => {
             let prefs = AppPrefs {
                 autostart: true,
-                tray_offset: 0,
+                edge_offset: 0,
             };
             apply_on(autostart, exe);
             if let Err(e) = save(prefs_path, &prefs) {
@@ -284,7 +284,7 @@ mod tests {
     fn prefs(autostart: bool) -> AppPrefs {
         AppPrefs {
             autostart,
-            tray_offset: 0,
+            edge_offset: 0,
         }
     }
 
@@ -299,21 +299,21 @@ mod tests {
     }
 
     #[test]
-    fn tray_offset_is_kept_within_its_maximum() {
+    fn edge_offset_is_kept_within_its_maximum() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
-        std::fs::write(&path, r#"{"autostart": true, "trayOffset": 120}"#).unwrap();
-        assert_eq!(load(&path).unwrap().tray_offset, 120);
-        std::fs::write(&path, r#"{"autostart": true, "trayOffset": 9999}"#).unwrap();
-        assert_eq!(load(&path).unwrap().tray_offset, TRAY_OFFSET_MAX);
+        std::fs::write(&path, r#"{"autostart": true, "edgeOffset": 120}"#).unwrap();
+        assert_eq!(load(&path).unwrap().edge_offset, 120);
+        std::fs::write(&path, r#"{"autostart": true, "edgeOffset": 9999}"#).unwrap();
+        assert_eq!(load(&path).unwrap().edge_offset, EDGE_OFFSET_MAX);
     }
 
     #[test]
-    fn bad_tray_offset_does_not_count_as_a_first_run() {
+    fn bad_edge_offset_does_not_count_as_a_first_run() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
         for bad in ["-5", "1.5", "\"10\"", "null"] {
-            let json = format!(r#"{{"autostart": false, "trayOffset": {bad}}}"#);
+            let json = format!(r#"{{"autostart": false, "edgeOffset": {bad}}}"#);
             std::fs::write(&path, json).unwrap();
             assert_eq!(load(&path), Some(prefs(false)), "{bad}");
         }

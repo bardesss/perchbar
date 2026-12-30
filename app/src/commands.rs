@@ -64,7 +64,7 @@ impl std::error::Error for CommandError {}
 pub type CommandResult<T> = Result<T, CommandError>;
 
 /// Told about a new tray offset, in DIPs. Must not block.
-pub type OnTrayOffset = Box<dyn Fn(u32) + Send + Sync>;
+pub type OnEdgeOffset = Box<dyn Fn(u32) + Send + Sync>;
 
 /// Shared state behind the commands (Tauri managed state).
 pub struct AppState {
@@ -81,7 +81,7 @@ pub struct AppState {
     registry: Mutex<Registry>,
     /// Held while `app.json` is read, changed and written.
     prefs_lock: Mutex<()>,
-    on_tray_offset: OnTrayOffset,
+    on_edge_offset: OnEdgeOffset,
 }
 
 /// What `approvals.json` and `local.json` hold, kept in step with them.
@@ -228,7 +228,7 @@ pub struct StateView {
     pub order: Vec<String>,
     pub autostart: bool,
     /// Extra room next to the tray, in DIPs.
-    pub tray_offset: u32,
+    pub edge_offset: u32,
     pub version: String,
     pub log_folder: String,
 }
@@ -370,7 +370,7 @@ impl AppState {
         logbook: LogBook,
         autostart: Arc<dyn Autostart + Send + Sync>,
         data_dir: PathBuf,
-        on_tray_offset: OnTrayOffset,
+        on_edge_offset: OnEdgeOffset,
     ) -> AppState {
         AppState {
             sched,
@@ -396,7 +396,7 @@ impl AppState {
                 }
             }),
             prefs_lock: Mutex::new(()),
-            on_tray_offset,
+            on_edge_offset,
             data_dir,
         }
     }
@@ -586,7 +586,7 @@ impl AppState {
             groups: data.groups,
             order: data.order,
             autostart: self.autostart.enabled(),
-            tray_offset: prefs::load(&self.prefs_file()).map_or(0, |p| p.tray_offset),
+            edge_offset: prefs::load(&self.prefs_file()).map_or(0, |p| p.edge_offset),
             version: env!("CARGO_PKG_VERSION").to_string(),
             log_folder: self.log_folder().display().to_string(),
         })
@@ -831,15 +831,15 @@ impl AppState {
     }
 
     /// Saves the extra room next to the tray and moves the strip.
-    pub fn set_tray_offset(&self, dip: u32) -> CommandResult<()> {
-        if dip > prefs::TRAY_OFFSET_MAX {
+    pub fn set_edge_offset(&self, dip: u32) -> CommandResult<()> {
+        if dip > prefs::EDGE_OFFSET_MAX {
             return Err(CommandError::new("Use a whole number from 0 to 2000"));
         }
         // Held until the strip is told, so it hears the last saved value last.
         let guard = self.lock_prefs();
-        self.edit_prefs(&guard, |p| p.tray_offset = dip)
+        self.edit_prefs(&guard, |p| p.edge_offset = dip)
             .map_err(|_| CommandError::new("Cannot save the space next to the tray"))?;
-        (self.on_tray_offset)(dip);
+        (self.on_edge_offset)(dip);
         Ok(())
     }
 
@@ -856,7 +856,7 @@ impl AppState {
         let path = self.prefs_file();
         let mut prefs = prefs::load(&path).unwrap_or_else(|| AppPrefs {
             autostart: self.autostart.enabled(),
-            tray_offset: 0,
+            edge_offset: 0,
         });
         change(&mut prefs);
         prefs::save(&path, &prefs)
@@ -1270,8 +1270,8 @@ pub mod ipc {
     }
 
     #[tauri::command(async)]
-    pub fn set_tray_offset(state: State<'_, AppState>, dip: u32) -> CommandResult<()> {
-        state.set_tray_offset(dip)
+    pub fn set_edge_offset(state: State<'_, AppState>, dip: u32) -> CommandResult<()> {
+        state.set_edge_offset(dip)
     }
 
     #[tauri::command(async)]
@@ -1775,29 +1775,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tray_offset_is_saved_applied_and_survives_autostart() {
+    async fn edge_offset_is_saved_applied_and_survives_autostart() {
         let rig = Rig::start();
-        rig.state.set_tray_offset(120).unwrap();
+        rig.state.set_edge_offset(120).unwrap();
         assert_eq!(*rig.offsets.lock().unwrap(), [120]);
         rig.state.set_autostart(false).unwrap();
-        assert_eq!(rig.state.get_state().unwrap().tray_offset, 120);
+        assert_eq!(rig.state.get_state().unwrap().edge_offset, 120);
     }
 
     #[tokio::test]
-    async fn tray_offset_does_not_change_autostart() {
+    async fn edge_offset_does_not_change_autostart() {
         let rig = Rig::start();
         rig.state.set_autostart(false).unwrap();
-        rig.state.set_tray_offset(5).unwrap();
+        rig.state.set_edge_offset(5).unwrap();
         let prefs = prefs::load(&rig.dir.path().join("app.json")).unwrap();
         assert!(!prefs.autostart);
     }
 
     #[tokio::test]
-    async fn tray_offset_over_the_maximum_is_refused() {
+    async fn edge_offset_over_the_maximum_is_refused() {
         let rig = Rig::start();
-        assert!(rig.state.set_tray_offset(2001).is_err());
+        assert!(rig.state.set_edge_offset(2001).is_err());
         assert!(rig.offsets.lock().unwrap().is_empty());
-        assert_eq!(rig.state.get_state().unwrap().tray_offset, 0);
+        assert_eq!(rig.state.get_state().unwrap().edge_offset, 0);
     }
 
     #[tokio::test]

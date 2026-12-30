@@ -1,17 +1,17 @@
 <script lang="ts">
   // The "Perchbar" section: Start with Windows, the space next to the
   // tray, version, log folder.
-  import { openLogFolder, setAutostart, setTrayOffset, type CommandError } from "../api";
+  import { openLogFolder, setAutostart, setEdgeOffset, type CommandError } from "../api";
   import { OFFSET_MAX, parseOffset } from "./offset";
 
   interface Props {
     autostart: boolean;
-    trayOffset: number;
+    edgeOffset: number;
     version: string;
     onchanged: () => Promise<void>;
   }
 
-  let { autostart, trayOffset, version, onchanged }: Props = $props();
+  let { autostart, edgeOffset, version, onchanged }: Props = $props();
 
   let error: string | null = $state(null);
   let busy = $state(false);
@@ -48,9 +48,9 @@
       return;
     }
     offsetError = null;
-    if (dip !== trayOffset) {
+    if (dip !== edgeOffset) {
       try {
-        await setTrayOffset(dip);
+        await setEdgeOffset(dip);
       } catch (err) {
         offsetError = (err as CommandError).message;
         return;
@@ -87,17 +87,17 @@
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="row">
-    <label for="tray-offset">Space next to the tray</label>
+    <label for="edge-offset">Space next to the tray</label>
     <input
-      id="tray-offset"
+      id="edge-offset"
       class="input offset"
       type="text"
       inputmode="numeric"
       autocomplete="off"
       spellcheck="false"
-      value={draft ?? String(trayOffset)}
+      value={draft ?? String(edgeOffset)}
       aria-invalid={offsetError ? "true" : undefined}
-      aria-describedby={offsetError ? "tray-offset-hint tray-offset-error" : "tray-offset-hint"}
+      aria-describedby={offsetError ? "edge-offset-hint edge-offset-error" : "edge-offset-hint"}
       oninput={(e) => (draft = e.currentTarget.value)}
       onblur={commitOffset}
       onkeydown={(e) => {
@@ -105,10 +105,10 @@
       }}
     />
   </div>
-  <p id="tray-offset-hint" class="muted hint">
+  <p id="edge-offset-hint" class="muted hint">
     Perchbar already makes room for other widgets. Only needed if one still overlaps.
   </p>
-  {#if offsetError}<p id="tray-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
+  {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row">
     <span class="muted">{version ? `Version ${version}` : ""}</span>
     <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
