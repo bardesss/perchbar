@@ -10,7 +10,7 @@ Perchbar itself contacts only GitHub, to look for a new version. Widgets contact
 
 ### Looking for a new version
 
-- Perchbar asks GitHub (`github.com`) once a day for the newest version. If that fails, it may try again an hour later.
+- Perchbar asks GitHub (`github.com`) once a day for the newest version. GitHub passes that on to one of its download servers, such as `release-assets.githubusercontent.com`. If a check fails, Perchbar may try again an hour later.
 - GitHub sees your IP address, which file Perchbar asks for (`latest.json`), and the name and version of the part that asks, `tauri-plugin-updater`. The request does not say which version of Perchbar you have, and it holds nothing about you, your PC or your widgets. What GitHub does with this is up to its own privacy policy.
 - GitHub counts how often each file of a release is downloaded, and everyone can see that number, also the maker of Perchbar. It does not show who downloaded the file.
 - To stop this, turn off **Check for updates daily** in the settings window. The button **Check for updates** there asks GitHub at any time, also when the daily check is off. **Release notes** opens a page on GitHub in your browser.

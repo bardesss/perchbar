@@ -280,7 +280,30 @@ test("a second click during a check does not check again", async () => {
   saves[0].finish();
   await screen.findByText("You have the latest version.");
   expect(checkButton().disabled).toBe(false);
+});
+
+test("the button gets the focus back after a check", async () => {
+  const { saves, save } = held();
+  const { user } = await mount(save);
+  await user.click(checkButton());
+  expect(checkButton().disabled).toBe(true);
+  // Chromium does this to a button that becomes disabled; jsdom does not.
+  checkButton().blur();
+  expect(document.activeElement).toBe(document.body);
+  saves[0].finish();
+  await waitFor(() => expect(checkButton().disabled).toBe(false));
   expect(document.activeElement).toBe(checkButton());
+});
+
+test("a check leaves the focus where the user moved it", async () => {
+  const { saves, save } = held();
+  const { user, offset } = await mount(save);
+  await user.click(checkButton());
+  checkButton().blur();
+  offset.focus();
+  saves[0].finish();
+  await waitFor(() => expect(checkButton().disabled).toBe(false));
+  expect(document.activeElement).toBe(offset);
 });
 
 test("the button is disabled while the daily check runs", async () => {
