@@ -1,0 +1,35 @@
+# Changelog
+
+What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- Perchbar for ARM64, as an installer and a portable exe.
+- A setting to put the widgets on the left side of the taskbar instead of next to the tray.
+- Support for a taskbar on the left or right edge of the screen. The widgets are stacked there.
+- A setting for extra space at the edge.
+- A **Quit Perchbar** button in the settings window.
+
+### Changed
+
+- Starting Perchbar while it is already running opens the settings window.
+
+### Fixed
+
+- Perchbar no longer covers the taskbar widgets of other apps. It looks for a free spot and moves along when those widgets change ([#22](https://github.com/bardesss/perchbar/issues/22)).
+- Tooltips are centered on their widget and stay on the screen.
+
+## [0.2.0] - 2026-11-14
+
+### Added
+
+- Widgets on the Windows 11 taskbar that follow the theme and the display scaling. What does not fit folds into "+N".
+- Two widgets: Bitcoin price and World clock.
+- A settings window to add, configure, reorder, group and hide widgets.
+- Your own widgets, each running in a sandbox that only reaches the websites it declares.
+- Start with Windows.
+
+[0.3.0]: https://github.com/bardesss/perchbar/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/bardesss/perchbar/releases/tag/v0.2.0
