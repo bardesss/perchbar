@@ -1,8 +1,9 @@
-<p align="center">
-  <img src="app/icons/icon.png" width="96" alt="Perchbar icon">
-</p>
-
-<h1 align="center">Perchbar</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/perchbar-logo-dark.svg">
+    <img src="docs/brand/perchbar-logo-light.svg" width="440" alt="Perchbar">
+  </picture>
+</h1>
 
 <p align="center">
   <b>Live widgets on your Windows 11 taskbar. Pick one, tweak it, or build your own.</b>
@@ -49,7 +50,7 @@ Run the same widget more than once (a clock for each office), or group several w
 
 ## Settings
 
-Click a widget to open its settings (a click on a group moves it to the next widget; right-click and choose **Widget settings** instead). **Open Perchbar settings** in the same menu opens the window without a widget picked. From there you add, configure, reorder, group and hide widgets, and turn **Start with Windows** on or off. Perchbar makes room for other apps' widgets on the taskbar by itself; **Extra space at the edge** keeps extra pixels free on top of that. With **Position on the taskbar** you put the strip next to the tray or on the left side of a taskbar with centered icons. API keys and other secrets are encrypted for your Windows account and never written to the settings file.
+Click a widget to open its settings (a click on a group moves it to the next widget; right-click and choose **Widget settings** instead). **Open Perchbar settings** in the same menu opens the window without a widget picked. From there you add, configure, reorder, group and hide widgets, and turn **Start with Windows** on or off. Perchbar makes room for other apps' widgets on the taskbar by itself; **Extra space at the edge** keeps extra pixels free on top of that. With **Position on the taskbar** you put the strip next to the tray or on the left side of a taskbar with centered icons. The taskbar can be on any edge of the screen: on the left or right edge the widgets are stacked, and the left side becomes the top. If there is no room for the strip, start Perchbar again to open its settings. API keys and other secrets are encrypted for your Windows account and never written to the settings file.
 
 <p align="center">
   <picture>

@@ -3,6 +3,7 @@
   // version, log folder.
   import {
     openLogFolder,
+    quitApp,
     setAutostart,
     setEdgeOffset,
     setSide,
@@ -91,6 +92,15 @@
     if (draft === typed) draft = null;
   }
 
+  async function quit() {
+    error = null;
+    try {
+      await quitApp();
+    } catch (err) {
+      error = (err as CommandError).message;
+    }
+  }
+
   async function openFolder() {
     error = null;
     try {
@@ -116,18 +126,18 @@
     />
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
-  <div class="row">
+  <div class="field">
     <label for="side">Position on the taskbar</label>
     <select
       id="side"
-      class="input side"
+      class="input"
       value={side}
       aria-invalid={sideError ? "true" : undefined}
       aria-describedby={sideError ? "side-error" : undefined}
       onchange={pickSide}
     >
       <option value="tray">Next to the tray</option>
-      <option value="left">Left side</option>
+      <option value="left">Left side (top on a vertical taskbar)</option>
     </select>
   </div>
   {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
@@ -142,7 +152,7 @@
       spellcheck="false"
       value={draft ?? String(edgeOffset)}
       aria-invalid={offsetError ? "true" : undefined}
-      aria-describedby={offsetError ? "edge-offset-hint edge-offset-error" : "edge-offset-hint"}
+      aria-describedby={offsetError ? "edge-offset-error" : undefined}
       oninput={(e) => (draft = e.currentTarget.value)}
       onblur={commitOffset}
       onkeydown={(e) => {
@@ -150,19 +160,20 @@
       }}
     />
   </div>
-  <p id="edge-offset-hint" class="muted hint">
-    Perchbar already makes room for other widgets. Only needed if one still overlaps.
-  </p>
   {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
-  <div class="row">
+  <div class="row footer">
     <span class="muted">{version ? `Version ${version}` : ""}</span>
-    <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
+    <span class="buttons">
+      <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
+      <button type="button" class="btn subtle" onclick={quit}>Quit Perchbar</button>
+    </span>
   </div>
 </section>
 
 <style>
   .app {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px;
     padding: 12px;
     border-top: 1px solid var(--divider);
@@ -183,19 +194,26 @@
     min-height: 32px;
   }
 
-  .side {
-    width: auto;
+  .field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 4px 0;
+  }
+
+  .footer {
+    flex-wrap: wrap;
+  }
+
+  .buttons {
+    display: flex;
+    margin-left: -11px;
   }
 
   .offset {
     width: 72px;
     text-align: right;
     font-variant-numeric: tabular-nums;
-  }
-
-  .hint {
-    font-size: 12px;
-    line-height: 16px;
   }
 
   p {
