@@ -145,7 +145,8 @@ const current = () => document.querySelector("[aria-current]")?.textContent?.tri
 const row = (name: RegExp) => screen.findByRole("button", { name });
 
 async function openNews(ids: string[] = ["a", "b"]) {
-  const saved = { view: withWidgets(ids) };
+  // As outside the Store: there is always something about updates.
+  const saved = { view: withWidgets(ids, { ...AVAILABLE, phase: "idle", version: null }) };
   await mount(() => saved.view);
   const user = userEvent.setup();
   await user.click(await row(/^What's new$/));

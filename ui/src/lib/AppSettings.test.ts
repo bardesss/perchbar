@@ -490,13 +490,12 @@ test("an install that is refused shows why", async () => {
 
 const notesFor = (version: string) => `## [${version}] - 2027-01-02\n\n### Added\n\n- New.\n`;
 
-test("release notes open What's new when they came with the update", async () => {
-  const { user, calls, onwhatsnew } = await mount(undefined, {
-    update: { ...AVAILABLE, notes: notesFor("0.5.0") },
-  });
-  await user.click(screen.getByRole("button", { name: "Release notes" }));
-  expect(onwhatsnew).toHaveBeenCalledOnce();
-  expect(calls).toEqual([]);
+const releaseNotes = () => screen.queryByRole("button", { name: "Release notes" });
+
+test("no Release notes button when What's new has the notes of the found version", async () => {
+  await mount(undefined, { update: { ...AVAILABLE, notes: notesFor("0.5.0") } });
+  expect(releaseNotes()).toBeNull();
+  expect(buttonNames()).toEqual(["Check for updates", "Install"]);
 });
 
 test("release notes open GitHub when the notes miss that version", async () => {
@@ -517,13 +516,9 @@ test("release notes open GitHub, where the installer is, after a failed install"
   expect(calls).toEqual([["open_release_notes", {}]]);
 });
 
-test("release notes open What's new after a failed check", async () => {
-  const { user, calls, onwhatsnew } = await mount(undefined, {
-    update: { ...FAILED, failed: "check", notes: notesFor("0.5.0") },
-  });
-  await user.click(screen.getByRole("button", { name: "Release notes" }));
-  expect(onwhatsnew).toHaveBeenCalledOnce();
-  expect(calls).toEqual([]);
+test("after a failed check the notes that came along are in What's new", async () => {
+  await mount(undefined, { update: { ...FAILED, failed: "check", notes: notesFor("0.5.0") } });
+  expect(releaseNotes()).toBeNull();
 });
 
 test("the Store version has What's new as well", async () => {

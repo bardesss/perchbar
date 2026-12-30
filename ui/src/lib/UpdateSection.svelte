@@ -17,11 +17,12 @@
     checkUpdates: boolean;
     autoUpdate: boolean;
     update: UpdateView;
+    version: string;
     onchanged: () => Promise<void>;
     onwhatsnew: () => void;
   }
 
-  let { checkUpdates, autoUpdate, update, onchanged, onwhatsnew }: Props = $props();
+  let { checkUpdates, autoUpdate, update, version, onchanged, onwhatsnew }: Props = $props();
 
   // Why a button did not work, and why a switch could not be saved.
   let error: string | null = $state(null);
@@ -51,8 +52,15 @@
         : "muted",
   );
 
+  // What's new has the notes that came with the update. GitHub has them when
+  // they are missing, and the installer when installing did not work.
+  const offerNotes = $derived(
+    line.actions.includes("notes") &&
+      (update.failed === "install" || !(update.version && covers(update.notes, update.version))),
+  );
+
   let section: HTMLElement | undefined = $state();
-  let lineBox: HTMLElement | undefined = $state();
+  let head: HTMLElement | undefined = $state();
   let buttonRow: HTMLElement | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
   let installButton: HTMLButtonElement | undefined = $state();
@@ -68,11 +76,11 @@
   });
 
   // Their heights while something runs, so what is under the pointer stays.
-  let held: { line: number; buttons: number } | null = $state(null);
+  let held: { head: number; buttons: number } | null = $state(null);
   $effect.pre(() => {
     if (!busy) held = null;
-    else if (!held && lineBox && buttonRow) {
-      held = { line: lineBox.offsetHeight, buttons: buttonRow.offsetHeight };
+    else if (!held && head && buttonRow) {
+      held = { head: head.offsetHeight, buttons: buttonRow.offsetHeight };
     }
   });
 
@@ -125,17 +133,8 @@
     asking = false;
   }
 
-  /**
-   * In What's new, or on GitHub when the update came without its notes or could
-   * not be installed: the installer can be downloaded there.
-   */
   async function openNotes() {
     error = null;
-    const failed = update.failed === "install";
-    if (!failed && update.version && covers(update.notes, update.version)) {
-      onwhatsnew();
-      return;
-    }
     try {
       await openReleaseNotes();
     } catch (err) {
@@ -145,12 +144,22 @@
 </script>
 
 <div class="update" bind:this={section}>
-  <!-- Always there, so a change in it is read out. -->
-  <div class="line" bind:this={lineBox} style:min-height={held ? `${held.line}px` : undefined}>
-    <p class={tone} aria-live="polite">
-      {line.text}
-    </p>
-    {#if line.progress}<span class="muted">{line.progress}</span>{/if}
+  <!-- A failure can be long: it gets the whole width. -->
+  <div
+    class="head"
+    class:failed={update.phase === "error" && !busy}
+    bind:this={head}
+    style:min-height={held ? `${held.head}px` : undefined}
+  >
+    <div class="about">
+      <span class="version">{version ? `Version ${version}` : ""}</span>
+      <!-- Always there, so a change in it is read out. -->
+      <div class="line">
+        <p class={tone} aria-live="polite">{line.text}</p>
+        {#if line.progress}<span class="muted">{line.progress}</span>{/if}
+      </div>
+    </div>
+    <button type="button" class="btn news-button" onclick={onwhatsnew}>What's new</button>
   </div>
   <div
     class="buttons"
@@ -176,7 +185,7 @@
         {installLabel}
       </button>
     {/if}
-    {#if line.actions.includes("notes")}
+    {#if offerNotes}
       <button type="button" class="btn" onclick={openNotes}>Release notes</button>
     {/if}
   </div>
@@ -247,12 +256,55 @@
     flex: 1 1 auto;
   }
 
+  /* The version with its status under it, and What's new beside them. */
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /*
+   * Room for two lines at all times, so a status does not move what is below.
+   * With large text What's new goes under them.
+   */
+  .about {
+    display: flex;
+    flex: 1 1 11.5em;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    min-height: 2lh;
+  }
+
+  .news-button {
+    margin-left: auto;
+  }
+
   .line {
     display: flex;
-    align-items: flex-start;
     gap: 6px;
-    /* Room for a status at all times, so it does not move the buttons. */
-    min-height: 1lh;
+  }
+
+  .head.failed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .failed .about {
+    display: contents;
+  }
+
+  .failed .version {
+    grid-area: 1 / 1;
+  }
+
+  .failed .news-button {
+    grid-area: 1 / 2;
+  }
+
+  .failed .line {
+    grid-area: 2 / 1 / auto / -1;
   }
 
   .news {

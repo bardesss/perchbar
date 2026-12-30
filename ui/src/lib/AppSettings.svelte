@@ -200,20 +200,22 @@
     </div>
     {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   </div>
-  <div class="card updates" role="group" aria-label={update ? "Updates" : "Version"}>
-    <div class="row">
-      <span>{version ? `Version ${version}` : ""}</span>
-      <button type="button" class="btn" onclick={onwhatsnew}>What's new</button>
-    </div>
+  <div class="card" role="group" aria-label={update ? "Updates" : "Version"}>
     {#if update}
       <UpdateSection
         bind:this={updates}
         {checkUpdates}
         {autoUpdate}
         {update}
+        {version}
         {onchanged}
         {onwhatsnew}
       />
+    {:else}
+      <div class="row">
+        <span>{version ? `Version ${version}` : ""}</span>
+        <button type="button" class="btn" onclick={onwhatsnew}>What's new</button>
+      </div>
     {/if}
   </div>
   <div class="card" role="group" aria-label="Perchbar">
@@ -263,11 +265,6 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     padding: 8px 11px;
-  }
-
-  /* The status stands directly under the version. */
-  .updates {
-    gap: 0;
   }
 
   .row {
