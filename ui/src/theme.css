@@ -256,6 +256,10 @@ select.input {
   background: var(--text-on-accent);
 }
 
+.switch:disabled {
+  opacity: 0.4;
+}
+
 .field-error {
   color: var(--danger);
   font-size: 12px;

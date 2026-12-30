@@ -109,6 +109,9 @@ export interface MissingLocalView {
 /** The end of the taskbar the strip sits at. */
 export type Side = "tray" | "left";
 
+/** Why Start with Windows cannot be changed here. */
+export type AutostartNote = "offInWindows" | "managed";
+
 export interface StateView {
   widgets: WidgetView[];
   missingLocal: MissingLocalView[];
@@ -117,6 +120,8 @@ export interface StateView {
   /** Top-level strip order: ungrouped instance ids and group ids. */
   order: string[];
   autostart: boolean;
+  /** Null when Perchbar decides. */
+  autostartNote: AutostartNote | null;
   side: Side;
   /** Extra room at that end, in DIPs. */
   edgeOffset: number;

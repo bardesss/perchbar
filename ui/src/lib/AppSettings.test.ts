@@ -3,7 +3,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
-import type { Side } from "../api";
+import type { AutostartNote, Side } from "../api";
 import AppSettings from "./AppSettings.svelte";
 
 afterEach(clearMocks);
@@ -15,13 +15,24 @@ type Args = Record<string, unknown>;
  * space next to the tray. `save` runs before a change is stored; what it
  * throws is the command's error.
  */
-async function mount(save: (cmd: string, args: Args) => unknown = () => {}) {
-  const saved = { autostart: true, side: "tray" as Side, edgeOffset: 8, version: "1.2.3" };
+async function mount(
+  save: (cmd: string, args: Args) => unknown = () => {},
+  start: { autostart?: boolean; autostartNote?: AutostartNote | null } = {},
+) {
+  const saved = {
+    autostart: true,
+    autostartNote: null as AutostartNote | null,
+    side: "tray" as Side,
+    edgeOffset: 8,
+    version: "1.2.3",
+    ...start,
+  };
   const calls: [string, Args][] = [];
   mockIPC(async (cmd, payload) => {
     const args = payload as Args;
     calls.push([cmd, args]);
     await save(cmd, args);
+    if (cmd === "set_autostart") saved.autostart = args.on as boolean;
     if (cmd === "set_side") saved.side = args.side as Side;
     if (cmd === "set_edge_offset") saved.edgeOffset = args.dip as number;
   });
@@ -30,6 +41,8 @@ async function mount(save: (cmd: string, args: Args) => unknown = () => {}) {
   const view = await render(AppSettings, { ...saved, onchanged });
   return {
     calls,
+    saved,
+    autostart: screen.getByRole<HTMLInputElement>("switch", { name: "Start with Windows" }),
     user: userEvent.setup(),
     offset: screen.getByLabelText<HTMLInputElement>("Extra space at the edge"),
     side: screen.getByLabelText<HTMLSelectElement>("Position on the taskbar"),
@@ -158,4 +171,57 @@ test("the error of a pick is not shown while a newer one is waiting", async () =
   await settle();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(side.value).toBe("tray");
+});
+
+const OFF_IN_WINDOWS =
+  "Windows has this turned off. Turn it on in Settings > Apps > Startup.";
+const MANAGED = "This is managed by your organization.";
+
+test("Start with Windows turned off in Windows says where to turn it on", async () => {
+  const { autostart } = await mount(undefined, {
+    autostart: false,
+    autostartNote: "offInWindows",
+  });
+  const note = screen.getByText(OFF_IN_WINDOWS);
+  expect(autostart.checked).toBe(false);
+  expect(autostart.disabled).toBe(true);
+  expect(autostart.getAttribute("aria-describedby")).toBe(note.id);
+});
+
+test.each([true, false])("Start with Windows managed by a policy, on is %s", async (on) => {
+  const { autostart } = await mount(undefined, { autostart: on, autostartNote: "managed" });
+  const note = screen.getByText(MANAGED);
+  expect(autostart.checked).toBe(on);
+  expect(autostart.disabled).toBe(true);
+  expect(autostart.getAttribute("aria-describedby")).toBe(note.id);
+});
+
+test("Start with Windows can be switched when Windows allows it", async () => {
+  const { user, autostart, calls } = await mount();
+  expect(screen.queryByText(OFF_IN_WINDOWS)).toBeNull();
+  expect(screen.queryByText(MANAGED)).toBeNull();
+  expect(autostart.hasAttribute("aria-describedby")).toBe(false);
+  await user.click(autostart);
+  expect(calls).toEqual([["set_autostart", { on: false }]]);
+});
+
+test("coming back after turning it on in Windows frees the switch", async () => {
+  const { autostart, saved } = await mount(undefined, {
+    autostart: false,
+    autostartNote: "offInWindows",
+  });
+  saved.autostart = true;
+  saved.autostartNote = null;
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(autostart.disabled).toBe(false));
+  expect(autostart.checked).toBe(true);
+  expect(screen.queryByText(OFF_IN_WINDOWS)).toBeNull();
+});
+
+test("coming back without a note does not read the state again", async () => {
+  const { autostart, saved } = await mount();
+  saved.autostart = false;
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(autostart.checked).toBe(true);
 });
