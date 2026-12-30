@@ -19,6 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWin
 pub const TRAY_GAP_DIP: f32 = 2.0;
 /// Gap between the app buttons and the strip, in DIPs.
 pub const APP_GAP_DIP: f32 = crate::strip::layout::MIN_APP_GAP_DIP;
+/// A window ending this close to the tray, or to a widget beside the tray,
+/// is part of the row next to the tray.
+pub const NEIGHBOUR_GAP_DIP: f32 = 16.0;
 /// A taskbar with less than this many pixels on its monitor is auto-hidden.
 const HIDDEN_THRESHOLD_PX: i32 = 4;
 
@@ -59,16 +62,37 @@ pub struct Limits {
 /// True for a window the size of a taskbar widget: not empty, in the
 /// taskbar's row, and at most half as wide. Anything wider is a background
 /// or an overlay.
-pub fn is_neighbour(_rect: &RECT, _taskbar: &RECT) -> bool {
-    true
+pub fn is_neighbour(rect: &RECT, taskbar: &RECT) -> bool {
+    let w = rect.right - rect.left;
+    w > 0
+        && w <= (taskbar.right - taskbar.left) / 2
+        && rect.top < rect.bottom
+        && rect.top < taskbar.bottom
+        && rect.bottom > taskbar.top
 }
 
 /// The room between the app buttons and the tray that other apps' widgets
 /// (`neighbours`) leave free, less the user's `offset_dip` on the right.
-pub fn limits(info: &TaskbarInfo, _neighbours: &[RECT], _offset_dip: u32) -> Limits {
+/// Neighbours beside the tray push the right limit left, one after another.
+/// One further away becomes the left limit instead.
+pub fn limits(info: &TaskbarInfo, neighbours: &[RECT], offset_dip: u32) -> Limits {
+    let near = scaled(NEIGHBOUR_GAP_DIP, info.scale());
+    let mut right = info.tray_left;
+    // Ends: `right` gets smaller every time, and there are finitely many.
+    while let Some(n) = neighbours
+        .iter()
+        .find(|n| n.left < right && n.right >= right - near)
+    {
+        right = n.left;
+    }
+    let left = neighbours
+        .iter()
+        .map(|n| n.right)
+        .filter(|&r| r <= right)
+        .fold(info.buttons_right, i32::max);
     Limits {
-        left: info.buttons_right,
-        right: info.tray_left,
+        left,
+        right: right - scaled(offset_dip as f32, info.scale()),
     }
 }
 
