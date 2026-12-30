@@ -1,17 +1,25 @@
 <script lang="ts">
-  // The "Perchbar" section: Start with Windows, the space next to the
-  // tray, version, log folder.
-  import { openLogFolder, setAutostart, setEdgeOffset, type CommandError } from "../api";
+  // The "Perchbar" section: Start with Windows, where the strip goes,
+  // version, log folder.
+  import {
+    openLogFolder,
+    setAutostart,
+    setEdgeOffset,
+    setSide,
+    type CommandError,
+    type Side,
+  } from "../api";
   import { OFFSET_MAX, parseOffset } from "./offset";
 
   interface Props {
     autostart: boolean;
+    side: Side;
     edgeOffset: number;
     version: string;
     onchanged: () => Promise<void>;
   }
 
-  let { autostart, edgeOffset, version, onchanged }: Props = $props();
+  let { autostart, side, edgeOffset, version, onchanged }: Props = $props();
 
   let error: string | null = $state(null);
   let busy = $state(false);
@@ -37,6 +45,18 @@
     await onchanged();
     box.checked = autostart;
     busy = false;
+  }
+
+  async function pickSide(e: Event) {
+    const select = e.currentTarget as HTMLSelectElement;
+    error = null;
+    try {
+      await setSide(select.value as Side);
+    } catch (err) {
+      error = (err as CommandError).message;
+    }
+    await onchanged();
+    select.value = side;
   }
 
   async function commitOffset() {
@@ -87,7 +107,14 @@
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="row">
-    <label for="edge-offset">Space next to the tray</label>
+    <label for="side">Position on the taskbar</label>
+    <select id="side" class="input side" value={side} onchange={pickSide}>
+      <option value="tray">Next to the tray</option>
+      <option value="left">Left side</option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="edge-offset">Extra space at the edge</label>
     <input
       id="edge-offset"
       class="input offset"
@@ -136,6 +163,10 @@
     justify-content: space-between;
     gap: 8px;
     min-height: 32px;
+  }
+
+  .side {
+    width: auto;
   }
 
   .offset {

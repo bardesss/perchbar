@@ -45,8 +45,8 @@ impl AppPrefs {
 
 /// An unknown side counts as the default, for the same reason as below.
 fn lenient_side<'de, D: Deserializer<'de>>(d: D) -> Result<Side, D::Error> {
-    serde_json::Value::deserialize(d)?;
-    Ok(Side::default())
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
 /// Anything but a whole number counts as 0, so a bad value never makes the
@@ -315,7 +315,11 @@ mod tests {
     fn side_is_read_and_an_unknown_one_is_the_tray() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
-        for (json, side) in [("\"left\"", Side::Left), ("\"up\"", Side::Tray), ("3", Side::Tray)] {
+        for (json, side) in [
+            ("\"left\"", Side::Left),
+            ("\"up\"", Side::Tray),
+            ("3", Side::Tray),
+        ] {
             let json = format!(r#"{{"autostart": false, "side": {json}}}"#);
             std::fs::write(&path, json).unwrap();
             let got = load(&path).unwrap();

@@ -582,7 +582,8 @@ impl AppState {
             })
             .collect();
 
-        let place = prefs::load(&self.prefs_file()).map_or_else(Place::default, |p| p.place());
+        let prefs = prefs::load(&self.prefs_file());
+        let place = prefs.map(|p| p.place()).unwrap_or_default();
         Ok(StateView {
             widgets,
             missing_local,
@@ -869,8 +870,8 @@ impl AppState {
         change: impl FnOnce(&mut AppPrefs),
     ) -> std::io::Result<AppPrefs> {
         let path = self.prefs_file();
-        let mut prefs =
-            prefs::load(&path).unwrap_or_else(|| AppPrefs::new(self.autostart.enabled()));
+        let loaded = prefs::load(&path);
+        let mut prefs = loaded.unwrap_or_else(|| AppPrefs::new(self.autostart.enabled()));
         change(&mut prefs);
         prefs::save(&path, &prefs)
             .inspect_err(|e| log::warn!("cannot save {}: {e}", path.display()))?;

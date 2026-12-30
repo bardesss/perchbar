@@ -317,10 +317,16 @@ fn summary(rects: &[(RECT, bool)], taskbar: &RECT, tray_left: i32) -> Option<But
                 && r.left < tray_left
         })
         .collect();
+    let start = buttons.iter().find(|(_, is_start)| *is_start);
+    let start_left = start.map(|(r, _)| r.left);
     Some(Buttons {
         right: buttons.iter().map(|(r, _)| r.right).max()?,
-        start_left: None,
-        before_start: Vec::new(),
+        start_left,
+        before_start: buttons
+            .iter()
+            .map(|(r, _)| *r)
+            .filter(|r| start_left.is_some_and(|s| r.right <= s))
+            .collect(),
     })
 }
 

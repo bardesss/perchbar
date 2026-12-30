@@ -106,6 +106,9 @@ export interface MissingLocalView {
   folder: string;
 }
 
+/** The end of the taskbar the strip sits at. */
+export type Side = "tray" | "left";
+
 export interface StateView {
   widgets: WidgetView[];
   missingLocal: MissingLocalView[];
@@ -114,7 +117,8 @@ export interface StateView {
   /** Top-level strip order: ungrouped instance ids and group ids. */
   order: string[];
   autostart: boolean;
-  /** Extra room next to the tray, in DIPs. */
+  side: Side;
+  /** Extra room at that end, in DIPs. */
   edgeOffset: number;
   version: string;
   logFolder: string;
@@ -178,6 +182,7 @@ export const ungroup = (id: string) => call<void>("ungroup", { id });
 export const refreshNow = (id: string) => call<void>("refresh_now", { id });
 export const getLogs = (id: string) => call<LogLine[]>("get_logs", { id });
 export const setAutostart = (on: boolean) => call<void>("set_autostart", { on });
+export const setSide = (side: Side) => call<void>("set_side", { side });
 export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { dip });
 export const openLogFolder = () => call<void>("open_log_folder");
 export const inspectFolder = (path: string) => call<FolderReport>("inspect_folder", { path });

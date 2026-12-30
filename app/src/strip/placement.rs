@@ -1,5 +1,5 @@
-//! Where the strip goes on the taskbar: just left of the tray, never over
-//! the app buttons.
+//! Where the strip goes on the taskbar: next to the tray or at the left
+//! edge, never over the app buttons.
 //!
 //! [`read`] reads the live taskbar with plain Win32 calls. The app button
 //! edge comes from UI Automation on a separate worker thread
@@ -18,13 +18,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
 };
 
-/// Gap between the strip's right edge and the tray, in DIPs.
-pub const TRAY_GAP_DIP: f32 = 2.0;
+/// Gap between the strip and the tray, or the left edge, in DIPs.
+pub const EDGE_GAP_DIP: f32 = 2.0;
 /// Gap between the app buttons and the strip, in DIPs.
 pub const APP_GAP_DIP: f32 = crate::strip::layout::MIN_APP_GAP_DIP;
 /// A window ending this close to the tray, or to the next widget, leaves no
 /// gap worth using.
 pub const NEIGHBOUR_GAP_DIP: f32 = 16.0;
+/// With less room than this left of Start, the strip goes next to the tray.
+const MIN_LEFT_DIP: f32 = 32.0;
 /// A taskbar with less than this many pixels on its monitor is auto-hidden.
 const HIDDEN_THRESHOLD_PX: i32 = 4;
 
@@ -98,6 +100,8 @@ fn scaled(dip: f32, scale: f32) -> i32 {
 pub struct Limits {
     pub left: i32,
     pub right: i32,
+    /// The limit the strip sits against.
+    pub side: Side,
 }
 
 /// True for a window the size of a taskbar widget: not empty, in the
@@ -112,41 +116,74 @@ pub fn is_neighbour(rect: &RECT, taskbar: &RECT) -> bool {
         && rect.bottom > taskbar.top
 }
 
-/// The gap between the app buttons and the tray to put the strip in, less the
-/// user's `offset_dip` on the right. Other apps' widgets (`neighbours`) split
-/// that room into gaps; the one nearest the tray that holds `needed_px` of
-/// strip wins, or the widest when none does. Anything narrower than
-/// `NEIGHBOUR_GAP_DIP` between two widgets, or beside the tray, is no gap.
-pub fn limits(info: &TaskbarInfo, neighbours: &[RECT], place: Place, needed_px: i32) -> Limits {
-    let near = scaled(NEIGHBOUR_GAP_DIP, info.scale());
+/// The gap on the taskbar to put the strip in, less the user's offset at its
+/// end. `blocks` are the things to stay clear of: other apps' widgets and the
+/// buttons before Start. On the left side the room ends at Start; without
+/// Start, or with next to no room there, the strip goes next to the tray.
+pub fn limits(info: &TaskbarInfo, blocks: &[RECT], place: Place, needed_px: i32) -> Limits {
     let offset = scaled(place.offset as f32, info.scale());
-    let gap = |left: i32, right: i32| Limits {
-        left: left.max(info.buttons_right),
-        right: right - offset,
-    };
-    let mut from_tray = neighbours.to_vec();
-    from_tray.sort_unstable_by_key(|n| -n.right);
-    let mut gaps = Vec::new();
-    let mut right = info.tray_left;
-    for n in from_tray.iter().filter(|n| n.left < info.tray_left) {
-        if n.right < right - near {
-            gaps.push(gap(n.right, right));
+    if let (Side::Left, Some(start)) = (place.side, info.start_left) {
+        // Mirrored, so the edge plays the part of the tray.
+        let mirrored = blocks.iter().map(|b| (-b.right, -b.left)).collect();
+        let edge = -info.taskbar.left;
+        let (l, r) = pick_gap(info, (-start, edge), mirrored, offset, needed_px);
+        let limits = Limits {
+            left: -r,
+            right: -l,
+            side: Side::Left,
+        };
+        if available_px(info, &limits) >= scaled(MIN_LEFT_DIP, info.scale()) {
+            return limits;
         }
-        right = right.min(n.left);
     }
-    let last = gap(info.buttons_right, right);
+    let spans = blocks.iter().map(|b| (b.left, b.right)).collect();
+    let room = (info.buttons_right, info.tray_left);
+    let (left, right) = pick_gap(info, room, spans, offset, needed_px);
+    Limits {
+        left,
+        right,
+        side: Side::Tray,
+    }
+}
+
+/// Splits `room` into the gaps `blocks` leave and takes `offset` off the end
+/// of each. The last gap that holds `needed_px` of strip wins, or the widest
+/// when none does. Anything narrower than `NEIGHBOUR_GAP_DIP` between two
+/// blocks, or at the end, is no gap. All spans are (start, end).
+fn pick_gap(
+    info: &TaskbarInfo,
+    room: (i32, i32),
+    mut blocks: Vec<(i32, i32)>,
+    offset: i32,
+    needed_px: i32,
+) -> (i32, i32) {
+    let near = scaled(NEIGHBOUR_GAP_DIP, info.scale());
+    let gap = |start: i32, end: i32| (start.max(room.0), end - offset);
+    blocks.sort_unstable_by_key(|b| -b.1);
+    let mut gaps = Vec::new();
+    let mut end = room.1;
+    for b in blocks.iter().filter(|b| b.0 < room.1) {
+        if b.1 < end - near {
+            gaps.push(gap(b.1, end));
+        }
+        end = end.min(b.0);
+    }
+    let last = gap(room.0, end);
     gaps.push(last);
-    let fits = gaps
-        .iter()
-        .find(|g| available_px(info, g) >= needed_px.max(1));
-    // `rev` because `max_by_key` keeps the last of equals: nearest the tray.
-    let widest = || gaps.iter().rev().max_by_key(|g| g.right - g.left);
+    let needed = needed_px.max(1) + margins(info);
+    let fits = gaps.iter().find(|g| g.1 - g.0 >= needed);
+    // `rev` because `max_by_key` keeps the last of equals: nearest the end.
+    let widest = || gaps.iter().rev().max_by_key(|g| g.1 - g.0);
     fits.or_else(widest).copied().unwrap_or(last)
 }
 
-/// The strip rect relative to the taskbar (x, y, w, h), right edge
-/// `TRAY_GAP_DIP` left of the right limit. `None` while the taskbar is
-/// auto-hidden.
+/// Pixels to leave free at both ends of the strip together.
+fn margins(info: &TaskbarInfo) -> i32 {
+    scaled(APP_GAP_DIP, info.scale()) + scaled(EDGE_GAP_DIP, info.scale())
+}
+
+/// The strip rect relative to the taskbar (x, y, w, h), `EDGE_GAP_DIP` from
+/// the limit on its side. `None` while the taskbar is auto-hidden.
 pub fn compute(
     info: &TaskbarInfo,
     limits: &Limits,
@@ -155,17 +192,18 @@ pub fn compute(
     if info.hidden {
         return None;
     }
-    let right = limits.right - info.taskbar.left - scaled(TRAY_GAP_DIP, info.scale());
+    let gap = scaled(EDGE_GAP_DIP, info.scale());
     let w = strip_width_px.max(0);
-    Some(((right - w).max(0), 0, w, info.height()))
+    let x = match limits.side {
+        Side::Tray => limits.right - gap - w,
+        Side::Left => limits.left + gap,
+    };
+    Some(((x - info.taskbar.left).max(0), 0, w, info.height()))
 }
 
 /// Pixels the strip may use between the limits.
 pub fn available_px(info: &TaskbarInfo, limits: &Limits) -> i32 {
-    let scale = info.scale();
-    let free =
-        limits.right - limits.left - scaled(APP_GAP_DIP, scale) - scaled(TRAY_GAP_DIP, scale);
-    free.max(0)
+    (limits.right - limits.left - margins(info)).max(0)
 }
 
 /// True when less than `HIDDEN_THRESHOLD_PX` of the taskbar is on its monitor
