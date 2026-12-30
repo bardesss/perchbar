@@ -255,6 +255,8 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         ipc::set_autostart,
         ipc::set_side,
         ipc::set_edge_offset,
+        ipc::set_check_updates,
+        ipc::set_auto_update,
         ipc::open_log_folder,
         ipc::quit_app,
         ipc::inspect_folder,

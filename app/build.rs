@@ -21,6 +21,8 @@ const COMMANDS: &[&str] = &[
     "set_autostart",
     "set_side",
     "set_edge_offset",
+    "set_check_updates",
+    "set_auto_update",
     "open_log_folder",
     "quit_app",
     "inspect_folder",

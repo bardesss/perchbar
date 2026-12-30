@@ -23,6 +23,16 @@ pub struct AppPrefs {
     /// Extra room to leave at that end, in DIPs.
     #[serde(default, deserialize_with = "lenient_offset")]
     pub edge_offset: u32,
+    /// Look for a new version once a day.
+    #[serde(default = "on", deserialize_with = "lenient_check_updates")]
+    pub check_updates: bool,
+    /// Install it without asking. Never on without `check_updates`.
+    #[serde(default, deserialize_with = "lenient_auto_update")]
+    pub auto_update: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl AppPrefs {
@@ -32,6 +42,8 @@ impl AppPrefs {
             autostart,
             side: Side::default(),
             edge_offset: 0,
+            check_updates: true,
+            auto_update: false,
         }
     }
 
@@ -56,11 +68,24 @@ fn lenient_offset<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(n.min(EDGE_OFFSET_MAX.into()) as u32)
 }
 
+/// Anything but true or false counts as the default.
+fn lenient_check_updates<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(true))
+}
+
+fn lenient_auto_update<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(false))
+}
+
 /// Reads `app.json`. None when it is missing or corrupt.
 pub fn load(path: &Path) -> Option<AppPrefs> {
     let text = std::fs::read_to_string(path).ok()?;
     let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(json).ok()
+    let mut prefs: AppPrefs = serde_json::from_str(json).ok()?;
+    prefs.auto_update &= prefs.check_updates;
+    Some(prefs)
 }
 
 /// Writes `<path>.tmp` next to the target, then renames it over the target.
@@ -392,6 +417,30 @@ mod tests {
             std::fs::write(&path, json).unwrap();
             assert_eq!(load(&path), Some(prefs(false)), "{bad}");
         }
+    }
+
+    #[test]
+    fn update_settings_have_safe_defaults() {
+        for json in [
+            r#"{"autostart":false}"#,
+            r#"{"autostart":false,"checkUpdates":"x","autoUpdate":7}"#,
+        ] {
+            let p: AppPrefs = serde_json::from_str(json).unwrap();
+            assert!(!p.autostart);
+            assert!(p.check_updates);
+            assert!(!p.auto_update);
+        }
+    }
+
+    #[test]
+    fn automatic_reads_as_off_without_the_daily_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        let json = r#"{"autostart":false,"checkUpdates":false,"autoUpdate":true}"#;
+        std::fs::write(&path, json).unwrap();
+        let p = load(&path).unwrap();
+        assert!(!p.check_updates);
+        assert!(!p.auto_update);
     }
 
     #[test]

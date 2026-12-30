@@ -234,6 +234,10 @@ pub struct StateView {
     pub side: Side,
     /// Extra room at that end, in DIPs.
     pub edge_offset: u32,
+    /// Look for a new version once a day.
+    pub check_updates: bool,
+    /// Install it without asking.
+    pub auto_update: bool,
     pub version: String,
     pub log_folder: String,
 }
@@ -584,8 +588,9 @@ impl AppState {
             })
             .collect();
 
-        let prefs = prefs::load(&self.prefs_file());
-        let place = prefs.map(|p| p.place()).unwrap_or_default();
+        let loaded = prefs::load(&self.prefs_file());
+        let prefs = loaded.unwrap_or_else(|| AppPrefs::new(false));
+        let place = prefs.place();
         let (autostart, autostart_note) = self.autostart.state();
         Ok(StateView {
             widgets,
@@ -597,6 +602,8 @@ impl AppState {
             autostart_note,
             side: place.side,
             edge_offset: place.offset,
+            check_updates: prefs.check_updates,
+            auto_update: prefs.auto_update,
             version: env!("CARGO_PKG_VERSION").to_string(),
             log_folder: self.log_folder().display().to_string(),
         })
@@ -860,6 +867,36 @@ impl AppState {
         let prefs = saved.map_err(|_| CommandError::new("Cannot save the position"))?;
         (self.on_place)(prefs.place());
         Ok(())
+    }
+
+    /// Turns the daily check on or off. Off takes automatic installing
+    /// with it, in the same save.
+    pub fn set_check_updates(&self, on: bool) -> CommandResult<()> {
+        let guard = self.lock_prefs();
+        self.save_update_setting(&guard, |p| {
+            p.check_updates = on;
+            p.auto_update &= on;
+        })
+    }
+
+    /// Turns automatic installing on or off.
+    pub fn set_auto_update(&self, on: bool) -> CommandResult<()> {
+        let guard = self.lock_prefs();
+        if on && prefs::load(&self.prefs_file()).is_some_and(|p| !p.check_updates) {
+            return Err(CommandError::new("Turn on the daily check first"));
+        }
+        self.save_update_setting(&guard, |p| p.auto_update = on)
+    }
+
+    fn save_update_setting(
+        &self,
+        guard: &MutexGuard<'_, ()>,
+        change: impl FnOnce(&mut AppPrefs),
+    ) -> CommandResult<()> {
+        let saved = self.edit_prefs(guard, change);
+        saved
+            .map(|_| ())
+            .map_err(|_| CommandError::new("Cannot save the update setting"))
     }
 
     fn lock_prefs(&self) -> MutexGuard<'_, ()> {
@@ -1296,6 +1333,16 @@ pub mod ipc {
     #[tauri::command(async)]
     pub fn set_edge_offset(state: State<'_, AppState>, dip: u32) -> CommandResult<()> {
         state.set_edge_offset(dip)
+    }
+
+    #[tauri::command(async)]
+    pub fn set_check_updates(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
+        state.set_check_updates(on)
+    }
+
+    #[tauri::command(async)]
+    pub fn set_auto_update(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
+        state.set_auto_update(on)
     }
 
     /// Ends Perchbar, as "Quit Perchbar" in the strip's menu does.
@@ -1869,6 +1916,39 @@ mod tests {
         assert!(rig.state.set_edge_offset(2001).is_err());
         assert!(rig.places.lock().unwrap().is_empty());
         assert_eq!(rig.state.get_state().unwrap().edge_offset, 0);
+    }
+
+    #[tokio::test]
+    async fn check_updates_off_also_turns_automatic_off() {
+        let rig = Rig::start();
+        rig.state.set_auto_update(true).unwrap();
+        assert!(rig.state.get_state().unwrap().auto_update);
+        rig.state.set_check_updates(false).unwrap();
+        let view = rig.state.get_state().unwrap();
+        assert!(!view.check_updates);
+        assert!(!view.auto_update);
+        // Turning the check back on leaves automatic off.
+        rig.state.set_check_updates(true).unwrap();
+        let view = rig.state.get_state().unwrap();
+        assert!(view.check_updates);
+        assert!(!view.auto_update);
+    }
+
+    #[tokio::test]
+    async fn automatic_needs_the_daily_check() {
+        let rig = Rig::start();
+        rig.state.set_check_updates(false).unwrap();
+        let err = rig.state.set_auto_update(true).unwrap_err();
+        assert_eq!(err.message, "Turn on the daily check first");
+        assert!(!rig.state.get_state().unwrap().auto_update);
+    }
+
+    #[tokio::test]
+    async fn update_settings_keep_the_other_preferences() {
+        let rig = Rig::start();
+        rig.state.set_edge_offset(12).unwrap();
+        rig.state.set_check_updates(false).unwrap();
+        assert_eq!(rig.state.get_state().unwrap().edge_offset, 12);
     }
 
     #[tokio::test]
