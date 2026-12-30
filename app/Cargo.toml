@@ -29,8 +29,14 @@ windows = { version = "0.62", features = ["ApplicationModel", "Win32_Foundation"
 windows-numerics = "0.3"
 roxmltree = "0.21"
 tauri-plugin-dialog = "=2.9.0"
-tauri-plugin-updater = "2"
+# Without the defaults: `system-proxy` would also make the widgets' own HTTP client
+# use the Windows proxy, as Cargo builds the shared hyper-util once with all
+# features asked for. `zip` is for an installer format Perchbar does not use.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
 
 [dev-dependencies]
 tempfile = "3"
+# To make the updater's signature errors in tests.
+base64 = "0.23"
+minisign-verify = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
