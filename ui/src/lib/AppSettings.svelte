@@ -7,6 +7,7 @@
     setAutostart,
     setEdgeOffset,
     setSide,
+    type AutostartNote,
     type CommandError,
     type Side,
   } from "../api";
@@ -14,13 +15,19 @@
 
   interface Props {
     autostart: boolean;
+    autostartNote: AutostartNote | null;
     side: Side;
     edgeOffset: number;
     version: string;
     onchanged: () => Promise<void>;
   }
 
-  let { autostart, side, edgeOffset, version, onchanged }: Props = $props();
+  let { autostart, autostartNote, side, edgeOffset, version, onchanged }: Props = $props();
+
+  const NOTES: Record<AutostartNote, string> = {
+    offInWindows: "Windows has this turned off. Turn it on in Settings > Apps > Startup.",
+    managed: "This is managed by your organization.",
+  };
 
   let error: string | null = $state(null);
   let busy = $state(false);
@@ -111,6 +118,13 @@
   }
 </script>
 
+<!-- The user may come back from changing it in Windows. -->
+<svelte:window
+  onfocus={() => {
+    if (autostartNote) void onchanged();
+  }}
+/>
+
 <section class="app" aria-labelledby="app-title">
   <h2 id="app-title">Perchbar</h2>
   <div class="row">
@@ -121,10 +135,13 @@
       type="checkbox"
       role="switch"
       checked={autostart}
+      disabled={autostartNote !== null}
+      aria-describedby={autostartNote ? "autostart-note" : undefined}
       aria-busy={busy}
       onchange={toggle}
     />
   </div>
+  {#if autostartNote}<p id="autostart-note" class="muted">{NOTES[autostartNote]}</p>{/if}
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="field">
     <label for="side">Position on the taskbar</label>
