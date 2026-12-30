@@ -37,7 +37,7 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      # The Rust build embeds ui/dist; `cargo tauri build` rebuilds it too.
+      # The Rust build embeds ui/dist; `tauri build` rebuilds it too.
       - name: Build UI
         working-directory: ui
         run: |
@@ -63,12 +63,15 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # Prebuilt for x64 and ARM64; `cargo install tauri-cli` compiles it on every
+      # run. Not in ui/package.json: `tauri build` runs `npm ci` there, which would
+      # delete the CLI while it is running.
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: npm install --global @tauri-apps/cli@2.13.1
 
       - name: Build installer
         working-directory: app
-        run: cargo tauri build
+        run: tauri build
 
       - name: Collect files
         shell: pwsh
