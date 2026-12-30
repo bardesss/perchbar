@@ -2,6 +2,7 @@
 //! behind [`Backend`], and the running app behind [`Env`].
 
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 use crate::prefs::{self, AppPrefs};
 use crate::sandbox::describe;
-use crate::settings_window::{self, StateBridge};
+use crate::settings_window::{self, StateBridge, FOCUS_UPDATE};
+use crate::strip::{self, StripEvent};
 use crate::update::{Backend, Env, Fut, Notice};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -120,6 +122,7 @@ pub struct AppEnv {
     pub app: AppHandle,
     pub prefs_path: PathBuf,
     pub bridge: Arc<StateBridge>,
+    pub strip: Sender<StripEvent>,
 }
 
 impl AppEnv {
@@ -153,10 +156,12 @@ impl Env for AppEnv {
     }
 
     fn available(&self, version: Option<String>) {
-        match version {
+        match &version {
             Some(v) => log::info!("Perchbar {v} is available"),
             None => log::info!("Perchbar is up to date"),
         }
+        let _ = self.strip.send(StripEvent::Update(version));
+        strip::wake();
     }
 
     fn notify(&self, notice: Notice) {
@@ -165,9 +170,10 @@ impl Env for AppEnv {
 
     fn open_settings(&self) {
         let app = self.app.clone();
+        let focus = Some(FOCUS_UPDATE.to_string());
         let queued = self
             .app
-            .run_on_main_thread(move || settings_window::open(&app, None));
+            .run_on_main_thread(move || settings_window::open(&app, focus));
         if let Err(e) = queued {
             log::warn!("cannot open the settings window: {e}");
         }

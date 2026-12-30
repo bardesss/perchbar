@@ -14,7 +14,7 @@ const MAX_ICON_REF_CHARS: usize = 128;
 const MAX_BAR_WIDTH_DIP: u32 = 200;
 
 /// Cuts `s` to at most `max` characters, the last one an ellipsis.
-fn truncate_chars(s: &mut String, max: usize) {
+pub(crate) fn truncate_chars(s: &mut String, max: usize) {
     if s.chars().count() > max {
         let mut cut: String = s.chars().take(max.saturating_sub(1)).collect();
         cut.push('…');

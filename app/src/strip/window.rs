@@ -62,7 +62,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::{PA_NOACTIVATE, WM_POINTERACTIVATE};
 use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_CLOSE};
 
+use crate::display::truncate_chars;
 use crate::scheduler::SchedulerHandle;
+use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
 use crate::strip::layout::{
     self, Hit, Metrics, PlacedSlot, RotationState, StripLayout, FLYOUT_PAD_DIP, FLYOUT_ROW_DIP,
@@ -115,6 +117,9 @@ const ID_HIDE: u32 = 2;
 const ID_QUIT: u32 = 3;
 const ID_WIDGET_SETTINGS: u32 = 4;
 const ID_OPEN_SETTINGS: u32 = 5;
+const ID_UPDATE: u32 = 6;
+/// A longer version is cut in the menu.
+const MAX_VERSION_CHARS: usize = 32;
 /// A WM_TIMER can fire a little early; this keeps such a tick from missing
 /// a rotation that is due.
 const ROTATE_SLACK: Duration = Duration::from_millis(100);
@@ -178,6 +183,8 @@ struct State {
     neighbours: Vec<Neighbour>,
     /// The end of the taskbar the user picked, and the room to leave there.
     place: Place,
+    /// The newer version of Perchbar, for the menu.
+    update: Option<String>,
     /// Length of the strip with every slot shown, in DIPs, and the column
     /// it was measured for. `None` when the model changed.
     full_length: Option<(Option<f32>, f32)>,
@@ -406,6 +413,7 @@ impl State {
             info: None,
             neighbours: Vec::new(),
             place: Place::default(),
+            update: None,
             full_length: None,
             limits: None,
             layout: StripLayout::default(),
@@ -436,6 +444,7 @@ impl State {
             match self.rx.try_recv() {
                 Ok(StripEvent::Model(m)) => latest = Some(m),
                 Ok(StripEvent::Place(p)) => place = Some(p),
+                Ok(StripEvent::Update(version)) => self.update = version,
                 Ok(StripEvent::Quit) | Err(TryRecvError::Disconnected) => {
                     self.quit();
                     return;
@@ -1071,7 +1080,7 @@ impl State {
             .flyout
             .row_at(x, y)
             .and_then(|id| shown_instance(&self.model, &self.rot, &id));
-        context_menu_spec(target)
+        context_menu_spec(target, self.update.as_deref())
     }
 
     /// The wheel scrolls a flyout with more rows than fit; otherwise it
@@ -1197,7 +1206,7 @@ impl State {
             Some(Hit::Slot(id)) => shown_instance(&self.model, &self.rot, &id),
             _ => None,
         };
-        context_menu_spec(target)
+        context_menu_spec(target, self.update.as_deref())
     }
 
     /// Carries out a command picked from `spec`.
@@ -1221,6 +1230,7 @@ impl State {
                     (self.on_open_settings)(Some(t.to_string()));
                 }
             }
+            ID_UPDATE => (self.on_open_settings)(Some(FOCUS_UPDATE.to_string())),
             ID_OPEN_SETTINGS => (self.on_open_settings)(None),
             ID_QUIT => self.quit_app(),
             _ => {}
@@ -1721,8 +1731,8 @@ fn left_click_action(
 }
 
 /// The right-click menu: the widget's commands when the click was on one
-/// (`target`), then the app's.
-fn context_menu_spec(target: Option<String>) -> MenuSpec {
+/// (`target`), then the app's, first of all the newer version (`update`).
+fn context_menu_spec(target: Option<String>, update: Option<&str>) -> MenuSpec {
     let mut spec = MenuSpec::default();
     if target.is_some() {
         spec.items.extend([
@@ -1731,6 +1741,12 @@ fn context_menu_spec(target: Option<String>) -> MenuSpec {
             MenuItem::Command(ID_HIDE, "Hide this widget".into()),
             MenuItem::Separator,
         ]);
+    }
+    if let Some(version) = update {
+        let mut version = version.to_string();
+        truncate_chars(&mut version, MAX_VERSION_CHARS);
+        let label = format!("Update to {version}...");
+        spec.items.push(MenuItem::Command(ID_UPDATE, label));
     }
     spec.items.extend([
         MenuItem::Command(ID_OPEN_SETTINGS, "Open Perchbar settings".into()),
@@ -2485,7 +2501,7 @@ mod tests {
 
     #[test]
     fn menu_for_single_slot() {
-        let spec = context_menu_spec(Some("a".into()));
+        let spec = context_menu_spec(Some("a".into()), None);
         assert_eq!(
             labels(&spec),
             [
@@ -2503,12 +2519,50 @@ mod tests {
 
     #[test]
     fn menu_for_empty_area() {
-        let spec = context_menu_spec(None);
+        let spec = context_menu_spec(None, None);
         assert_eq!(
             labels(&spec),
             ["Open Perchbar settings", "-", "Quit Perchbar"]
         );
         assert_eq!(spec.target, None);
+    }
+
+    #[test]
+    fn menu_with_an_update() {
+        assert_eq!(
+            labels(&context_menu_spec(None, Some("0.5.0"))),
+            [
+                "Update to 0.5.0...",
+                "Open Perchbar settings",
+                "-",
+                "Quit Perchbar"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_update_comes_after_the_commands_of_the_widget() {
+        assert_eq!(
+            labels(&context_menu_spec(Some("a".into()), Some("0.5.0"))),
+            [
+                "Refresh now",
+                "Widget settings",
+                "Hide this widget",
+                "-",
+                "Update to 0.5.0...",
+                "Open Perchbar settings",
+                "-",
+                "Quit Perchbar"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_version_is_cut_in_the_menu() {
+        let long = format!("0.5.0-{}", "x".repeat(500));
+        let spec = context_menu_spec(None, Some(&long));
+        let expected = format!("Update to 0.5.0-{}…...", "x".repeat(25));
+        assert_eq!(labels(&spec)[0], expected);
     }
 
     #[test]
@@ -2817,6 +2871,34 @@ mod tests {
         let (x, right) = rig.span();
         assert_eq!(x, 2);
         assert!(right - x > end - start);
+    }
+
+    #[test]
+    fn the_menu_has_the_last_update_that_was_sent() {
+        let update = |v: Option<&str>| StripEvent::Update(v.map(String::from));
+        let mut rig = Rig::new();
+        let first = |rig: &mut Rig| {
+            let spec = rig.state.context_menu((-1, -1));
+            labels(&spec)[0].to_string()
+        };
+        assert_eq!(first(&mut rig), "Open Perchbar settings");
+        rig.send([update(Some("0.5.0")), update(Some("0.6.0"))]);
+        assert_eq!(first(&mut rig), "Update to 0.6.0...");
+        // Other news leaves it alone.
+        rig.send([place(Side::Left, 0)]);
+        assert_eq!(first(&mut rig), "Update to 0.6.0...");
+        rig.send([update(None)]);
+        assert_eq!(first(&mut rig), "Open Perchbar settings");
+    }
+
+    #[test]
+    fn the_update_command_opens_the_settings_at_the_update() {
+        let mut rig = Rig::new();
+        let (opened, focus) = std::sync::mpsc::channel();
+        rig.state.on_open_settings = Box::new(move |id| opened.send(id).unwrap());
+        let spec = context_menu_spec(None, Some("0.5.0"));
+        rig.state.on_menu(ID_UPDATE, &spec);
+        assert_eq!(focus.try_recv().unwrap().as_deref(), Some("@update"));
     }
 
     #[test]

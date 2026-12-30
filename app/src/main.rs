@@ -124,6 +124,7 @@ fn main() {
         let _ = tx.send(StripEvent::Place(p.place()));
     }
     let place_tx = tx.clone();
+    let update_tx = tx.clone();
     let publish_tx = tx.clone();
     let (bridge, bridge_rx) = StateBridge::new();
     let bridge = Arc::new(bridge);
@@ -164,6 +165,7 @@ fn main() {
                 app: app.handle().clone(),
                 prefs_path: paths::prefs_file(),
                 bridge,
+                strip: update_tx,
             }),
             paths::update_file(),
             env!("CARGO_PKG_VERSION"),

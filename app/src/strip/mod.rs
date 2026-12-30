@@ -22,6 +22,8 @@ pub enum StripEvent {
     Model(StripModel),
     /// Where the strip goes from now on.
     Place(Place),
+    /// The newer version of Perchbar there is, for the menu.
+    Update(Option<String>),
     Quit,
 }
 

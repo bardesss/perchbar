@@ -1,6 +1,6 @@
 <script lang="ts">
   // The "Perchbar" section: Start with Windows, where the strip goes,
-  // version, log folder.
+  // version, log folder, updates.
   import {
     openLogFolder,
     quitApp,
@@ -10,19 +10,40 @@
     type AutostartNote,
     type CommandError,
     type Side,
+    type UpdateView,
   } from "../api";
   import { OFFSET_MAX, parseOffset } from "./offset";
+  import UpdateSection from "./UpdateSection.svelte";
 
   interface Props {
     autostart: boolean;
     autostartNote: AutostartNote | null;
     side: Side;
     edgeOffset: number;
+    checkUpdates: boolean;
+    /** Null in the Store version: nothing about updates is shown. */
+    update: UpdateView | null;
     version: string;
     onchanged: () => Promise<void>;
   }
 
-  let { autostart, autostartNote, side, edgeOffset, version, onchanged }: Props = $props();
+  let {
+    autostart,
+    autostartNote,
+    side,
+    edgeOffset,
+    checkUpdates,
+    update,
+    version,
+    onchanged,
+  }: Props = $props();
+
+  let updates: UpdateSection | undefined = $state();
+
+  /** Shows the update, if this version has that part. */
+  export function focusUpdate() {
+    updates?.focus();
+  }
 
   const NOTES: Record<AutostartNote, string> = {
     offInWindows: "Windows has this turned off. Turn it on in Settings > Apps > Startup.",
@@ -187,6 +208,7 @@
       <button type="button" class="btn subtle" onclick={quit}>Quit Perchbar</button>
     </span>
   </div>
+  {#if update}<UpdateSection bind:this={updates} {checkUpdates} {update} {onchanged} />{/if}
 </section>
 
 <style>
@@ -196,6 +218,9 @@
     gap: 4px;
     padding: 12px;
     border-top: 1px solid var(--divider);
+    /* Scrolls when the window is too low for all of it. */
+    min-height: 0;
+    overflow-y: auto;
   }
 
   h2 {

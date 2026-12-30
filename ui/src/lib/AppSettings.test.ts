@@ -3,12 +3,14 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
-import type { AutostartNote, Side } from "../api";
+import type { AutostartNote, Side, UpdateView } from "../api";
 import AppSettings from "./AppSettings.svelte";
 
 afterEach(clearMocks);
 
 type Args = Record<string, unknown>;
+
+const IDLE: UpdateView = { phase: "idle", version: null, percent: null, message: null };
 
 /**
  * Mounts the settings on a fake backend that starts with 8 DIPs of extra
@@ -17,13 +19,19 @@ type Args = Record<string, unknown>;
  */
 async function mount(
   save: (cmd: string, args: Args) => unknown = () => {},
-  start: { autostart?: boolean; autostartNote?: AutostartNote | null } = {},
+  start: {
+    autostart?: boolean;
+    autostartNote?: AutostartNote | null;
+    update?: UpdateView | null;
+  } = {},
 ) {
   const saved = {
     autostart: true,
     autostartNote: null as AutostartNote | null,
     side: "tray" as Side,
     edgeOffset: 8,
+    checkUpdates: true,
+    update: IDLE as UpdateView | null,
     version: "1.2.3",
     ...start,
   };
@@ -35,6 +43,7 @@ async function mount(
     if (cmd === "set_autostart") saved.autostart = args.on as boolean;
     if (cmd === "set_side") saved.side = args.side as Side;
     if (cmd === "set_edge_offset") saved.edgeOffset = args.dip as number;
+    if (cmd === "set_check_updates") saved.checkUpdates = args.on as boolean;
   });
   // Like App.svelte: every change reads the state again.
   const onchanged = () => view.rerender({ ...saved });
@@ -42,6 +51,7 @@ async function mount(
   return {
     calls,
     saved,
+    onchanged,
     autostart: screen.getByRole<HTMLInputElement>("switch", { name: "Start with Windows" }),
     user: userEvent.setup(),
     offset: screen.getByLabelText<HTMLInputElement>("Extra space at the edge"),
@@ -227,4 +237,92 @@ test("coming back without a note does not read the state again", async () => {
   window.dispatchEvent(new Event("focus"));
   await settle();
   expect(autostart.checked).toBe(true);
+});
+
+const LATEST: UpdateView = { ...IDLE, phase: "latest" };
+const AVAILABLE: UpdateView = { ...IDLE, phase: "available", version: "0.5.0" };
+
+const daily = () => screen.getByRole<HTMLInputElement>("switch", { name: "Check for updates daily" });
+const checkButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Check for updates" });
+
+test("the Store version shows nothing about updates", async () => {
+  await mount(undefined, { update: null });
+  expect(screen.queryByRole("group", { name: "Updates" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: /update/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /update/i })).toBeNull();
+});
+
+test("the daily check can be turned off", async () => {
+  const { user, calls } = await mount();
+  expect(daily().checked).toBe(true);
+  await user.click(daily());
+  expect(calls).toEqual([["set_check_updates", { on: false }]]);
+  await waitFor(() => expect(daily().checked).toBe(false));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a daily check that cannot be saved shows the error and goes back", async () => {
+  const { user } = await mount(refuse("Cannot save the update setting"));
+  await user.click(daily());
+  expect((await screen.findByRole("alert")).textContent).toBe("Cannot save the update setting");
+  await waitFor(() => expect(daily().checked).toBe(true));
+});
+
+test("a second click during a check does not check again", async () => {
+  const { saves, save } = held();
+  const { user, saved, calls } = await mount(save);
+  await user.click(checkButton());
+  expect(screen.getByText("Checking...").getAttribute("aria-live")).toBe("polite");
+  expect(checkButton().disabled).toBe(true);
+  await user.click(checkButton());
+  expect(calls).toEqual([["check_for_updates", {}]]);
+  saved.update = LATEST;
+  saves[0].finish();
+  await screen.findByText("You have the latest version.");
+  expect(checkButton().disabled).toBe(false);
+  expect(document.activeElement).toBe(checkButton());
+});
+
+test("the button is disabled while the daily check runs", async () => {
+  const { saved, onchanged } = await mount(undefined, { update: { ...IDLE, phase: "checking" } });
+  expect(checkButton().disabled).toBe(true);
+  saved.update = LATEST;
+  await onchanged();
+  expect(checkButton().disabled).toBe(false);
+  // The user was not on the button.
+  expect(document.activeElement).toBe(document.body);
+});
+
+test("a check that is refused shows the error", async () => {
+  const { user } = await mount(refuse("Not now"));
+  await user.click(checkButton());
+  expect((await screen.findByRole("alert")).textContent).toBe("Not now");
+  await waitFor(() => expect(checkButton().disabled).toBe(false));
+});
+
+test("a new version offers its release notes and no install yet", async () => {
+  const { user, calls } = await mount(undefined, { update: AVAILABLE });
+  screen.getByText("Version 0.5.0 is available.");
+  const group = screen.getByRole("group", { name: "Updates" });
+  const buttons = [...group.querySelectorAll("button")].map((b) => b.textContent);
+  expect(buttons).toEqual(["Check for updates", "Release notes"]);
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(calls).toEqual([["open_release_notes", {}]]);
+});
+
+test("release notes that do not open show the error", async () => {
+  const { user } = await mount(refuse("Cannot open the release notes"), { update: AVAILABLE });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Cannot open the release notes");
+});
+
+test("a failed check shows why, with one button to check again", async () => {
+  const message = "Cannot reach GitHub to check for updates";
+  await mount(undefined, { update: { ...IDLE, phase: "error", message } });
+  const line = screen.getByText(message);
+  expect(line.getAttribute("aria-live")).toBe("polite");
+  expect(line.classList.contains("field-error")).toBe(true);
+  const group = screen.getByRole("group", { name: "Updates" });
+  expect(group.querySelectorAll("button")).toHaveLength(1);
+  expect(checkButton().disabled).toBe(false);
 });

@@ -112,6 +112,26 @@ export type Side = "tray" | "left";
 /** Why Start with Windows cannot be changed here. */
 export type AutostartNote = "offInWindows" | "managed";
 
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "latest"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "error";
+
+/** How updating Perchbar stands. */
+export interface UpdateView {
+  phase: UpdatePhase;
+  /** The newer version, while one is known. */
+  version: string | null;
+  /** How much is downloaded. */
+  percent: number | null;
+  /** What went wrong. */
+  message: string | null;
+}
+
 export interface StateView {
   widgets: WidgetView[];
   missingLocal: MissingLocalView[];
@@ -125,6 +145,12 @@ export interface StateView {
   side: Side;
   /** Extra room at that end, in DIPs. */
   edgeOffset: number;
+  /** Look for a new version once a day. */
+  checkUpdates: boolean;
+  /** Install it without asking. */
+  autoUpdate: boolean;
+  /** Null in the Store version, which the Store updates. */
+  update: UpdateView | null;
   version: string;
   logFolder: string;
 }
@@ -189,6 +215,10 @@ export const getLogs = (id: string) => call<LogLine[]>("get_logs", { id });
 export const setAutostart = (on: boolean) => call<void>("set_autostart", { on });
 export const setSide = (side: Side) => call<void>("set_side", { side });
 export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { dip });
+export const setCheckUpdates = (on: boolean) => call<void>("set_check_updates", { on });
+/** Resolves when the check is done; its answer is in the state. */
+export const checkForUpdates = () => call<void>("check_for_updates");
+export const openReleaseNotes = () => call<void>("open_release_notes");
 export const openLogFolder = () => call<void>("open_log_folder");
 export const quitApp = () => call<void>("quit_app");
 export const inspectFolder = (path: string) => call<FolderReport>("inspect_folder", { path });
@@ -215,7 +245,10 @@ export function onStateChanged(cb: () => void): Promise<UnlistenFn> {
   return listen("perchbar://state-changed", () => cb());
 }
 
-/** Perchbar asks the page to show one instance. */
+/** Asks for the update instead of an instance (`FOCUS_UPDATE` in Rust). */
+export const FOCUS_UPDATE = "@update";
+
+/** Perchbar asks the page to show one instance, or `FOCUS_UPDATE`. */
 export function onFocus(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<string>("perchbar://focus", (e) => {
     if (typeof e.payload === "string") cb(e.payload);

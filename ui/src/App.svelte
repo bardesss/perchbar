@@ -1,6 +1,14 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { getState, onFocus, onStateChanged, sendReady, type CommandError, type StateView } from "./api";
+  import { onMount, tick } from "svelte";
+  import {
+    FOCUS_UPDATE,
+    getState,
+    onFocus,
+    onStateChanged,
+    sendReady,
+    type CommandError,
+    type StateView,
+  } from "./api";
   import AddWidgetDialog from "./lib/AddWidgetDialog.svelte";
   import AppSettings from "./lib/AppSettings.svelte";
   import GroupEditor from "./lib/GroupEditor.svelte";
@@ -53,6 +61,7 @@
   /** Every change to one group waits for the one before it. */
   const forGroup = keyedSavers(() => refresh());
   let list: WidgetList | undefined = $state();
+  let settings: AppSettings | undefined = $state();
 
   function reconcileSelection() {
     if (!view) return;
@@ -71,8 +80,17 @@
     notice = null;
   }
 
+  async function showUpdate() {
+    // The page may still be loading, or not know about the update yet.
+    await refresh();
+    await tick();
+    settings?.focusUpdate();
+  }
+
   function focusRequested(id: string) {
-    if (view?.instances.some((i) => i.id === id)) {
+    if (id === FOCUS_UPDATE) {
+      void showUpdate();
+    } else if (view?.instances.some((i) => i.id === id)) {
       select(id);
     } else {
       wantedId = id;
@@ -132,10 +150,13 @@
     </div>
     {#if view}
       <AppSettings
+        bind:this={settings}
         autostart={view.autostart}
         autostartNote={view.autostartNote}
         side={view.side}
         edgeOffset={view.edgeOffset}
+        checkUpdates={view.checkUpdates}
+        update={view.update}
         version={view.version}
         onchanged={refresh}
       />
@@ -207,7 +228,7 @@
   aside {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 1fr auto auto;
+    grid-template-rows: auto minmax(72px, 1fr) auto minmax(0, auto);
     min-height: 0;
   }
 
