@@ -13,6 +13,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
+use crate::notify;
 use crate::prefs::{self, AppPrefs};
 use crate::sandbox::describe;
 use crate::settings_window::{self, StateBridge, FOCUS_UPDATE};
@@ -397,6 +398,8 @@ pub struct AppEnv {
     pub prefs_path: PathBuf,
     pub bridge: Arc<StateBridge>,
     pub strip: Sender<StripEvent>,
+    /// See [`Updates::may_notify`](crate::update::Updates::may_notify).
+    pub may_notify: bool,
 }
 
 impl AppEnv {
@@ -439,18 +442,18 @@ impl Env for AppEnv {
     }
 
     fn notify(&self, notice: Notice) {
-        log::info!("to announce: {notice:?}");
+        if !self.may_notify {
+            return;
+        }
+        let app = self.app.clone();
+        let focus = notify::focus(&notice);
+        notify::show(&notice, move || {
+            settings_window::open_later(&app, Some(focus.to_string()));
+        });
     }
 
     fn open_settings(&self) {
-        let app = self.app.clone();
-        let focus = Some(FOCUS_UPDATE.to_string());
-        let queued = self
-            .app
-            .run_on_main_thread(move || settings_window::open(&app, focus));
-        if let Err(e) = queued {
-            log::warn!("cannot open the settings window: {e}");
-        }
+        settings_window::open_later(&self.app, Some(FOCUS_UPDATE.to_string()));
     }
 
     fn changed(&self) {

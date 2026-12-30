@@ -62,7 +62,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::{PA_NOACTIVATE, WM_POINTERACTIVATE};
 use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_CLOSE};
 
-use crate::display::truncate_chars;
 use crate::scheduler::SchedulerHandle;
 use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
@@ -76,6 +75,7 @@ use crate::strip::render::{Bitmap, Renderer};
 use crate::strip::theme::{self, Palette};
 use crate::strip::uia::{ButtonQuery, UiaWorker};
 use crate::strip::{RenderKey, StripEvent};
+use crate::update::short_version;
 
 /// Drain the event channel.
 const WM_APP_EVENTS: u32 = WM_APP;
@@ -118,8 +118,6 @@ const ID_QUIT: u32 = 3;
 const ID_WIDGET_SETTINGS: u32 = 4;
 const ID_OPEN_SETTINGS: u32 = 5;
 const ID_UPDATE: u32 = 6;
-/// A longer version is cut in the menu.
-const MAX_VERSION_CHARS: usize = 32;
 /// A WM_TIMER can fire a little early; this keeps such a tick from missing
 /// a rotation that is due.
 const ROTATE_SLACK: Duration = Duration::from_millis(100);
@@ -1743,9 +1741,7 @@ fn context_menu_spec(target: Option<String>, update: Option<&str>) -> MenuSpec {
         ]);
     }
     if let Some(version) = update {
-        let mut version = version.to_string();
-        truncate_chars(&mut version, MAX_VERSION_CHARS);
-        let label = format!("Update to {version}...");
+        let label = format!("Update to {}...", short_version(version));
         spec.items.push(MenuItem::Command(ID_UPDATE, label));
     }
     spec.items.extend([
