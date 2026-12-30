@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "outside-temperature",
+  "name": "Outside Temperature",
+  "description": "The temperature outside, from Open-Meteo.",
+  "author": "You",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 900,
+  "settings": [
+    { "key": "place", "label": "Name to show", "kind": "text", "default": "Amsterdam" },
+    { "key": "latitude", "label": "Latitude", "kind": "number", "default": 52.37 },
+    { "key": "longitude", "label": "Longitude", "kind": "number", "default": 4.89 }
+  ],
+  "permissions": {
+    "network": ["api.open-meteo.com"]
+  }
+}

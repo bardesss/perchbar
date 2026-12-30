@@ -3,7 +3,7 @@ name: Release
 # Push a tag like v0.1.0 to build the installer and the portable exe for x64
 # and ARM64 and attach them to a draft GitHub Release. Nothing is public until
 # the draft is published by hand. Run it manually (Actions tab) to build
-# without releasing.
+# without releasing. Both ways also make the Microsoft Store package.
 
 on:
   push:
@@ -91,6 +91,46 @@ jobs:
         with:
           name: perchbar-${{ steps.version.outputs.version }}-${{ matrix.arch }}
           path: dist/
+          if-no-files-found: error
+
+      # For the store job, which fails without it; the release goes on. The name
+      # must not start with "perchbar-", because the release job takes those.
+      - name: Upload exe for the Store
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-exe-${{ matrix.arch }}
+          path: target/release/perchbar.exe
+          if-no-files-found: error
+
+  # Packs the same exes for the Microsoft Store. The release does not wait for
+  # it: a problem here must not hold up a GitHub release.
+  store:
+    name: store package
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download exes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: app-exe-*
+          path: exe
+
+      - name: Build package
+        shell: pwsh
+        run: |
+          foreach ($arch in "x64", "arm64") {
+            packaging/store/build.ps1 -Exe "exe/app-exe-$arch/perchbar.exe" -Arch $arch -Out msix
+          }
+          packaging/store/build.ps1 -Bundle msix -Out store
+
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-bundle
+          path: store/*.msixbundle
           if-no-files-found: error
 
   # Runs only when both builds passed, so a release never misses one.
