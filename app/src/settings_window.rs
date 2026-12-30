@@ -115,6 +115,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, focus: Option<String>) {
     readiness().opening(focus);
     match create(app) {
         Ok(w) => {
+            crate::window_icon::keep_sharp(&w);
             center_on_primary(&w);
             let _ = w.show();
             let _ = w.set_focus();
