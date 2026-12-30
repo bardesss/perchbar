@@ -28,6 +28,8 @@ Builds are not code-signed yet, so SmartScreen warns on first run.
 
 ## Microsoft Store
 
+Perchbar is not in the Store yet, so a release needs none of the steps below. They are for when it is ([#39](https://github.com/bardesss/perchbar/issues/39)).
+
 The **Release** workflow also makes `Perchbar-<version>.msixbundle`, with the x64 and the ARM64 app in it. It is not part of the GitHub release: it is unsigned, so Windows will not install it. The Store signs it.
 
 1. Open the workflow run of the tag and download the artifact `store-bundle`. GitHub packs it in a zip; take the `.msixbundle` out.

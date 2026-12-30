@@ -44,7 +44,7 @@ function Invoke-SdkTool([string]$Name, [string[]]$Arguments) {
     $output | Out-Host
     throw "$Name $($Arguments[0]) failed with exit code $LASTEXITCODE"
   }
-  $output | Select-Object -Last 1 | Out-Host
+  $output | Where-Object { "$_".Trim() } | Select-Object -Last 1 | Out-Host
 }
 
 # The processor an exe is built for, from its PE header.
