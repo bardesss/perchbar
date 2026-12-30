@@ -11,7 +11,7 @@ use windows::UI::Notifications::{
     ToastFailedEventArgs, ToastNotification, ToastNotificationManager,
 };
 
-use crate::settings_window::FOCUS_UPDATE;
+use crate::settings_window::{FOCUS_UPDATE, FOCUS_WHATS_NEW};
 use crate::update::{short_version, Notice};
 
 /// Windows takes the name and the icon from the Start menu shortcut with this
@@ -40,7 +40,8 @@ pub fn text(notice: &Notice) -> (String, String) {
 /// What a click shows in the settings window.
 pub fn focus(notice: &Notice) -> &'static str {
     match notice {
-        Notice::Available(_) | Notice::Updated(_) | Notice::GaveUp(_) => FOCUS_UPDATE,
+        Notice::Available(_) | Notice::GaveUp(_) => FOCUS_UPDATE,
+        Notice::Updated(_) => FOCUS_WHATS_NEW,
     }
 }
 
@@ -191,9 +192,13 @@ mod tests {
     }
 
     #[test]
-    fn a_click_shows_the_update() {
-        for notice in [Notice::Available, Notice::Updated, Notice::GaveUp] {
-            assert_eq!(focus(&notice("0.5.0".into())), "@update");
+    fn a_click_shows_the_update_or_what_it_brought() {
+        for (notice, shown) in [
+            (Notice::Available as fn(String) -> Notice, "@update"),
+            (Notice::Updated, "@whats-new"),
+            (Notice::GaveUp, "@update"),
+        ] {
+            assert_eq!(focus(&notice("0.5.0".into())), shown);
         }
     }
 
