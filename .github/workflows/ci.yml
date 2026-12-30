@@ -10,8 +10,19 @@ permissions:
 
 jobs:
   build:
-    name: CI / build
-    runs-on: windows-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Branch rules require a check with exactly this name.
+          - name: CI / build
+            os: windows-latest
+            lint: true
+          - name: CI / build (ARM64)
+            os: windows-11-arm
+            lint: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -30,15 +41,19 @@ jobs:
       - name: UI build
         working-directory: ui
         run: npm run build
+      # Formatting and dependency policy do not depend on the CPU.
       - name: Format
+        if: matrix.lint
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
       - name: Install cargo-deny
+        if: matrix.lint
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-deny
       - name: Dependency policy
+        if: matrix.lint
         run: cargo deny check
