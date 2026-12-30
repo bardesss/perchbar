@@ -125,13 +125,12 @@
 
 <div class="update" role="group" aria-label="Updates" bind:this={section}>
   <!-- Always there, so a change in it is read out. -->
-  <div class="line" class:empty={!line.text && !line.progress}>
+  <div class="line">
     <p class={update.phase === "error" && !busy ? "field-error" : "muted"} aria-live="polite">
       {line.text}
     </p>
     {#if line.progress}<span class="muted">{line.progress}</span>{/if}
   </div>
-  {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="buttons">
     <button
       type="button"
@@ -156,6 +155,7 @@
       <button type="button" class="btn subtle" onclick={openNotes}>Release notes</button>
     {/if}
   </div>
+  {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="row">
     <label for="check-updates">Check for updates daily</label>
     <input
@@ -190,7 +190,6 @@
 
 <style>
   .update {
-    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
@@ -213,11 +212,8 @@
   .line {
     display: flex;
     gap: 6px;
-  }
-
-  /* Takes no room, so no second gap between the version and the buttons. */
-  .line.empty {
-    position: absolute;
+    /* Room for a status at all times, so it does not move the buttons. */
+    min-height: 1lh;
   }
 
   p {

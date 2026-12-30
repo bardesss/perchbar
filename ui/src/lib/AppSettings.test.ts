@@ -608,10 +608,10 @@ test("an error of Start with Windows shows below its switch", async () => {
   expect(inOrder(autostart, await screen.findByRole("alert"), side)).toBe(true);
 });
 
-test("a refused check shows why above its button", async () => {
+test("a refused check shows why below its button, which stays where it was", async () => {
   const { user } = await mount(refuse("Not now"));
   await user.click(checkButton());
-  expect(inOrder(await screen.findByRole("alert"), checkButton())).toBe(true);
+  expect(inOrder(checkButton(), await screen.findByRole("alert"), daily())).toBe(true);
 });
 
 test("a switch that cannot be saved shows why below the switches", async () => {
