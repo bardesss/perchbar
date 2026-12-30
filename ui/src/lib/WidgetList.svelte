@@ -398,7 +398,7 @@
   }
 
   .list > li.end {
-    min-height: 16px;
+    min-height: 8px;
   }
 
   .list > li.dragging {
@@ -485,6 +485,11 @@
   .move .btn {
     min-height: 28px;
     min-width: 28px;
+  }
+
+  /* They touch the edge of the list, which would cut a ring around them off. */
+  .move .btn:focus-visible {
+    outline-offset: -2px;
   }
 
   .menu {

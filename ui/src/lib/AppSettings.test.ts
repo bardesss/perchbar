@@ -394,10 +394,11 @@ test("a check that is refused shows the error", async () => {
 
 const FAILED: UpdateView = { ...AVAILABLE, phase: "error", message: "The download failed", failed: "install" };
 
+/** The buttons about the update, without What's new beside the version. */
 const buttonNames = () =>
-  [...screen.getByRole("group", { name: "Updates" }).querySelectorAll("button")].map((b) =>
-    b.textContent?.trim(),
-  );
+  [...screen.getByRole("group", { name: "Updates" }).querySelectorAll("button")]
+    .map((b) => b.textContent?.trim())
+    .filter((name) => name !== "What's new");
 
 test("a new version offers to install it and its release notes", async () => {
   const { user, calls } = await mount(undefined, { update: AVAILABLE });
@@ -489,13 +490,12 @@ test("an install that is refused shows why", async () => {
 
 const notesFor = (version: string) => `## [${version}] - 2027-01-02\n\n### Added\n\n- New.\n`;
 
-test("release notes open What's new when they came with the update", async () => {
-  const { user, calls, onwhatsnew } = await mount(undefined, {
-    update: { ...AVAILABLE, notes: notesFor("0.5.0") },
-  });
-  await user.click(screen.getByRole("button", { name: "Release notes" }));
-  expect(onwhatsnew).toHaveBeenCalledOnce();
-  expect(calls).toEqual([]);
+const releaseNotes = () => screen.queryByRole("button", { name: "Release notes" });
+
+test("no Release notes button when What's new has the notes of the found version", async () => {
+  await mount(undefined, { update: { ...AVAILABLE, notes: notesFor("0.5.0") } });
+  expect(releaseNotes()).toBeNull();
+  expect(buttonNames()).toEqual(["Check for updates", "Install"]);
 });
 
 test("release notes open GitHub when the notes miss that version", async () => {
@@ -516,13 +516,9 @@ test("release notes open GitHub, where the installer is, after a failed install"
   expect(calls).toEqual([["open_release_notes", {}]]);
 });
 
-test("release notes open What's new after a failed check", async () => {
-  const { user, calls, onwhatsnew } = await mount(undefined, {
-    update: { ...FAILED, failed: "check", notes: notesFor("0.5.0") },
-  });
-  await user.click(screen.getByRole("button", { name: "Release notes" }));
-  expect(onwhatsnew).toHaveBeenCalledOnce();
-  expect(calls).toEqual([]);
+test("after a failed check the notes that came along are in What's new", async () => {
+  await mount(undefined, { update: { ...FAILED, failed: "check", notes: notesFor("0.5.0") } });
+  expect(releaseNotes()).toBeNull();
 });
 
 test("the Store version has What's new as well", async () => {
@@ -543,7 +539,119 @@ test("a failed check shows why, with one button to check again", async () => {
   const line = screen.getByText(message);
   expect(line.getAttribute("aria-live")).toBe("polite");
   expect(line.classList.contains("field-error")).toBe(true);
-  const group = screen.getByRole("group", { name: "Updates" });
-  expect(group.querySelectorAll("button")).toHaveLength(1);
+  expect(buttonNames()).toEqual(["Check for updates"]);
   expect(checkButton().disabled).toBe(false);
+});
+
+/** Whether the elements are in the page in this order, which Tab follows. */
+const inOrder = (...elements: Element[]) =>
+  elements.every(
+    (el, i) =>
+      i === 0 || !!(elements[i - 1].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
+  );
+
+const button = (name: string) => screen.getByRole("button", { name });
+
+/** The controls of the section, by name, in page order. */
+const controlNames = () =>
+  [...screen.getByRole("region", { name: "Perchbar" }).querySelectorAll("input, select, button")].map(
+    (el) => ((el as HTMLInputElement).labels?.[0] ?? el).textContent?.trim(),
+  );
+
+const TASKBAR = ["Start with Windows", "Position on the taskbar", "Extra space at the edge"];
+const BOTTOM = ["Open log folder", "Quit Perchbar"];
+
+test("the taskbar settings come first, then updates, then log folder and Quit", async () => {
+  await mount(undefined, { checkUpdates: false, update: AVAILABLE });
+  expect(controlNames()).toEqual([
+    ...TASKBAR,
+    "What's new",
+    "Check for updates",
+    "Install",
+    "Release notes",
+    "Check for updates daily",
+    "Install updates automatically",
+    ...BOTTOM,
+  ]);
+  expect(
+    inOrder(
+      screen.getByLabelText("Extra space at the edge"),
+      screen.getByText("Version 1.2.3"),
+      screen.getByText("Version 0.5.0 is available."),
+      checkButton(),
+    ),
+  ).toBe(true);
+  expect(inOrder(automatic(), screen.getByText(NEEDS_CHECK), button("Open log folder"))).toBe(true);
+});
+
+test("without updates, the version sits between the taskbar settings and the bottom", async () => {
+  await mount(undefined, { update: null });
+  expect(controlNames()).toEqual([...TASKBAR, "What's new", ...BOTTOM]);
+});
+
+test.each(BOTTOM)("an error of %s shows below those buttons", async (name) => {
+  const { user } = await mount(refuse("No luck"));
+  await user.click(button(name));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("No luck");
+  expect(inOrder(button("Quit Perchbar"), alert)).toBe(true);
+});
+
+test("an error of Start with Windows stays with its switch, apart from the bottom", async () => {
+  const { user, autostart, side } = await mount(refuse("No luck"));
+  await user.click(autostart);
+  const alert = await screen.findByRole("alert");
+  expect(screen.getByRole("group", { name: "Taskbar" }).contains(alert)).toBe(true);
+  expect(inOrder(autostart, alert, side)).toBe(true);
+});
+
+test("a refused check shows why below its button, which stays where it was", async () => {
+  const { user } = await mount(refuse("Not now"));
+  await user.click(checkButton());
+  expect(inOrder(checkButton(), await screen.findByRole("alert"), daily())).toBe(true);
+});
+
+test.each([
+  ["Check for updates daily", daily, () => automatic()],
+  ["Install updates automatically", () => automatic(), () => button("Open log folder")],
+])("why %s cannot be saved shows under it", async (_, box, next) => {
+  const { user } = await mount(refuse("Disk full"));
+  await user.click(box());
+  const alert = await screen.findByRole("alert");
+  expect(inOrder(box(), alert, next())).toBe(true);
+  expect(box().getAttribute("aria-describedby")).toBe(alert.id);
+});
+
+test("the settings are in groups, named where the section's name is not enough", async () => {
+  await mount();
+  const group = (name: string) => screen.getByRole("group", { name });
+  expect(group("Taskbar").contains(screen.getByLabelText("Extra space at the edge"))).toBe(true);
+  expect(group("Updates").contains(screen.getByText("Version 1.2.3"))).toBe(true);
+  expect(group("Updates").contains(automatic())).toBe(true);
+  // The card with the two buttons has no name of its own: the section's is enough.
+  expect(screen.getAllByRole("group")).toHaveLength(2);
+});
+
+test("every button has the same style, and only installing stands out", async () => {
+  await mount(undefined, { update: AVAILABLE });
+  const buttons = [...screen.getByRole("region", { name: "Perchbar" }).querySelectorAll("button")];
+  expect(buttons.filter((b) => !b.classList.contains("btn"))).toEqual([]);
+  expect(buttons.filter((b) => b.classList.contains("subtle"))).toEqual([]);
+  expect(buttons.filter((b) => b.classList.contains("accent"))).toEqual([button("Install")]);
+});
+
+test("a new version is not told in the quiet grey", async () => {
+  const { saved, onchanged } = await mount(undefined, { update: AVAILABLE });
+  expect(screen.getByText("Version 0.5.0 is available.").classList.contains("muted")).toBe(false);
+  saved.update = LATEST;
+  await onchanged();
+  expect(screen.getByText("You have the latest version.").classList.contains("muted")).toBe(true);
+});
+
+test.each([
+  ["downloading", "Downloading 0.5.0"],
+  ["installing", "Installing 0.5.0. Perchbar restarts by itself."],
+] as const)("while %s the status is not told in the quiet grey", async (phase, text) => {
+  await mount(undefined, { update: { ...AVAILABLE, phase } });
+  expect(screen.getByText(text).classList.contains("muted")).toBe(false);
 });
