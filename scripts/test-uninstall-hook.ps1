@@ -13,8 +13,11 @@ $app = Join-Path $PSScriptRoot "../app"
 $conf = Get-Content "$app/tauri.conf.json" -Raw | ConvertFrom-Json
 if (-not $Hooks) { $Hooks = Join-Path $app $conf.bundle.windows.nsis.installerHooks }
 $Hooks = (Resolve-Path $Hooks).Path
-if (-not (Select-String -Path $Hooks -SimpleMatch '"$APPDATA\Perchbar"')) {
-    throw "The hook does not name the data folder"
+# Only the define, which the test replaces, may name a real folder. Otherwise
+# this test would delete the data of whoever runs it.
+$paths = @(Get-Content $Hooks | Where-Object { $_ -notmatch '^\s*;' -and $_ -match '\$(LOCAL)?APPDATA\\|\$PROFILE|\$INSTDIR' })
+if ($paths.Count -ne 1 -or $paths[0].Trim() -ne '!define PERCHBAR_DATA "$APPDATA\Perchbar"') {
+    throw "Not run: the hook must name the data folder once, in PERCHBAR_DATA"
 }
 
 # A space in the path, as in many user names.
