@@ -88,6 +88,12 @@ pub fn load(path: &Path) -> Option<AppPrefs> {
     Some(prefs)
 }
 
+/// Whether a preference is on. Off while `app.json` cannot be read: it may say
+/// off.
+pub fn is_on(path: &Path, get: impl FnOnce(AppPrefs) -> bool) -> bool {
+    load(path).is_some_and(get)
+}
+
 /// Writes `<path>.tmp` next to the target, then renames it over the target.
 pub fn save(path: &Path, prefs: &AppPrefs) -> io::Result<()> {
     let json = serde_json::to_string_pretty(prefs).map_err(io::Error::other)?;
@@ -421,8 +427,13 @@ mod tests {
 
     #[test]
     fn update_settings_have_safe_defaults() {
+        assert!(!AppPrefs::new(true).auto_update);
         for json in [
             r#"{"autostart":false}"#,
+            // As 0.3.0 wrote it.
+            r#"{"autostart":false,"side":"left","edgeOffset":12}"#,
+            r#"{"autostart":false,"checkUpdates":true,"autoUpdate":"true"}"#,
+            r#"{"autostart":false,"checkUpdates":true,"autoUpdate":null}"#,
             r#"{"autostart":false,"checkUpdates":"x","autoUpdate":7}"#,
         ] {
             let p: AppPrefs = serde_json::from_str(json).unwrap();

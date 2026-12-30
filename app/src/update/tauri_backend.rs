@@ -398,14 +398,13 @@ pub struct AppEnv {
     pub prefs_path: PathBuf,
     pub bridge: Arc<StateBridge>,
     pub strip: Sender<StripEvent>,
-    /// See [`Updates::may_notify`](crate::update::Updates::may_notify).
-    pub may_notify: bool,
+    /// See [`Updates::may_act_alone`](crate::update::Updates::may_act_alone).
+    pub may_act_alone: bool,
 }
 
 impl AppEnv {
-    /// Off while `app.json` cannot be read: it may say off.
     fn pref(&self, get: impl FnOnce(AppPrefs) -> bool) -> bool {
-        prefs::load(&self.prefs_path).is_some_and(get)
+        prefs::is_on(&self.prefs_path, get)
     }
 }
 
@@ -422,6 +421,10 @@ impl Env for AppEnv {
         self.app
             .get_webview_window(settings_window::LABEL)
             .is_some()
+    }
+
+    fn may_act_alone(&self) -> bool {
+        self.may_act_alone
     }
 
     fn check_updates(&self) -> bool {
@@ -442,7 +445,7 @@ impl Env for AppEnv {
     }
 
     fn notify(&self, notice: Notice) {
-        announce(self.may_notify, &notice, |focus| {
+        announce(self.may_act_alone, &notice, |focus| {
             let app = self.app.clone();
             notify::show(&notice, move || {
                 settings_window::open_later(&app, Some(focus.to_string()));

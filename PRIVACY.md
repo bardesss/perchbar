@@ -6,15 +6,16 @@ Perchbar collects nothing about you. It has no account, no ads, no tracking and 
 
 ## What goes over the internet
 
-Perchbar itself contacts only GitHub, to look for a new version and to download it when you ask for that. Widgets contact websites to get what they show.
+Perchbar itself contacts only GitHub, to look for a new version and to download it when you ask for that or have turned on automatic installing. Widgets contact websites to get what they show.
 
 ### Looking for a new version
 
 - Perchbar asks GitHub (`github.com`) once a day for the newest version. GitHub passes that on to one of its download servers, such as `release-assets.githubusercontent.com`. If a check fails, Perchbar may try again an hour later.
 - GitHub sees your IP address, which file Perchbar asks for (`latest.json`), and the name and version of the part that asks, `tauri-plugin-updater`. The request does not say which version of Perchbar you have, and it holds nothing about you, your PC or your widgets. What GitHub does with this is up to its own privacy policy.
 - GitHub counts how often each file of a release is downloaded, and everyone can see that number, also the maker of Perchbar. It does not show who downloaded the file.
-- To stop this, turn off **Check for updates daily** in the settings window. The button **Check for updates** there asks GitHub at any time, also when the daily check is off. **Release notes** shows what came with that answer. If it came without notes, the button opens a page on GitHub in your browser.
-- Perchbar downloads a new version only after you choose **Install** (or **Try again**) in the settings window. It then looks for the newest version once more and gets the installer from GitHub, the same way as above. GitHub sees your IP address and which installer it is, and so which version and which kind of processor it is for.
+- To stop this, turn off **Check for updates daily** in the settings window. The button **Check for updates** there asks GitHub at any time, also when the daily check is off. **Release notes** shows what came with that answer. If it came without notes, or the new version could not be installed, the button opens a page on GitHub in your browser.
+- Perchbar downloads a new version after you choose **Install** (or **Try again**) in the settings window. If you turn on **Install updates automatically**, it also does so by itself: when nobody has used the PC for 10 minutes, or when Perchbar starts. That switch is off until you turn it on. While it is on, Perchbar asks Windows how long ago the mouse or keyboard was last used, not what was done with them, and keeps no record of that.
+- Before each installation, Perchbar looks for the newest version once more. If it does not have it yet, it gets the installer from GitHub, the same way as above. GitHub sees your IP address and which installer it is, and so which version and which kind of processor it is for.
 - The version from the Microsoft Store does none of this. The Store updates it.
 
 ### Widgets
@@ -34,16 +35,16 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 
 - your widgets, their settings and their order, and the settings of Perchbar itself
 - what each widget remembers, such as the last prices
-- when Perchbar last looked for a new version, what it found and the release notes of that version, the version it is installing, when a download last failed and why the last installation failed, in `update.json`
+- when Perchbar last looked for a new version, what it found and the release notes of that version, the version it is installing, when a download last failed, how often automatic downloads of a version failed, why the last installation failed, and when it tried to install a version automatically, in `update.json`
 - what you approved for each widget, and the location of widget folders you added yourself
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
 - a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
 
 The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.perchbar.app`.
 
-When you install a new version, its installer and a temporary copy of Perchbar are put in your temp folder (`%TEMP%`). Perchbar deletes them when it starts and once more 10 minutes later. It leaves a folder alone if anything else is in it.
+When a new version is installed, its installer and a temporary copy of Perchbar are put in your temp folder (`%TEMP%`). Perchbar deletes them when it starts and once more 10 minutes later. It leaves a folder alone if anything else is in it.
 
-When the daily check finds a new version, Perchbar can show a Windows notification with the version number. Windows keeps notifications in its own list.
+Perchbar can show a Windows notification with the version number when the daily check finds a new version that it will not install automatically, when automatic downloads of a version keep failing, after an update, and when it gives up on installing one automatically. Windows keeps notifications in its own list.
 
 If **Start with Windows** is on, Windows also keeps an entry that starts Perchbar when you sign in.
 

@@ -52,6 +52,8 @@ Run the same widget more than once (a clock for each office), or group several w
 
 Click a widget to open its settings (a click on a group moves it to the next widget; right-click and choose **Widget settings** instead). **Open Perchbar settings** in the same menu opens the window without a widget picked. From there you add, configure, reorder, group and hide widgets, and turn **Start with Windows** on or off. Perchbar makes room for other apps' widgets on the taskbar by itself; **Extra space at the edge** keeps extra pixels free on top of that. With **Position on the taskbar** you put the strip next to the tray or on the left side of a taskbar with centered icons. The taskbar can be on any edge of the screen: on the left or right edge the widgets are stacked, and the left side becomes the top. If there is no room for the strip, start Perchbar again to open its settings. API keys and other secrets are encrypted for your Windows account and never written to the settings file.
 
+Perchbar looks for a new version once a day and tells you when there is one. You choose when to install it with **Install** in the settings window. **Install updates automatically** does it for you and is off until you turn it on. Perchbar then installs a new version when nobody has used the mouse or keyboard for 10 minutes and the settings window is closed, or else the next time it starts. It then tells you about a new version beforehand only if the download has failed three times. It shows no window while it installs, also not over a game or a full-screen video; your widgets are gone for about 15 seconds. If an installation fails, Perchbar tries once more after at least a day, then tells you and leaves that version to you. The version from the Microsoft Store is updated by the Store.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
@@ -92,7 +94,7 @@ Perchbar is in early development. The taskbar strip, the sandbox, the settings w
 
 Download the latest installer from [Releases](https://github.com/bardesss/perchbar/releases). Files with `arm64` in the name are for PCs with an ARM processor, such as Snapdragon laptops; `x64` is for all others. The installer needs no admin rights. Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
-Perchbar asks GitHub once a day whether there is a new version. You can turn that off in the settings window. It installs a new version only when you choose **Install** there.
+Perchbar asks GitHub once a day whether there is a new version. You can turn that off in the settings window. It installs a new version only when you choose **Install** there, or by itself if you turn on **Install updates automatically**.
 
 The builds are not code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**.
 

@@ -29,6 +29,8 @@ async function mount(
   start: {
     autostart?: boolean;
     autostartNote?: AutostartNote | null;
+    checkUpdates?: boolean;
+    autoUpdate?: boolean;
     update?: UpdateView | null;
   } = {},
 ) {
@@ -38,6 +40,7 @@ async function mount(
     side: "tray" as Side,
     edgeOffset: 8,
     checkUpdates: true,
+    autoUpdate: false,
     update: IDLE as UpdateView | null,
     version: "1.2.3",
     ...start,
@@ -50,7 +53,11 @@ async function mount(
     if (cmd === "set_autostart") saved.autostart = args.on as boolean;
     if (cmd === "set_side") saved.side = args.side as Side;
     if (cmd === "set_edge_offset") saved.edgeOffset = args.dip as number;
-    if (cmd === "set_check_updates") saved.checkUpdates = args.on as boolean;
+    if (cmd === "set_check_updates") {
+      saved.checkUpdates = args.on as boolean;
+      saved.autoUpdate &&= saved.checkUpdates;
+    }
+    if (cmd === "set_auto_update") saved.autoUpdate = args.on as boolean;
   });
   // Like App.svelte: every change reads the state again.
   const onchanged = () => view.rerender({ ...saved });
@@ -277,6 +284,59 @@ test("a daily check that cannot be saved shows the error and goes back", async (
   await waitFor(() => expect(daily().checked).toBe(true));
 });
 
+const automatic = () =>
+  screen.getByRole<HTMLInputElement>("switch", { name: "Install updates automatically" });
+const NEEDS_CHECK = "Turn on the daily check to use this.";
+
+test("automatic installing is off until the user turns it on", async () => {
+  const { user, calls } = await mount();
+  expect(automatic().checked).toBe(false);
+  expect(automatic().disabled).toBe(false);
+  expect(screen.queryByText(NEEDS_CHECK)).toBeNull();
+  await user.click(automatic());
+  expect(calls).toEqual([["set_auto_update", { on: true }]]);
+  await waitFor(() => expect(automatic().checked).toBe(true));
+  await user.click(automatic());
+  expect(calls[1]).toEqual(["set_auto_update", { on: false }]);
+  await waitFor(() => expect(automatic().checked).toBe(false));
+});
+
+test("automatic installing cannot be used without the daily check", async () => {
+  const { user, calls } = await mount(undefined, { autoUpdate: true });
+  expect(automatic().checked).toBe(true);
+  await user.click(daily());
+  const note = await screen.findByText(NEEDS_CHECK);
+  expect(automatic().disabled).toBe(true);
+  expect(automatic().checked).toBe(false);
+  expect(automatic().getAttribute("aria-describedby")).toBe(note.id);
+  await user.click(automatic());
+  expect(calls).toEqual([["set_check_updates", { on: false }]]);
+
+  await user.click(daily());
+  await waitFor(() => expect(automatic().disabled).toBe(false));
+  expect(automatic().checked).toBe(false);
+  expect(screen.queryByText(NEEDS_CHECK)).toBeNull();
+});
+
+test("automatic installing that cannot be saved shows the error and goes back", async () => {
+  const { user } = await mount(refuse("Cannot save the update setting"));
+  await user.click(automatic());
+  expect((await screen.findByRole("alert")).textContent).toBe("Cannot save the update setting");
+  await waitFor(() => expect(automatic().checked).toBe(false));
+});
+
+test("one update setting is saved at a time", async () => {
+  const { saves, save } = held();
+  const { user, calls } = await mount(save);
+  await user.click(automatic());
+  await user.click(daily());
+  expect(daily().checked).toBe(true);
+  expect(calls).toEqual([["set_auto_update", { on: true }]]);
+  saves[0].finish();
+  await waitFor(() => expect(automatic().getAttribute("aria-busy")).toBe("false"));
+  expect(automatic().checked).toBe(true);
+});
+
 test("a second click during a check does not check again", async () => {
   const { saves, save } = held();
   const { user, saved, calls } = await mount(save);
@@ -445,6 +505,24 @@ test("release notes open GitHub when the notes miss that version", async () => {
   await user.click(screen.getByRole("button", { name: "Release notes" }));
   expect(onwhatsnew).not.toHaveBeenCalled();
   expect(calls).toEqual([["open_release_notes", {}]]);
+});
+
+test("release notes open GitHub, where the installer is, after a failed install", async () => {
+  const { user, calls, onwhatsnew } = await mount(undefined, {
+    update: { ...FAILED, notes: notesFor("0.5.0") },
+  });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(onwhatsnew).not.toHaveBeenCalled();
+  expect(calls).toEqual([["open_release_notes", {}]]);
+});
+
+test("release notes open What's new after a failed check", async () => {
+  const { user, calls, onwhatsnew } = await mount(undefined, {
+    update: { ...FAILED, failed: "check", notes: notesFor("0.5.0") },
+  });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(onwhatsnew).toHaveBeenCalledOnce();
+  expect(calls).toEqual([]);
 });
 
 test("the Store version has What's new as well", async () => {

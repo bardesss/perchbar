@@ -33,7 +33,9 @@ tempfile = "3"
 # Without the defaults: `system-proxy` would also make the widgets' own HTTP client
 # use the Windows proxy, as Cargo builds the shared hyper-util once with all
 # features asked for. `zip` is for an installer format Perchbar does not use.
-tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
+# Pinned: `update/helper.rs` and `update/leftovers.rs` rely on how this version
+# works, so a new one needs a test with a real update.
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
 
 [dev-dependencies]
 # To make the updater's signature errors in tests.

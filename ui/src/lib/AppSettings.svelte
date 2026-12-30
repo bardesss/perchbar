@@ -21,6 +21,7 @@
     side: Side;
     edgeOffset: number;
     checkUpdates: boolean;
+    autoUpdate: boolean;
     /** Null in the Store version: nothing about updates is shown. */
     update: UpdateView | null;
     version: string;
@@ -34,6 +35,7 @@
     side,
     edgeOffset,
     checkUpdates,
+    autoUpdate,
     update,
     version,
     onchanged,
@@ -213,7 +215,16 @@
       <button type="button" class="btn subtle" onclick={quit}>Quit Perchbar</button>
     </span>
   </div>
-  {#if update}<UpdateSection bind:this={updates} {checkUpdates} {update} {onchanged} {onwhatsnew} />{/if}
+  {#if update}
+    <UpdateSection
+      bind:this={updates}
+      {checkUpdates}
+      {autoUpdate}
+      {update}
+      {onchanged}
+      {onwhatsnew}
+    />
+  {/if}
 </section>
 
 <style>

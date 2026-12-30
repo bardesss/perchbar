@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -16,7 +16,7 @@ pub struct UpdateState {
     pub failed_checks: u32,
     pub found: Option<String>,
     /// What changed in `found`, as in `CHANGELOG.md`.
-    #[serde(deserialize_with = "lenient_text")]
+    #[serde(deserialize_with = "lenient")]
     pub found_notes: Option<String>,
     pub announced: Option<String>,
     pub tries_version: Option<String>,
@@ -24,7 +24,16 @@ pub struct UpdateState {
     pub tries: Vec<i64>,
     pub installing: Option<Installing>,
     pub download_failed_at: Option<i64>,
+    #[serde(deserialize_with = "lenient")]
+    pub failed_downloads: Option<FailedDownloads>,
     pub last_error: Option<String>,
+}
+
+/// How often `version` could not be downloaded automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedDownloads {
+    pub version: String,
+    pub count: u32,
 }
 
 /// An install that was started and not yet seen to have worked or failed.
@@ -35,20 +44,28 @@ pub struct Installing {
     pub by_hand: bool,
 }
 
-/// Anything but text counts as none, so bad notes do not reset the rest: that
-/// holds the tries, which keep Perchbar from installing again and again.
-fn lenient_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+/// A bad value counts as none, so it does not reset the rest: that holds the
+/// tries, which keep Perchbar from installing again and again.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
     let v = serde_json::Value::deserialize(d)?;
-    Ok(v.as_str().map(str::to_string))
+    Ok(serde_json::from_value(v).ok())
 }
 
-/// Reads `update.json`. A missing or damaged file is an empty state.
-pub fn load(path: &Path) -> UpdateState {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return UpdateState::default();
+/// Reads `update.json`. A missing or damaged file is an empty state. One that
+/// cannot be read now, such as when it is in use, is an error: it can hold
+/// tries, so do not save over it.
+pub fn load(path: &Path) -> io::Result<UpdateState> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(UpdateState::default()),
+        Err(e) => return Err(e),
     };
-    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(json).unwrap_or_default()
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(serde_json::from_slice(json).unwrap_or_default())
 }
 
 /// Writes `<path>.tmp` next to the target, then renames it over the target.
@@ -64,7 +81,7 @@ pub fn save(path: &Path, s: &UpdateState) -> io::Result<()> {
 /// Saves why the install that `update.json` tells about went wrong, for a
 /// process that ends right after.
 pub fn save_error(path: &Path, message: &str) -> io::Result<()> {
-    let mut s = load(path);
+    let mut s = load(path)?;
     s.last_error = Some(message.to_string());
     save(path, &s)
 }
@@ -77,10 +94,10 @@ mod tests {
     fn missing_or_damaged_file_is_empty_state() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("update.json");
-        assert_eq!(load(&path), UpdateState::default());
+        assert_eq!(load(&path).unwrap(), UpdateState::default());
         for bad in ["{", r#"{"tries":"x"}"#] {
             std::fs::write(&path, bad).unwrap();
-            assert_eq!(load(&path), UpdateState::default(), "{bad}");
+            assert_eq!(load(&path).unwrap(), UpdateState::default(), "{bad}");
         }
     }
 
@@ -91,9 +108,38 @@ mod tests {
         // Without `tries`, Perchbar could install again and again.
         for json in [r#"{"tries":[1],"foundNotes":5}"#, r#"{"tries":[1]}"#] {
             std::fs::write(&path, json).unwrap();
-            let got = load(&path);
+            let got = load(&path).unwrap();
             assert_eq!((got.tries, got.found_notes), (vec![1], None), "{json}");
         }
+    }
+
+    #[test]
+    fn a_damaged_count_of_failed_downloads_does_not_reset_the_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        for bad in ["5", "null", "{}", r#"{"version":"0.5.0","count":-1}"#] {
+            let json = format!(r#"{{"tries":[1],"failedDownloads":{bad}}}"#);
+            std::fs::write(&path, json).unwrap();
+            let got = load(&path).unwrap();
+            assert_eq!((got.tries, got.failed_downloads), (vec![1], None), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_use_is_not_an_empty_state() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        std::fs::write(&path, r#"{"tries":[1]}"#).unwrap();
+        let mut open = std::fs::File::options();
+        let busy = open.read(true).share_mode(0).open(&path).unwrap();
+        assert!(load(&path).is_err());
+        assert!(save_error(&path, "no").is_err());
+        assert!(!dir.path().join("update.json.tmp").exists());
+        drop(busy);
+        assert_eq!(load(&path).unwrap().tries, [1]);
+        save_error(&path, "no").unwrap();
+        assert_eq!(load(&path).unwrap().tries, [1]);
     }
 
     #[test]
@@ -117,7 +163,7 @@ mod tests {
             last_error: Some("no".into()),
             ..before
         };
-        assert_eq!(load(&path), expected);
+        assert_eq!(load(&path).unwrap(), expected);
     }
 
     #[test]
@@ -138,10 +184,14 @@ mod tests {
                 by_hand: true,
             }),
             download_failed_at: Some(6),
+            failed_downloads: Some(FailedDownloads {
+                version: "0.5.0".into(),
+                count: 2,
+            }),
             last_error: Some("no".into()),
         };
         save(&path, &state).unwrap();
-        assert_eq!(load(&path), state);
+        assert_eq!(load(&path).unwrap(), state);
         let json = std::fs::read_to_string(&path).unwrap();
         assert!(json.contains("\"lastFailedCheck\""), "{json}");
         assert!(json.contains("\"byHand\""), "{json}");

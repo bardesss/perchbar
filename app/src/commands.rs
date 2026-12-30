@@ -2143,6 +2143,9 @@ mod tests {
             fn settings_open(&self) -> bool {
                 true
             }
+            fn may_act_alone(&self) -> bool {
+                false
+            }
             fn check_updates(&self) -> bool {
                 true
             }

@@ -100,7 +100,8 @@ const AFTER_PANIC: Duration = Duration::from_secs(policy::RETRY as u64);
 
 /// Settles the last update, then looks at the clock every minute.
 async fn keep_checking(updates: Arc<UpdateService>) {
-    updates.start().await;
+    let starting = updates.clone();
+    panics(async move { starting.start().await }).await;
     tauri::async_runtime::spawn(clean_up(updates.clone()));
     tokio::time::sleep(FIRST_CHECK_AFTER).await;
     keep_ticking(|| {
@@ -117,15 +118,23 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     loop {
-        // A task of its own, which keeps the panic to itself.
-        let wait = if tokio::spawn(tick()).await.is_err_and(|e| e.is_panic()) {
-            log::error!("a check for updates panicked");
+        let wait = if panics(tick()).await {
             AFTER_PANIC
         } else {
             CHECK_TICK
         };
         tokio::time::sleep(wait).await;
     }
+}
+
+/// Runs `work` in a task of its own, which keeps a panic to itself. Returns
+/// whether there was one.
+async fn panics(work: impl Future<Output = ()> + Send + 'static) -> bool {
+    let panicked = tokio::spawn(work).await.is_err_and(|e| e.is_panic());
+    if panicked {
+        log::error!("updating panicked");
+    }
+    panicked
 }
 
 /// When the last installer and helper are done for sure.
@@ -261,7 +270,7 @@ fn main() {
                 prefs_path: paths::prefs_file(),
                 bridge,
                 strip: update_tx,
-                may_notify: exe.as_ref().is_ok_and(|exe| how.may_notify(exe)),
+                may_act_alone: exe.as_ref().is_ok_and(|exe| how.may_act_alone(exe)),
             }),
             paths::update_file(),
             env!("CARGO_PKG_VERSION"),
