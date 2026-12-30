@@ -25,3 +25,23 @@ npm --prefix ui run build
 To build without releasing, run the **Release** workflow by hand from the Actions tab. The files are attached to the run as an artifact.
 
 Builds are not code-signed yet, so SmartScreen warns on first run.
+
+## Microsoft Store
+
+The **Release** workflow also makes `Perchbar-<version>.msixbundle`, with the x64 and the ARM64 app in it. It is not part of the GitHub release: it is unsigned, so Windows will not install it. The Store signs it.
+
+1. Open the workflow run of the tag and download the artifact `store-bundle`. GitHub packs it in a zip; take the `.msixbundle` out.
+2. Open Perchbar in [Partner Center](https://partner.microsoft.com/dashboard) and start an update.
+3. Under **Packages**, upload the `.msixbundle`. Put the changelog section in "What's new in this version", then submit.
+
+The Store only accepts a version that is higher than the last one. The package version is the app version with `.0` behind it.
+
+The package name and publisher in `packaging/store/identity.json` must be the ones Partner Center shows under **Product identity**. Until they are filled in, the file holds test values and the Store refuses the bundle.
+
+To make the package on your own PC you need PowerShell 7 and the Windows SDK. After a release build:
+
+```powershell
+packaging/store/build.ps1 -Exe target/release/perchbar.exe -Arch x64 -Out target/store
+```
+
+With `-LayoutOnly` you get an unpacked folder instead. With developer mode on, `Add-AppxPackage -Register <folder>/AppxManifest.xml` installs it for a test.
