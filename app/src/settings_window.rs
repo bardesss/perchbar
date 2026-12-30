@@ -17,6 +17,8 @@ use tokio::sync::watch;
 pub const LABEL: &str = "settings";
 /// Sent to the page with an instance id to show that widget's settings.
 pub const EVENT_FOCUS: &str = "perchbar://focus";
+/// Sent with [`EVENT_FOCUS`] instead of an instance id to show the update.
+pub const FOCUS_UPDATE: &str = "@update";
 /// Sent to the page (no payload) when widget state changed.
 pub const EVENT_STATE: &str = "perchbar://state-changed";
 /// Sent by the page once it listens for [`EVENT_FOCUS`].
@@ -84,8 +86,8 @@ fn readiness() -> std::sync::MutexGuard<'static, Readiness> {
 }
 
 /// Opens the settings window, or brings the open one forward. With `focus`,
-/// the page is told to show that instance once it is ready. Call it on the
-/// main thread.
+/// the page is told to show that instance, or [`FOCUS_UPDATE`], once it is
+/// ready. Call it on the main thread.
 pub fn open<R: Runtime>(app: &AppHandle<R>, focus: Option<String>) {
     if !LISTENING.swap(true, Ordering::AcqRel) {
         let handle = app.clone();
@@ -255,6 +257,10 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         ipc::set_autostart,
         ipc::set_side,
         ipc::set_edge_offset,
+        ipc::set_check_updates,
+        ipc::set_auto_update,
+        ipc::check_for_updates,
+        ipc::open_release_notes,
         ipc::open_log_folder,
         ipc::quit_app,
         ipc::inspect_folder,

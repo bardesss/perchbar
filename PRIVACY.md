@@ -6,7 +6,17 @@ Perchbar collects nothing about you. It has no account, no ads, no tracking and 
 
 ## What goes over the internet
 
-Perchbar itself contacts no websites. Widgets do, to get what they show.
+Perchbar itself contacts only GitHub, to look for a new version. Widgets contact websites to get what they show.
+
+### Looking for a new version
+
+- Perchbar asks GitHub (`github.com`) once a day for the newest version. GitHub passes that on to one of its download servers, such as `release-assets.githubusercontent.com`. If a check fails, Perchbar may try again an hour later.
+- GitHub sees your IP address, which file Perchbar asks for (`latest.json`), and the name and version of the part that asks, `tauri-plugin-updater`. The request does not say which version of Perchbar you have, and it holds nothing about you, your PC or your widgets. What GitHub does with this is up to its own privacy policy.
+- GitHub counts how often each file of a release is downloaded, and everyone can see that number, also the maker of Perchbar. It does not show who downloaded the file.
+- To stop this, turn off **Check for updates daily** in the settings window. The button **Check for updates** there asks GitHub at any time, also when the daily check is off. **Release notes** opens a page on GitHub in your browser.
+- The version from the Microsoft Store does not do this. The Store updates it.
+
+### Widgets
 
 - A widget can only contact the websites it lists. Perchbar shows that list and asks for your approval before a widget you add yourself can use them. The widgets that come with Perchbar are approved for you.
 - A website that a widget contacts sees your IP address, the name and version of Perchbar, and what the widget asks for. A widget can also send what it knows: the settings you gave it, such as an API key for that website, what it remembered earlier, and your PC's time and time zone offset. What the website does with this is up to its own privacy policy.
@@ -23,9 +33,10 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 
 - your widgets, their settings and their order, and the settings of Perchbar itself
 - what each widget remembers, such as the last prices
+- when Perchbar last looked for a new version and what it found, in `update.json`
 - what you approved for each widget, and the location of widget folders you added yourself
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
-- a log with starts, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
+- a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
 
 The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.perchbar.app`.
 

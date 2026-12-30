@@ -102,6 +102,11 @@ pub fn rotated(path: &Path) -> PathBuf {
 
 impl Log for FileLogger {
     fn enabled(&self, metadata: &Metadata) -> bool {
+        // Its errors hold the whole address, which can be a long temporary
+        // one. Perchbar logs the cause itself, without the address.
+        if metadata.target().starts_with("tauri_plugin_updater") {
+            return false;
+        }
         // Perchbar's own messages at the chosen level; dependencies only warn+.
         let limit = if metadata.target().starts_with("perchbar") {
             self.level
@@ -218,6 +223,20 @@ mod tests {
         assert!(!logger.enabled(&meta("perchbar::scheduler", log::Level::Debug)));
         assert!(!logger.enabled(&meta("reqwest::connect", log::Level::Info)));
         assert!(logger.enabled(&meta("tao::platform", log::Level::Warn)));
+    }
+
+    #[test]
+    fn the_updater_plugin_logs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let logger =
+            FileLogger::open(&dir.path().join("a.log"), MAX_BYTES, LevelFilter::Trace).unwrap();
+        for target in ["tauri_plugin_updater", "tauri_plugin_updater::updater"] {
+            let meta = Metadata::builder()
+                .target(target)
+                .level(log::Level::Error)
+                .build();
+            assert!(!logger.enabled(&meta), "{target}");
+        }
     }
 
     #[test]

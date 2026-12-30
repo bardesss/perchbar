@@ -28,6 +28,7 @@ use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
 use crate::strip::model::SlotState;
 use crate::strip::placement::{Place, Side};
+use crate::update::{UpdateService, UpdateView};
 use crate::validate::{self, FieldError};
 
 /// What a failed command tells the page. Never holds a secret value.
@@ -67,6 +68,9 @@ pub type CommandResult<T> = Result<T, CommandError>;
 /// Told where the strip goes from now on. Must not block.
 pub type OnPlace = Box<dyn Fn(Place) + Send + Sync>;
 
+/// Asks how updating stands. None in the Store version. Must not block.
+pub type AskUpdate = Box<dyn Fn() -> Option<UpdateView> + Send + Sync>;
+
 /// Shared state behind the commands (Tauri managed state).
 pub struct AppState {
     sched: SchedulerHandle,
@@ -83,6 +87,7 @@ pub struct AppState {
     /// Held while `app.json` is read, changed and written.
     prefs_lock: Mutex<()>,
     on_place: OnPlace,
+    update_view: AskUpdate,
 }
 
 /// What `approvals.json` and `local.json` hold, kept in step with them.
@@ -234,6 +239,12 @@ pub struct StateView {
     pub side: Side,
     /// Extra room at that end, in DIPs.
     pub edge_offset: u32,
+    /// Look for a new version once a day.
+    pub check_updates: bool,
+    /// Install it without asking.
+    pub auto_update: bool,
+    /// None when the Store does the updating.
+    pub update: Option<UpdateView>,
     pub version: String,
     pub log_folder: String,
 }
@@ -376,6 +387,7 @@ impl AppState {
         autostart: Arc<dyn Autostart + Send + Sync>,
         data_dir: PathBuf,
         on_place: OnPlace,
+        update_view: AskUpdate,
     ) -> AppState {
         AppState {
             sched,
@@ -402,6 +414,7 @@ impl AppState {
             }),
             prefs_lock: Mutex::new(()),
             on_place,
+            update_view,
             data_dir,
         }
     }
@@ -584,8 +597,9 @@ impl AppState {
             })
             .collect();
 
-        let prefs = prefs::load(&self.prefs_file());
-        let place = prefs.map(|p| p.place()).unwrap_or_default();
+        let loaded = prefs::load(&self.prefs_file());
+        let prefs = loaded.unwrap_or_else(|| AppPrefs::new(false));
+        let place = prefs.place();
         let (autostart, autostart_note) = self.autostart.state();
         Ok(StateView {
             widgets,
@@ -597,6 +611,9 @@ impl AppState {
             autostart_note,
             side: place.side,
             edge_offset: place.offset,
+            check_updates: prefs.check_updates,
+            auto_update: prefs.auto_update,
+            update: (self.update_view)(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             log_folder: self.log_folder().display().to_string(),
         })
@@ -860,6 +877,36 @@ impl AppState {
         let prefs = saved.map_err(|_| CommandError::new("Cannot save the position"))?;
         (self.on_place)(prefs.place());
         Ok(())
+    }
+
+    /// Turns the daily check on or off. Off takes automatic installing
+    /// with it, in the same save.
+    pub fn set_check_updates(&self, on: bool) -> CommandResult<()> {
+        let guard = self.lock_prefs();
+        self.save_update_setting(&guard, |p| {
+            p.check_updates = on;
+            p.auto_update &= on;
+        })
+    }
+
+    /// Turns automatic installing on or off.
+    pub fn set_auto_update(&self, on: bool) -> CommandResult<()> {
+        let guard = self.lock_prefs();
+        if on && prefs::load(&self.prefs_file()).is_some_and(|p| !p.check_updates) {
+            return Err(CommandError::new("Turn on the daily check first"));
+        }
+        self.save_update_setting(&guard, |p| p.auto_update = on)
+    }
+
+    fn save_update_setting(
+        &self,
+        guard: &MutexGuard<'_, ()>,
+        change: impl FnOnce(&mut AppPrefs),
+    ) -> CommandResult<()> {
+        let saved = self.edit_prefs(guard, change);
+        saved
+            .map(|_| ())
+            .map_err(|_| CommandError::new("Cannot save the update setting"))
     }
 
     fn lock_prefs(&self) -> MutexGuard<'_, ()> {
@@ -1162,8 +1209,51 @@ fn widget_view(
     }
 }
 
-/// Opens the folder holding the log file in Explorer. The only command that
-/// starts a process; it passes nothing the page sent.
+/// Checks for a new version and waits for the answer, which is in the state
+/// view. `updates` is None in the Store version.
+pub async fn check_for_updates(updates: Option<&UpdateService>) -> CommandResult<()> {
+    updates.ok_or_else(store_updates)?.check_now().await;
+    Ok(())
+}
+
+fn store_updates() -> CommandError {
+    CommandError::new("Updates come from the Microsoft Store")
+}
+
+/// The page with the release notes of the version that was found.
+fn release_notes_url(updates: Option<&UpdateService>) -> CommandResult<String> {
+    let found = updates.ok_or_else(store_updates)?.view().version;
+    let version = found.ok_or_else(|| CommandError::new("There is no new version"))?;
+    Ok(format!(
+        "https://github.com/bardesss/perchbar/releases/tag/v{version}"
+    ))
+}
+
+/// Opens the release notes of the found version in the browser. Like
+/// [`open_log_folder`] it starts Explorer, with nothing the page sent.
+pub fn open_release_notes(updates: Option<&UpdateService>) -> CommandResult<()> {
+    let url = release_notes_url(updates)?;
+    explorer(url.as_ref()).map_err(|e| {
+        log::warn!("cannot open {url}: {e}");
+        CommandError::new("Cannot open the release notes")
+    })
+}
+
+/// Has Explorer open `target`. Never call it with anything the page sent.
+fn explorer(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    // A full path, so no explorer.exe planted next to Perchbar is started.
+    let windows = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    std::process::Command::new(windows.join("explorer.exe"))
+        .arg(target)
+        .spawn()
+        .map(drop)
+}
+
+/// Opens the folder holding the log file in Explorer. Only this and
+/// [`open_release_notes`] start a process; neither passes anything the page
+/// sent.
 pub fn open_log_folder() -> CommandResult<()> {
     let log_file = crate::paths::log_file();
     let folder = log_file
@@ -1172,24 +1262,16 @@ pub fn open_log_folder() -> CommandResult<()> {
     if let Err(e) = std::fs::create_dir_all(folder) {
         log::warn!("cannot create {}: {e}", folder.display());
     }
-    // A full path, so no explorer.exe planted next to Perchbar is started.
-    let windows = std::env::var_os("SystemRoot")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    std::process::Command::new(windows.join("explorer.exe"))
-        .arg(folder)
-        .spawn()
-        .map(drop)
-        .map_err(|e| {
-            log::warn!("cannot open {}: {e}", folder.display());
-            CommandError::new("Cannot open the log folder")
-        })
+    explorer(folder.as_os_str()).map_err(|e| {
+        log::warn!("cannot open {}: {e}", folder.display());
+        CommandError::new("Cannot open the log folder")
+    })
 }
 
 /// The `#[tauri::command]` wrappers. They only forward to `AppState`.
 pub mod ipc {
     use super::*;
-    use tauri::State;
+    use tauri::{Manager, State};
 
     #[tauri::command(async)]
     pub fn get_state(state: State<'_, AppState>) -> CommandResult<StateView> {
@@ -1296,6 +1378,34 @@ pub mod ipc {
     #[tauri::command(async)]
     pub fn set_edge_offset(state: State<'_, AppState>, dip: u32) -> CommandResult<()> {
         state.set_edge_offset(dip)
+    }
+
+    #[tauri::command(async)]
+    pub fn set_check_updates(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
+        state.set_check_updates(on)
+    }
+
+    #[tauri::command(async)]
+    pub fn set_auto_update(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
+        state.set_auto_update(on)
+    }
+
+    /// None in the Store version, which has no update service.
+    fn updates<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<Arc<UpdateService>> {
+        app.try_state::<Arc<UpdateService>>()
+            .map(|s| s.inner().clone())
+    }
+
+    #[tauri::command]
+    pub async fn check_for_updates<R: tauri::Runtime>(
+        app: tauri::AppHandle<R>,
+    ) -> CommandResult<()> {
+        super::check_for_updates(updates(&app).as_deref()).await
+    }
+
+    #[tauri::command(async)]
+    pub fn open_release_notes<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CommandResult<()> {
+        super::open_release_notes(updates(&app).as_deref())
     }
 
     /// Ends Perchbar, as "Quit Perchbar" in the strip's menu does.
@@ -1415,6 +1525,8 @@ mod tests {
         autostart: Arc<FakeAutostart>,
         /// Every place the strip was told about.
         places: Arc<Mutex<Vec<Place>>>,
+        /// What the updater answers.
+        update: Arc<Mutex<Option<UpdateView>>>,
         dir: tempfile::TempDir,
     }
 
@@ -1464,6 +1576,8 @@ mod tests {
             let autostart = Arc::new(FakeAutostart::default());
             let places: Arc<Mutex<Vec<Place>>> = Arc::default();
             let told = places.clone();
+            let update: Arc<Mutex<Option<UpdateView>>> = Arc::default();
+            let asked = update.clone();
             let state = AppState::new(
                 sched,
                 secrets,
@@ -1471,11 +1585,13 @@ mod tests {
                 autostart.clone(),
                 dir.path().to_path_buf(),
                 Box::new(move |place| told.lock().unwrap().push(place)),
+                Box::new(move || asked.lock().unwrap().clone()),
             );
             Rig {
                 state,
                 autostart,
                 places,
+                update,
                 dir,
             }
         }
@@ -1869,6 +1985,142 @@ mod tests {
         assert!(rig.state.set_edge_offset(2001).is_err());
         assert!(rig.places.lock().unwrap().is_empty());
         assert_eq!(rig.state.get_state().unwrap().edge_offset, 0);
+    }
+
+    #[tokio::test]
+    async fn check_updates_off_also_turns_automatic_off() {
+        let rig = Rig::start();
+        rig.state.set_auto_update(true).unwrap();
+        assert!(rig.state.get_state().unwrap().auto_update);
+        rig.state.set_check_updates(false).unwrap();
+        let view = rig.state.get_state().unwrap();
+        assert!(!view.check_updates);
+        assert!(!view.auto_update);
+        // Turning the check back on leaves automatic off.
+        rig.state.set_check_updates(true).unwrap();
+        let view = rig.state.get_state().unwrap();
+        assert!(view.check_updates);
+        assert!(!view.auto_update);
+    }
+
+    #[tokio::test]
+    async fn automatic_needs_the_daily_check() {
+        let rig = Rig::start();
+        rig.state.set_check_updates(false).unwrap();
+        let err = rig.state.set_auto_update(true).unwrap_err();
+        assert_eq!(err.message, "Turn on the daily check first");
+        assert!(!rig.state.get_state().unwrap().auto_update);
+    }
+
+    #[tokio::test]
+    async fn check_updates_off_saves_automatic_as_off() {
+        let rig = Rig::start();
+        rig.state.set_auto_update(true).unwrap();
+        rig.state.set_check_updates(false).unwrap();
+        // The file itself: `prefs::load` would hide a leftover true.
+        let text = std::fs::read_to_string(rig.dir.path().join("app.json")).unwrap();
+        let raw: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(raw["checkUpdates"], false);
+        assert_eq!(raw["autoUpdate"], false);
+    }
+
+    #[tokio::test]
+    async fn an_update_setting_that_cannot_be_saved_is_an_error() {
+        let rig = Rig::start();
+        // A folder where the temporary file goes makes every save fail.
+        std::fs::create_dir(rig.dir.path().join("app.json.tmp")).unwrap();
+        for result in [
+            rig.state.set_check_updates(false),
+            rig.state.set_auto_update(true),
+        ] {
+            assert_eq!(
+                result.unwrap_err().message,
+                "Cannot save the update setting"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn update_settings_keep_the_other_preferences() {
+        let rig = Rig::start();
+        rig.state.set_edge_offset(12).unwrap();
+        rig.state.set_check_updates(false).unwrap();
+        assert_eq!(rig.state.get_state().unwrap().edge_offset, 12);
+    }
+
+    #[tokio::test]
+    async fn state_passes_on_how_updating_stands() {
+        use crate::update::Phase;
+        let rig = Rig::start();
+        let update = || {
+            let view = rig.state.get_state().unwrap();
+            serde_json::to_value(view).unwrap()["update"].clone()
+        };
+        assert_eq!(update(), Value::Null, "the Store version");
+        *rig.update.lock().unwrap() = Some(UpdateView {
+            phase: Phase::Available,
+            version: Some("0.5.0".into()),
+            ..UpdateView::default()
+        });
+        assert_eq!(update()["phase"], "available");
+        assert_eq!(update()["version"], "0.5.0");
+    }
+
+    #[tokio::test]
+    async fn update_commands_are_refused_in_the_store_version() {
+        let message = "Updates come from the Microsoft Store";
+        let err = check_for_updates(None).await.unwrap_err();
+        assert_eq!(err.message, message);
+        assert_eq!(open_release_notes(None).unwrap_err().message, message);
+    }
+
+    #[tokio::test]
+    async fn release_notes_are_those_of_the_found_version() {
+        use crate::update::{Backend, Env, Fut, Notice};
+        struct Found;
+        impl Backend for Found {
+            fn check(&self) -> Fut<'_, Option<String>> {
+                Box::pin(async { Ok(Some("0.5.0".to_string())) })
+            }
+            fn download<'a>(&'a self, _: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>> {
+                Box::pin(std::future::pending())
+            }
+            fn install(&self, _: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        struct Quiet;
+        impl Env for Quiet {
+            fn now(&self) -> i64 {
+                0
+            }
+            fn idle_secs(&self) -> u64 {
+                0
+            }
+            fn settings_open(&self) -> bool {
+                true
+            }
+            fn check_updates(&self) -> bool {
+                true
+            }
+            fn auto_update(&self) -> bool {
+                false
+            }
+            fn available(&self, _: Option<String>) {}
+            fn notify(&self, _: Notice) {}
+            fn open_settings(&self) {}
+            fn changed(&self) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        let updates = UpdateService::new(Arc::new(Found), Arc::new(Quiet), path, "0.4.0");
+        let err = release_notes_url(Some(&updates)).unwrap_err();
+        assert_eq!(err.message, "There is no new version");
+        check_for_updates(Some(&updates)).await.unwrap();
+        assert_eq!(
+            release_notes_url(Some(&updates)).unwrap(),
+            "https://github.com/bardesss/perchbar/releases/tag/v0.5.0"
+        );
     }
 
     #[tokio::test]

@@ -4,6 +4,11 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ## [Unreleased]
 
+### Added
+
+- Perchbar asks GitHub once a day whether there is a new version and shows it in the right-click menu and the settings window. You can turn this off with **Check for updates daily**.
+- A **Check for updates** button in the settings window.
+
 ### Changed
 
 - A new icon: a bird that perches on a bar.

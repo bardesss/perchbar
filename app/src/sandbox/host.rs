@@ -113,9 +113,9 @@ impl HttpClient for ReqwestClient {
 
 /// An error message that includes the cause chain (reqwest hides redirect and
 /// TLS causes behind a generic top-level message).
-fn describe(e: &reqwest::Error) -> String {
+pub(crate) fn describe(e: &(dyn std::error::Error + 'static)) -> String {
     let mut msg = e.to_string();
-    let mut source = std::error::Error::source(e);
+    let mut source = e.source();
     while let Some(cause) = source {
         msg.push_str(": ");
         msg.push_str(&cause.to_string());
