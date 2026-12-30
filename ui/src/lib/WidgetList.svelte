@@ -398,7 +398,7 @@
   }
 
   .list > li.end {
-    min-height: 16px;
+    min-height: 8px;
   }
 
   .list > li.dragging {

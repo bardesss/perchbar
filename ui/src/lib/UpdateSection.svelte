@@ -42,7 +42,18 @@
         : null,
   );
 
+  // A new version stands out; without one the line stays quiet.
+  const tone = $derived(
+    update.phase === "error" && !busy
+      ? "field-error"
+      : !busy && ["available", "downloading", "installing"].includes(update.phase)
+        ? "news"
+        : "muted",
+  );
+
   let section: HTMLElement | undefined = $state();
+  let lineBox: HTMLElement | undefined = $state();
+  let buttonRow: HTMLElement | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
   let installButton: HTMLButtonElement | undefined = $state();
   // The button that gets the focus once it can be used again.
@@ -56,6 +67,15 @@
     else if (installButton && active === installButton) focusLater = "install";
   });
 
+  // Their heights while something runs, so what is under the pointer stays.
+  let held: { line: number; buttons: number } | null = $state(null);
+  $effect.pre(() => {
+    if (!busy) held = null;
+    else if (!held && lineBox && buttonRow) {
+      held = { line: lineBox.offsetHeight, buttons: buttonRow.offsetHeight };
+    }
+  });
+
   $effect(() => {
     if (busy || !focusLater) return;
     const target = focusLater === "install" ? (installButton ?? button) : button;
@@ -66,7 +86,8 @@
 
   /** Scrolls here and focuses the first button. */
   export function focus() {
-    section?.scrollIntoView({ block: "nearest" });
+    // The card around this, with the version in it.
+    (section?.closest("[role=group]") ?? section)?.scrollIntoView({ block: "nearest" });
     if (busy) focusLater = "check";
     else button?.focus();
   }
@@ -123,15 +144,19 @@
   }
 </script>
 
-<div class="update" role="group" aria-label="Updates" bind:this={section}>
+<div class="update" bind:this={section}>
   <!-- Always there, so a change in it is read out. -->
-  <div class="line">
-    <p class={update.phase === "error" && !busy ? "field-error" : "muted"} aria-live="polite">
+  <div class="line" bind:this={lineBox} style:min-height={held ? `${held.line}px` : undefined}>
+    <p class={tone} aria-live="polite">
       {line.text}
     </p>
     {#if line.progress}<span class="muted">{line.progress}</span>{/if}
   </div>
-  <div class="buttons">
+  <div
+    class="buttons"
+    bind:this={buttonRow}
+    style:min-height={held ? `${held.buttons}px` : undefined}
+  >
     <button
       type="button"
       class="btn"
@@ -152,7 +177,7 @@
       </button>
     {/if}
     {#if line.actions.includes("notes")}
-      <button type="button" class="btn subtle" onclick={openNotes}>Release notes</button>
+      <button type="button" class="btn" onclick={openNotes}>Release notes</button>
     {/if}
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
@@ -192,7 +217,7 @@
   .update {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
+    gap: 8px;
   }
 
   .row {
@@ -203,17 +228,35 @@
     min-height: 32px;
   }
 
+  /* The whole row takes the click. */
+  .row label {
+    display: flex;
+    flex: 1;
+    align-self: stretch;
+    align-items: center;
+  }
+
   .buttons {
     display: flex;
     flex-wrap: wrap;
+    align-content: flex-start;
     gap: 8px;
+  }
+
+  .buttons .btn {
+    flex: 1 1 auto;
   }
 
   .line {
     display: flex;
+    align-items: flex-start;
     gap: 6px;
     /* Room for a status at all times, so it does not move the buttons. */
     min-height: 1lh;
+  }
+
+  .news {
+    font-weight: 600;
   }
 
   p {

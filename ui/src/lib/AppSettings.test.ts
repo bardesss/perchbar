@@ -394,10 +394,11 @@ test("a check that is refused shows the error", async () => {
 
 const FAILED: UpdateView = { ...AVAILABLE, phase: "error", message: "The download failed", failed: "install" };
 
+/** The buttons about the update, without What's new beside the version. */
 const buttonNames = () =>
-  [...screen.getByRole("group", { name: "Updates" }).querySelectorAll("button")].map((b) =>
-    b.textContent?.trim(),
-  );
+  [...screen.getByRole("group", { name: "Updates" }).querySelectorAll("button")]
+    .map((b) => b.textContent?.trim())
+    .filter((name) => name !== "What's new");
 
 test("a new version offers to install it and its release notes", async () => {
   const { user, calls } = await mount(undefined, { update: AVAILABLE });
@@ -543,8 +544,7 @@ test("a failed check shows why, with one button to check again", async () => {
   const line = screen.getByText(message);
   expect(line.getAttribute("aria-live")).toBe("polite");
   expect(line.classList.contains("field-error")).toBe(true);
-  const group = screen.getByRole("group", { name: "Updates" });
-  expect(group.querySelectorAll("button")).toHaveLength(1);
+  expect(buttonNames()).toEqual(["Check for updates"]);
   expect(checkButton().disabled).toBe(false);
 });
 
@@ -618,4 +618,30 @@ test("a switch that cannot be saved shows why below the switches", async () => {
   const { user } = await mount(refuse("Disk full"));
   await user.click(daily());
   expect(inOrder(automatic(), await screen.findByRole("alert"), button("Open log folder"))).toBe(true);
+});
+
+test("the settings are in three named groups", async () => {
+  await mount();
+  const group = (name: string) => screen.getByRole("group", { name });
+  expect(group("Taskbar").contains(screen.getByLabelText("Extra space at the edge"))).toBe(true);
+  expect(group("Updates").contains(screen.getByText("Version 1.2.3"))).toBe(true);
+  expect(group("Updates").contains(automatic())).toBe(true);
+  expect(group("Perchbar").contains(button("Quit Perchbar"))).toBe(true);
+  expect(screen.getAllByRole("group")).toHaveLength(3);
+});
+
+test("every button has the same style, and only installing stands out", async () => {
+  await mount(undefined, { update: AVAILABLE });
+  const buttons = [...screen.getByRole("region", { name: "Perchbar" }).querySelectorAll("button")];
+  expect(buttons.filter((b) => !b.classList.contains("btn"))).toEqual([]);
+  expect(buttons.filter((b) => b.classList.contains("subtle"))).toEqual([]);
+  expect(buttons.filter((b) => b.classList.contains("accent"))).toEqual([button("Install")]);
+});
+
+test("a new version is not told in the quiet grey", async () => {
+  const { saved, onchanged } = await mount(undefined, { update: AVAILABLE });
+  expect(screen.getByText("Version 0.5.0 is available.").classList.contains("muted")).toBe(false);
+  saved.update = LATEST;
+  await onchanged();
+  expect(screen.getByText("You have the latest version.").classList.contains("muted")).toBe(true);
 });

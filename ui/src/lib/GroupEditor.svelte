@@ -351,14 +351,6 @@
     margin: 0;
   }
 
-  .card {
-    margin: 0;
-    padding: 16px;
-    border: 1px solid var(--card-stroke);
-    border-radius: var(--radius-large);
-    background: var(--card);
-  }
-
   .form {
     display: grid;
     gap: 16px;

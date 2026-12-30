@@ -147,106 +147,127 @@
 
 <section class="app" aria-labelledby="app-title">
   <h2 id="app-title">Perchbar</h2>
-  <div class="row">
-    <label for="autostart">Start with Windows</label>
-    <input
-      id="autostart"
-      class="switch"
-      type="checkbox"
-      role="switch"
-      checked={autostart}
-      disabled={autostartNote !== null}
-      aria-describedby={autostartNote ? "autostart-note" : undefined}
-      aria-busy={busy}
-      onchange={toggle}
-    />
+  <div class="card" role="group" aria-label="Taskbar">
+    <div class="row">
+      <label for="autostart">Start with Windows</label>
+      <input
+        id="autostart"
+        class="switch"
+        type="checkbox"
+        role="switch"
+        checked={autostart}
+        disabled={autostartNote !== null}
+        aria-describedby={autostartNote ? "autostart-note" : undefined}
+        aria-busy={busy}
+        onchange={toggle}
+      />
+    </div>
+    {#if autostartNote}<p id="autostart-note" class="muted">{NOTES[autostartNote]}</p>{/if}
+    {#if error}<p class="field-error" role="alert">{error}</p>{/if}
+    <div class="field">
+      <label for="side">Position on the taskbar</label>
+      <select
+        id="side"
+        class="input"
+        value={picking ?? side}
+        aria-invalid={sideError ? "true" : undefined}
+        aria-describedby={sideError ? "side-error" : undefined}
+        onchange={pickSide}
+      >
+        <option value="tray">Next to the tray</option>
+        <option value="left">Left side (top on a vertical taskbar)</option>
+      </select>
+    </div>
+    {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
+    <div class="row">
+      <label for="edge-offset">Extra space at the edge</label>
+      <input
+        id="edge-offset"
+        class="input offset"
+        type="text"
+        inputmode="numeric"
+        autocomplete="off"
+        spellcheck="false"
+        value={draft ?? String(edgeOffset)}
+        aria-invalid={offsetError ? "true" : undefined}
+        aria-describedby={offsetError ? "edge-offset-error" : undefined}
+        oninput={(e) => (draft = e.currentTarget.value)}
+        onblur={commitOffset}
+        onkeydown={(e) => {
+          if (e.key === "Enter") void commitOffset();
+        }}
+      />
+    </div>
+    {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   </div>
-  {#if autostartNote}<p id="autostart-note" class="muted">{NOTES[autostartNote]}</p>{/if}
-  {#if error}<p class="field-error" role="alert">{error}</p>{/if}
-  <div class="field">
-    <label for="side">Position on the taskbar</label>
-    <select
-      id="side"
-      class="input"
-      value={picking ?? side}
-      aria-invalid={sideError ? "true" : undefined}
-      aria-describedby={sideError ? "side-error" : undefined}
-      onchange={pickSide}
-    >
-      <option value="tray">Next to the tray</option>
-      <option value="left">Left side (top on a vertical taskbar)</option>
-    </select>
+  <div class="card updates" role="group" aria-label={update ? "Updates" : "Version"}>
+    <div class="row">
+      <span>{version ? `Version ${version}` : ""}</span>
+      <button type="button" class="btn" onclick={onwhatsnew}>What's new</button>
+    </div>
+    {#if update}
+      <UpdateSection
+        bind:this={updates}
+        {checkUpdates}
+        {autoUpdate}
+        {update}
+        {onchanged}
+        {onwhatsnew}
+      />
+    {/if}
   </div>
-  {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
-  <div class="row">
-    <label for="edge-offset">Extra space at the edge</label>
-    <input
-      id="edge-offset"
-      class="input offset"
-      type="text"
-      inputmode="numeric"
-      autocomplete="off"
-      spellcheck="false"
-      value={draft ?? String(edgeOffset)}
-      aria-invalid={offsetError ? "true" : undefined}
-      aria-describedby={offsetError ? "edge-offset-error" : undefined}
-      oninput={(e) => (draft = e.currentTarget.value)}
-      onblur={commitOffset}
-      onkeydown={(e) => {
-        if (e.key === "Enter") void commitOffset();
-      }}
-    />
+  <div class="card" role="group" aria-label="Perchbar">
+    <div class="buttons">
+      <button type="button" class="btn" onclick={() => atBottom(openLogFolder)}>
+        Open log folder
+      </button>
+      <button type="button" class="btn" onclick={() => atBottom(quitApp)}>
+        Quit Perchbar
+      </button>
+    </div>
+    {#if bottomError}
+      <!-- It comes below the buttons, which can be the end of what is in view. -->
+      <p class="field-error" role="alert" {@attach (p) => p.scrollIntoView?.({ block: "nearest" })}>
+        {bottomError}
+      </p>
+    {/if}
   </div>
-  {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
-  <div class="version">
-    <span class="muted">{version ? `Version ${version}` : ""}</span>
-    <button type="button" class="btn subtle" onclick={onwhatsnew}>What's new</button>
-  </div>
-  {#if update}
-    <UpdateSection
-      bind:this={updates}
-      {checkUpdates}
-      {autoUpdate}
-      {update}
-      {onchanged}
-      {onwhatsnew}
-    />
-  {/if}
-  <div class="buttons">
-    <button type="button" class="btn subtle" onclick={() => atBottom(openLogFolder)}>
-      Open log folder
-    </button>
-    <button type="button" class="btn subtle" onclick={() => atBottom(quitApp)}>
-      Quit Perchbar
-    </button>
-  </div>
-  {#if bottomError}
-    <!-- It comes below the buttons, which can be the end of what is in view. -->
-    <p class="field-error" role="alert" {@attach (p) => p.scrollIntoView?.({ block: "nearest" })}>
-      {bottomError}
-    </p>
-  {/if}
 </section>
 
 <style>
   .app {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    /* A row that wraps keeps its height when the window is too low. */
+    /* A card keeps its height when the window is too low. */
     grid-auto-rows: max-content;
-    gap: 4px;
-    padding: 12px;
+    gap: 8px;
+    /* With the scrollbar's room, the cards are as far from both sides. */
+    padding: 8px 1px 12px 12px;
     border-top: 1px solid var(--divider);
-    /* Scrolls when the window is too low for all of it. */
+    /* Scrolls when the window is too low for all of it, and shows that. */
     min-height: 0;
     overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
   }
 
   h2 {
-    margin: 0 0 4px;
+    margin: 0;
     font-size: 14px;
     line-height: 20px;
     font-weight: 600;
+  }
+
+  .card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px 11px;
+  }
+
+  /* The status stands directly under the version. */
+  .updates {
+    gap: 0;
   }
 
   .row {
@@ -257,28 +278,28 @@
     min-height: 32px;
   }
 
+  /* The whole row takes the click. */
+  .row label {
+    display: flex;
+    flex: 1;
+    align-self: stretch;
+    align-items: center;
+  }
+
   .field {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
-    padding: 4px 0;
   }
 
-  /* The first row of the updates, and of the bottom: extra room above. */
-  .version,
   .buttons {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    margin-top: 8px;
+    gap: 8px;
   }
 
-  .version {
-    min-height: 32px;
-  }
-
-  .buttons {
-    margin-left: -11px;
+  .buttons .btn {
+    flex: 1 1 auto;
   }
 
   .offset {

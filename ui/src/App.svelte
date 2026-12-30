@@ -272,13 +272,14 @@
   aside {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(72px, 1fr) auto minmax(0, auto);
+    /* The list keeps room for two whole widgets. */
+    grid-template-rows: auto minmax(116px, 1fr) auto minmax(0, auto);
     min-height: 0;
   }
 
   h1 {
     margin: 0;
-    padding: 16px 16px 8px;
+    padding: 16px 12px 8px;
     font-size: 14px;
     line-height: 20px;
     font-weight: 600;
@@ -287,11 +288,14 @@
   .list {
     min-height: 0;
     overflow: auto;
-    padding: 0 8px;
+    /* Like the settings below: the same edges, scrollbar or not. */
+    padding: 0 1px 0 12px;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
   }
 
   .add {
-    padding: 8px 16px 12px;
+    padding: 8px 12px 12px;
   }
 
   main {
