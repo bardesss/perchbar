@@ -60,6 +60,11 @@ pub fn prefs_file() -> PathBuf {
     data_dir().join("app.json")
 }
 
+/// What the updater remembers between runs.
+pub fn update_file() -> PathBuf {
+    data_dir().join("update.json")
+}
+
 pub fn log_file() -> PathBuf {
     data_dir().join("perchbar.log")
 }
@@ -109,6 +114,7 @@ mod tests {
         assert_eq!(secrets_dir(), d.join("secrets"));
         assert_eq!(secrets_file("abc"), d.join("secrets").join("abc.bin"));
         assert_eq!(prefs_file(), d.join("app.json"));
+        assert_eq!(update_file(), d.join("update.json"));
         assert_eq!(log_file(), d.join("perchbar.log"));
         assert_eq!(approvals_file(), d.join("approvals.json"));
         assert_eq!(local_file(), d.join("local.json"));

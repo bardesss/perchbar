@@ -18,5 +18,6 @@ pub mod settings_window;
 pub mod setup;
 pub mod startup_task;
 pub mod strip;
+pub mod update;
 pub mod validate;
 pub mod window_icon;

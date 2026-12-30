@@ -2140,6 +2140,7 @@ dependencies = [
  "resvg",
  "roxmltree",
  "rquickjs",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

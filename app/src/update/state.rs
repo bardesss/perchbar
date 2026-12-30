@@ -1,0 +1,94 @@
+//! What the updater remembers between runs (`update.json`).
+
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateState {
+    /// The last check that succeeded.
+    pub last_check: Option<i64>,
+    /// Cleared by a successful check.
+    pub last_failed_check: Option<i64>,
+    /// In a row.
+    pub failed_checks: u32,
+    pub found: Option<String>,
+    pub announced: Option<String>,
+    pub tries_version: Option<String>,
+    /// When `tries_version` was tried automatically.
+    pub tries: Vec<i64>,
+    pub installing: Option<Installing>,
+    pub download_failed_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+/// An install that was started and not yet seen to have worked or failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installing {
+    pub version: String,
+    pub by_hand: bool,
+}
+
+/// Reads `update.json`. A missing or damaged file is an empty state.
+pub fn load(path: &Path) -> UpdateState {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return UpdateState::default();
+    };
+    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(json).unwrap_or_default()
+}
+
+/// Writes `<path>.tmp` next to the target, then renames it over the target.
+pub fn save(path: &Path, s: &UpdateState) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(s).map_err(io::Error::other)?;
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_damaged_file_is_empty_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        assert_eq!(load(&path), UpdateState::default());
+        for bad in ["{", r#"{"tries":"x"}"#] {
+            std::fs::write(&path, bad).unwrap();
+            assert_eq!(load(&path), UpdateState::default(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn state_survives_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        let state = UpdateState {
+            last_check: Some(1),
+            last_failed_check: Some(2),
+            failed_checks: 3,
+            found: Some("0.5.0".into()),
+            announced: Some("0.5.0".into()),
+            tries_version: Some("0.5.0".into()),
+            tries: vec![4, 5],
+            installing: Some(Installing {
+                version: "0.5.0".into(),
+                by_hand: true,
+            }),
+            download_failed_at: Some(6),
+            last_error: Some("no".into()),
+        };
+        save(&path, &state).unwrap();
+        assert_eq!(load(&path), state);
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(json.contains("\"lastFailedCheck\""), "{json}");
+        assert!(json.contains("\"byHand\""), "{json}");
+    }
+}
