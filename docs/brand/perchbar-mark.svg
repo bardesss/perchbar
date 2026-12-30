@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img">
+  <title>Perchbar</title>
+  <path fill="#F2571F" d="M176 60 L248 100 L176 140 Z"/>
+  <path fill="#FFB020" d="M28 180 V100 A80 80 0 0 1 108 20 H128 A80 80 0 0 1 128 180 Z"/>
+  <circle cx="148" cy="84" r="20" fill="#14213D"/>
+  <rect x="8" y="196" width="240" height="40" rx="20" fill="#2F7DE1"/>
+</svg>

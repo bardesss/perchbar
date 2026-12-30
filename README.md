@@ -1,8 +1,9 @@
-<p align="center">
-  <img src="app/icons/icon.png" width="96" alt="Perchbar icon">
-</p>
-
-<h1 align="center">Perchbar</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/perchbar-logo-dark.svg">
+    <img src="docs/brand/perchbar-logo-light.svg" width="440" alt="Perchbar">
+  </picture>
+</h1>
 
 <p align="center">
   <b>Live widgets on your Windows 11 taskbar. Pick one, tweak it, or build your own.</b>
