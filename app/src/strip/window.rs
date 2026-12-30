@@ -1264,15 +1264,23 @@ impl State {
             let size = SendMessageW(tip, TTM_GETBUBBLESIZE, None, Some(lp)).0;
             let (w, h) = ((size & 0xFFFF) as i32, ((size >> 16) & 0xFFFF) as i32);
             let gap = layout::px(TOOLTIP_GAP_DIP, scale);
-            let (x, y) = if beside {
-                tooltip_beside(area, w, h, gap, work)
-            } else {
-                let cx = area.left + (area.right - area.left) / 2;
-                tooltip_pos(cx, area, w, h, gap, work)
+            let move_to = |w: i32, h: i32| {
+                let (x, y) = if beside {
+                    tooltip_beside(area, w, h, gap, work)
+                } else {
+                    let cx = area.left + (area.right - area.left) / 2;
+                    tooltip_pos(cx, area, w, h, gap, work)
+                };
+                let pos = ((y as u16 as u32) << 16) | (x as u16 as u32);
+                SendMessageW(tip, TTM_TRACKPOSITION, None, Some(LPARAM(pos as isize)));
             };
-            let pos = ((y as u16 as u32) << 16) | (x as u16 as u32);
-            SendMessageW(tip, TTM_TRACKPOSITION, None, Some(LPARAM(pos as isize)));
+            move_to(w, h);
             SendMessageW(tip, TTM_TRACKACTIVATE, Some(WPARAM(1)), Some(lp));
+            // The size asked for before it shows can be far too small.
+            let mut r = RECT::default();
+            if GetWindowRect(tip, &mut r).is_ok() {
+                move_to(r.right - r.left, r.bottom - r.top);
+            }
         }
         log::debug!("tooltip shown: {text:?}");
         self.tooltip_shown = shown;

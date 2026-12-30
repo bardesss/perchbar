@@ -24,6 +24,8 @@ pub const BLOCK_GAP_DIP: f32 = 4.0;
 pub const LINE_GAP_DIP: f32 = 2.0;
 /// Space left and right of a slot's lines in a column.
 pub const COLUMN_PAD_DIP: f32 = 2.0;
+/// How many lines one text may take in a column.
+const MAX_TEXT_LINES: usize = 3;
 /// Room under a slot's lines in a column for the rotation dots.
 pub const COLUMN_DOTS_DIP: f32 = 6.0;
 /// Height of "+N" in a column.
@@ -367,8 +369,8 @@ pub struct Line {
 }
 
 /// The blocks of a frame as lines for a column `column` DIPs wide: a stack
-/// becomes two lines, text that is too wide becomes small, and nothing is
-/// wider than the column.
+/// becomes two lines, text that is too wide becomes small or continues on
+/// the next line, and nothing is wider than the column.
 pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
     fn flatten<'a>(b: &'a Block, out: &mut Vec<&'a Block>) {
         match b {
@@ -384,9 +386,9 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
     frame.blocks.iter().for_each(|b| flatten(b, &mut blocks));
     blocks
         .into_iter()
-        .map(|b| {
-            let mut block = b.clone();
-            let wide = block_width(b, m) > max;
+        .flat_map(|b| wrap(b, max, m))
+        .map(|mut block| {
+            let wide = block_width(&block, m) > max;
             match &mut block {
                 Block::Text { size, .. } if wide => *size = TextSize::Small,
                 Block::Bar { width, .. } if wide => *width = Some(max as u32),
@@ -399,6 +401,34 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
             }
         })
         .collect()
+}
+
+/// Splits text between words when it does not fit in `max` even when small.
+fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
+    let Block::Text { value, color, size } = b else {
+        return vec![b.clone()];
+    };
+    let fits = |s: &str| m.text_width(s, TextSize::Small) <= max;
+    if fits(value) {
+        return vec![b.clone()];
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for word in value.split_whitespace() {
+        let full = parts.len() == MAX_TEXT_LINES;
+        match parts.last_mut() {
+            Some(last) if full || fits(&format!("{last} {word}")) => {
+                last.push(' ');
+                last.push_str(word);
+            }
+            _ => parts.push(word.to_string()),
+        }
+    }
+    let text = |value| Block::Text {
+        value,
+        color: *color,
+        size: *size,
+    };
+    parts.into_iter().map(text).collect()
 }
 
 fn line_height(b: &Block) -> f32 {
