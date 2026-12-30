@@ -19,6 +19,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 ### Fixed
 
 - Perchbar no longer covers the taskbar widgets of other apps. It looks for a free spot and moves along when those widgets change ([#22](https://github.com/bardesss/perchbar/issues/22)).
+- Tooltips are centered on their widget and stay on the screen.
 
 ## [0.2.0] - 2026-11-14
 
