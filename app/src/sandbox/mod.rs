@@ -1,6 +1,7 @@
 //! Runs one widget's `widget.js` in an isolated QuickJS runtime with time and
 //! memory limits and a minimal host API (fetch, storage, log, time, format).
 
+mod heap;
 mod host;
 pub(crate) use host::describe;
 pub use host::ReqwestClient;
@@ -137,13 +138,28 @@ pub async fn run(ctx: RunContext) -> Result<Output, RunError> {
     let storage = Arc::new(Mutex::new(host::Storage::load(ctx.storage_path.clone())));
     let limits = ctx.limits;
     let violation = Arc::new(Mutex::new(None));
+    let refused = Arc::new(AtomicBool::new(false));
 
     let result = tokio::time::timeout(
         limits.timeout,
-        execute(&ctx, source, storage.clone(), violation.clone()),
+        execute(
+            &ctx,
+            source,
+            storage.clone(),
+            violation.clone(),
+            refused.clone(),
+        ),
     )
     .await
-    .unwrap_or(Err(RunError::Timeout));
+    .unwrap_or_else(|_| {
+        // Without memory the engine cannot always settle a promise, and then
+        // the run waits forever.
+        Err(if refused.load(Ordering::Relaxed) {
+            RunError::OutOfMemory
+        } else {
+            RunError::Timeout
+        })
+    });
 
     if let Err(e) = storage.lock().unwrap().save_if_dirty() {
         log::warn!("[{}] could not save storage: {e}", ctx.instance_id);
@@ -169,10 +185,11 @@ async fn execute(
     source: String,
     storage: Arc<Mutex<host::Storage>>,
     violation: Violation,
+    refused: Arc<AtomicBool>,
 ) -> Result<Option<String>, RunError> {
     let script_err = |e: rquickjs::Error| RunError::Script(clip(&ctx.redactor, e.to_string()));
-    let rt = AsyncRuntime::new().map_err(script_err)?;
-    rt.set_memory_limit(ctx.limits.memory_bytes).await;
+    let heap = heap::LimitedHeap::new(ctx.limits.memory_bytes, refused.clone());
+    let rt = AsyncRuntime::new_with_alloc(heap).map_err(script_err)?;
     let interrupted = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + ctx.limits.timeout;
     let flag = interrupted.clone();
@@ -195,6 +212,7 @@ async fn execute(
     let settings = Value::Object(ctx.settings.clone()).to_string();
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
+    let job_refused = refused.clone();
     let job_redactor = redactor.clone();
     let outcome = js
         .async_with(async move |ctx| {
@@ -209,7 +227,7 @@ async fn execute(
                 pending.into_future::<Option<String>>().await
             }
             .await;
-            result.map_err(|e| classify(&ctx, e, &interrupted, &violation, &redactor))
+            result.map_err(|e| classify(&ctx, e, &interrupted, &refused, &violation, &redactor))
         })
         .await;
     match outcome {
@@ -224,7 +242,14 @@ async fn execute(
                         Ok(value) => ctx.throw(value),
                         Err(e) => e,
                     };
-                    classify(&ctx, err, &job_interrupted, &job_violation, &job_redactor)
+                    classify(
+                        &ctx,
+                        err,
+                        &job_interrupted,
+                        &job_refused,
+                        &job_violation,
+                        &job_redactor,
+                    )
                 })
                 .await;
             Err(err)
@@ -237,16 +262,27 @@ fn classify(
     ctx: &Ctx<'_>,
     err: rquickjs::Error,
     interrupted: &AtomicBool,
+    refused: &AtomicBool,
     violation: &Violation,
     redactor: &Redactor,
 ) -> RunError {
     if matches!(err, rquickjs::Error::Allocation) {
         return RunError::OutOfMemory;
     }
-    let message = redactor.apply(&CaughtError::from_error(ctx, err).to_string());
+    let caught = CaughtError::from_error(ctx, err);
+    // What the engine throws when it has no room for an "out of memory"
+    // error. A widget can throw the same, so this only counts after the heap
+    // refused memory.
+    let says_nothing = match &caught {
+        CaughtError::Value(value) => value.is_null(),
+        CaughtError::Exception(e) => e.message().is_none_or(|m| m.is_empty()),
+        CaughtError::Error(_) => false,
+    };
+    let message = redactor.apply(&caught.to_string());
     if interrupted.load(Ordering::Relaxed) {
         RunError::Timeout
-    } else if message.contains("out of memory") {
+    } else if message.contains("out of memory") || (says_nothing && refused.load(Ordering::Relaxed))
+    {
         RunError::OutOfMemory
     } else if let Some(v) = violation
         .lock()
@@ -602,6 +638,64 @@ mod tests {
         f.limits.timeout = Duration::from_secs(5);
         let res = f.run().await;
         assert!(matches!(res, Err(RunError::OutOfMemory)), "{res:?}");
+    }
+
+    /// Fills the heap in steps so small that the engine has no room left to
+    /// build its "out of memory" error, and throws `null` instead.
+    const FILL_WITH_SMALL_STRINGS: &str = r#"export default async function update() {
+        const a = [];
+        while (true) a.push("x".repeat(1000) + a.length);
+    }"#;
+
+    #[tokio::test]
+    async fn running_out_of_memory_in_small_steps_is_out_of_memory() {
+        for _ in 0..5 {
+            let res = Fixture::new(FILL_WITH_SMALL_STRINGS).run().await;
+            assert!(matches!(res, Err(RunError::OutOfMemory)), "{res:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn throwing_nothing_useful_is_a_script_error() {
+        for thrown in ["null", "new Error()"] {
+            let f = Fixture::new(&format!(
+                "export default async function update() {{ throw {thrown}; }}"
+            ));
+            let res = f.run().await;
+            assert!(matches!(res, Err(RunError::Script(_))), "{thrown}: {res:?}");
+
+            let f = Fixture::new(&format!(
+                "export default async function update() {{\n\
+                 queueMicrotask(() => {{ throw {thrown}; }});\n\
+                 await new Promise(() => {{}});\n}}"
+            ));
+            let res = f.run().await;
+            assert!(matches!(res, Err(RunError::Script(_))), "{thrown}: {res:?}");
+        }
+    }
+
+    /// What the engine throws at the limit depends on the last bytes left, so
+    /// each script runs with a few limits. The ones that await leave the
+    /// engine unable to settle their promise.
+    #[tokio::test]
+    async fn every_way_to_run_out_of_memory_is_out_of_memory() {
+        for body in [
+            "while (true) a.push({});",
+            "while (true) { a.push(new Error('q')); await null; }",
+            "while (true) { a.push(Promise.resolve(1)); await null; }",
+            "queueMicrotask(() => { while (true) a.push('x' + a.length); }); \
+             await new Promise(() => {});",
+        ] {
+            for extra in 0..4 {
+                let mut f = Fixture::new(&format!(
+                    "export default async function update() {{ const a = []; {body} }}"
+                ));
+                f.limits.memory_bytes = 2_000_000 + extra * 1000;
+                f.limits.timeout = Duration::from_secs(3);
+                let res = f.run().await;
+                assert!(matches!(res, Err(RunError::OutOfMemory)), "{body}: {res:?}");
+            }
+        }
     }
 
     #[tokio::test]
