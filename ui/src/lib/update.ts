@@ -8,6 +8,8 @@ export interface UpdateLine {
   text: string;
   /** The buttons that go with the text. */
   actions: UpdateAction[];
+  /** How far along it is. Changes often, so not for a live region. */
+  progress?: string;
 }
 
 export function updateLine(u: UpdateView): UpdateLine {
@@ -22,14 +24,17 @@ export function updateLine(u: UpdateView): UpdateLine {
     case "available":
       return say(`Version ${u.version} is available.`, "install", "notes");
     case "downloading": {
-      const percent = u.percent === null ? "" : `, ${u.percent}%`;
-      return say(`Downloading ${u.version}${percent}`);
+      const progress = u.percent === null ? undefined : `${u.percent}%`;
+      return { ...say(`Downloading ${u.version}`), progress };
     }
     case "installing":
       return say(`Installing ${u.version}. Perchbar restarts by itself.`);
     case "error": {
       const text = u.message ?? "Something went wrong";
-      return u.version ? say(text, "retry", "install", "notes") : say(text, "retry");
+      // Without a version there is nothing to install: "Check for updates",
+      // which is always there, tries again.
+      if (!u.version) return say(text);
+      return say(text, u.failed === "check" ? "install" : "retry", "notes");
     }
   }
 }

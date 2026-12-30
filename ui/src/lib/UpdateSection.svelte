@@ -1,7 +1,9 @@
 <script lang="ts">
-  // Checking for a new version of Perchbar. Not shown in the Store version.
+  // Checking for a new version of Perchbar and installing it. Not shown in the
+  // Store version.
   import {
     checkForUpdates,
+    installUpdate,
     openReleaseNotes,
     setCheckUpdates,
     type CommandError,
@@ -21,34 +23,46 @@
 
   let error: string | null = $state(null);
   let saving = $state(false);
-  // The user's own check, until its answer is in `update`.
+  // What the user asked for here, until its answer is in `update`.
   let asking = $state(false);
-  const checking = $derived(asking || update.phase === "checking");
-  // Perchbar cannot install yet, and "Check for updates" is the way to try
-  // again, so of the actions only the release notes get a button.
-  const line = $derived(updateLine(checking ? { ...update, phase: "checking" } : update));
+  const running = $derived(["checking", "downloading", "installing"].includes(update.phase));
+  const busy = $derived(asking || running);
+  // An install starts with a check as well.
+  const line = $derived(updateLine(busy && !running ? { ...update, phase: "checking" } : update));
+  const installLabel = $derived(
+    line.actions.includes("install")
+      ? "Install"
+      : line.actions.includes("retry")
+        ? "Try again"
+        : null,
+  );
 
   let section: HTMLElement | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
-  // The button gets the focus once it is enabled again.
-  let focusLater = false;
+  let installButton: HTMLButtonElement | undefined = $state();
+  // The button that gets the focus once it can be used again.
+  let focusLater: "check" | "install" | null = null;
 
-  // Before the button is disabled, which drops its focus.
+  // Before the button is disabled or goes away, which drops its focus.
   $effect.pre(() => {
-    if (checking && button && document.activeElement === button) focusLater = true;
+    if (!busy) return;
+    const active = document.activeElement;
+    if (button && active === button) focusLater = "check";
+    else if (installButton && active === installButton) focusLater = "install";
   });
 
   $effect(() => {
-    if (checking || !focusLater) return;
-    focusLater = false;
+    if (busy || !focusLater) return;
+    const target = focusLater === "install" ? (installButton ?? button) : button;
+    focusLater = null;
     // Not when the user went on to something else.
-    if (document.activeElement === document.body) button?.focus();
+    if (document.activeElement === document.body) target?.focus();
   });
 
   /** Scrolls here and focuses the first button. */
   export function focus() {
     section?.scrollIntoView({ block: "nearest" });
-    if (checking) focusLater = true;
+    if (busy) focusLater = "check";
     else button?.focus();
   }
 
@@ -72,12 +86,12 @@
     saving = false;
   }
 
-  async function check() {
-    if (checking) return;
+  async function ask(command: () => Promise<void>) {
+    if (busy) return;
     asking = true;
     error = null;
     try {
-      await checkForUpdates();
+      await command();
     } catch (err) {
       error = (err as CommandError).message;
     }
@@ -114,17 +128,36 @@
     />
   </div>
   <div class="buttons">
-    <button type="button" class="btn" bind:this={button} disabled={checking} onclick={check}>
+    <button
+      type="button"
+      class="btn"
+      bind:this={button}
+      disabled={busy}
+      onclick={() => ask(checkForUpdates)}
+    >
       Check for updates
     </button>
+    {#if installLabel}
+      <button
+        type="button"
+        class="btn accent"
+        bind:this={installButton}
+        onclick={() => ask(installUpdate)}
+      >
+        {installLabel}
+      </button>
+    {/if}
     {#if line.actions.includes("notes")}
       <button type="button" class="btn subtle" onclick={openNotes}>Release notes</button>
     {/if}
   </div>
   <!-- Always there, so a change in it is read out. -->
-  <p class={update.phase === "error" && !checking ? "field-error" : "muted"} aria-live="polite">
-    {line.text}
-  </p>
+  <div class="line">
+    <p class={update.phase === "error" && !busy ? "field-error" : "muted"} aria-live="polite">
+      {line.text}
+    </p>
+    {#if line.progress}<span class="muted">{line.progress}</span>{/if}
+  </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
 </div>
 
@@ -147,6 +180,11 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .line {
+    display: flex;
+    gap: 6px;
   }
 
   p {

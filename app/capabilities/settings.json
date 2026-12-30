@@ -28,6 +28,7 @@
     "allow-set-check-updates",
     "allow-set-auto-update",
     "allow-check-for-updates",
+    "allow-install-update",
     "allow-open-release-notes",
     "allow-open-log-folder",
     "allow-quit-app",

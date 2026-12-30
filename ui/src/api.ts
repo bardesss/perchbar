@@ -132,6 +132,8 @@ export interface UpdateView {
   percent: number | null;
   /** What went wrong. */
   message: string | null;
+  /** What to try again, in phase "error". */
+  failed: "check" | "install" | null;
 }
 
 export interface StateView {
@@ -220,6 +222,8 @@ export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { di
 export const setCheckUpdates = (on: boolean) => call<void>("set_check_updates", { on });
 /** Resolves when the check is done; its answer is in the state. */
 export const checkForUpdates = () => call<void>("check_for_updates");
+/** Looks for the newest version, downloads and installs it. Perchbar restarts. */
+export const installUpdate = () => call<void>("install_update");
 export const openReleaseNotes = () => call<void>("open_release_notes");
 export const openLogFolder = () => call<void>("open_log_folder");
 export const quitApp = () => call<void>("quit_app");

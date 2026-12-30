@@ -1,9 +1,13 @@
 //! The parts of updating that need Tauri and Windows: the updater plugin
 //! behind [`Backend`], and the running app behind [`Env`].
 
-use std::path::PathBuf;
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::io;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
@@ -13,7 +17,7 @@ use crate::prefs::{self, AppPrefs};
 use crate::sandbox::describe;
 use crate::settings_window::{self, StateBridge, FOCUS_UPDATE};
 use crate::strip::{self, StripEvent};
-use crate::update::{Backend, Env, Found, Fut, Notice};
+use crate::update::{helper, state, Backend, Env, Found, Fut, Notice, INSTALL_FAILED};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -22,6 +26,8 @@ const CHECK_FAILED: &str = "Cannot reach GitHub to check for updates";
 const UNUSABLE_ANSWER: &str = "GitHub gave no usable answer. Try again later";
 const DOWNLOAD_FAILED: &str = "The download failed";
 const BAD_SIGNATURE: &str = "The update is not signed by Perchbar and was not installed";
+const NOT_PREPARED: &str = "Cannot prepare the update";
+const NOT_STARTED: &str = "The installer did not start";
 
 /// Tauri's updater. It takes the address and the public key from
 /// `tauri.conf.json`; its plugin must be registered.
@@ -29,22 +35,51 @@ pub struct TauriBackend {
     app: AppHandle,
     /// What the last good check found. Never held while waiting.
     found: Mutex<Option<Update>>,
+    handover: Arc<Handover>,
 }
 
 impl TauriBackend {
-    pub fn new(app: AppHandle) -> TauriBackend {
+    /// `stop_strip` runs right before the installer starts.
+    pub fn new(
+        app: AppHandle,
+        state_path: PathBuf,
+        stop_strip: impl Fn() + Send + Sync + 'static,
+    ) -> TauriBackend {
+        let handle = app.clone();
+        let close = move || {
+            stop_strip();
+            // What the plugin's own hook does, which ours replaces.
+            handle.cleanup_before_exit();
+        };
+        let save = move || {
+            if let Err(e) = state::save_error(&state_path, NOT_STARTED) {
+                log::warn!("cannot save {}: {e}", state_path.display());
+            }
+        };
+        let ends = Ends {
+            save: Box::new(save),
+            kill: Box::new(kill),
+        };
         TauriBackend {
             app,
             found: Mutex::new(None),
+            handover: Arc::new(Handover::new(close, ends)),
         }
     }
 
     fn lock_found(&self) -> MutexGuard<'_, Option<Update>> {
-        self.found.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.found)
     }
 
     async fn ask(&self) -> Result<Option<Update>, Error> {
-        let updater = self.app.updater_builder().timeout(CHECK_TIMEOUT).build()?;
+        let handover = self.handover.clone();
+        let updater = self
+            .app
+            .updater_builder()
+            .timeout(CHECK_TIMEOUT)
+            // An `Update` keeps the hook of the updater that found it.
+            .on_before_exit(move || handover.before_exit())
+            .build()?;
         updater.check().await
     }
 }
@@ -92,9 +127,206 @@ impl Backend for TauriBackend {
         })
     }
 
-    fn install(&self, _bytes: &[u8]) -> Result<(), String> {
-        Err("Not available yet".to_string())
+    fn install(&self, bytes: &[u8]) -> Result<(), String> {
+        let found = self.lock_found().clone();
+        let Some(update) = found else {
+            log::warn!("nothing to install: no check found an update in this run");
+            return Err(INSTALL_FAILED.to_string());
+        };
+        let prepared = std::env::current_exe()
+            .and_then(|exe| self.handover.prepare(&exe, &std::env::temp_dir()));
+        prepared.map_err(|e| {
+            log::warn!("cannot copy Perchbar for the restart: {e}");
+            NOT_PREPARED.to_string()
+        })?;
+
+        self.handover.install(|| update.install(bytes))
     }
+}
+
+/// How long the installer gets to start once Perchbar begins to close. Then
+/// Perchbar ends by itself, while the helper has time left to bring it back.
+const HANDOVER_LIMIT: Duration = Duration::from_secs(4 * 60);
+/// How long that end waits for its last steps.
+const LAST_STEPS_LIMIT: Duration = Duration::from_secs(5);
+
+/// What the updater's hook panics with to stop an install without a helper.
+struct NoHelper;
+
+/// How Perchbar ends when the installer did not start.
+struct Ends {
+    /// Saves why, for the next start.
+    save: Box<dyn Fn() + Send + Sync>,
+    /// Ends the process.
+    kill: Box<dyn Fn() + Send + Sync>,
+}
+
+/// `std::process::exit` ends all other threads, the watchdog too, and then lets
+/// each DLL clean up. One that was starting the installer can hang there.
+fn kill() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: a constant pseudo handle; nothing runs after this.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+}
+
+/// Hands Perchbar over to the installer, with a helper that brings it back.
+struct Handover {
+    /// Takes down what the user sees of Perchbar.
+    close: Box<dyn Fn() + Send + Sync>,
+    ends: Ends,
+    /// Set by the first to save; the installer and the watchdog can both end
+    /// Perchbar.
+    saving: AtomicBool,
+    /// [`HANDOVER_LIMIT`] and [`LAST_STEPS_LIMIT`], shorter in tests.
+    limit: Duration,
+    last_steps_limit: Duration,
+    /// The helper's exe, and the one it starts.
+    files: Mutex<Option<(PathBuf, PathBuf)>>,
+    /// Set once it runs, and from then on Perchbar has to end.
+    helper: Mutex<Option<Child>>,
+}
+
+impl Handover {
+    fn new(close: impl Fn() + Send + Sync + 'static, ends: Ends) -> Handover {
+        Handover {
+            close: Box::new(close),
+            ends,
+            saving: AtomicBool::new(false),
+            limit: HANDOVER_LIMIT,
+            last_steps_limit: LAST_STEPS_LIMIT,
+            files: Mutex::new(None),
+            helper: Mutex::new(None),
+        }
+    }
+
+    fn prepare(&self, exe: &Path, temp: &Path) -> io::Result<()> {
+        let copy = helper::prepare(exe, temp)?;
+        *lock(&self.files) = Some((copy, exe.to_path_buf()));
+        Ok(())
+    }
+
+    /// Runs `start`, the plugin's install, which calls [`Handover::before_exit`]
+    /// and ends the process when it works. An error means that Perchbar can go
+    /// on.
+    fn install(&self, start: impl FnOnce() -> Result<(), Error>) -> Result<(), String> {
+        // Stopping without a helper depends on this, so no build may set
+        // `panic = "abort"`.
+        let text = match catch_unwind(AssertUnwindSafe(start)) {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(e)) => {
+                let text = install_error(&e);
+                log::warn!("cannot install the update: {}", cause(e));
+                text
+            }
+            Err(panic) if panic.is::<NoHelper>() => NOT_PREPARED,
+            Err(_) => {
+                log::error!("the install panicked");
+                INSTALL_FAILED
+            }
+        };
+        if lock(&self.helper).is_some() {
+            // The strip is gone. The helper sees no installer and starts
+            // Perchbar.
+            if let Err(e) = self.keep_helper() {
+                log::error!("cannot start the restart helper again: {e}");
+            }
+            self.save_once();
+            (self.ends.kill)();
+        } else {
+            self.cancel();
+        }
+        Err(text.to_string())
+    }
+
+    /// The updater's hook: the plugin starts the installer right after it.
+    /// Without a helper there is no install.
+    fn before_exit(self: &Arc<Self>) {
+        let child = self.launch().or_else(|_| self.launch());
+        let child = child.unwrap_or_else(|e| {
+            log::warn!("cannot start the restart helper: {e}");
+            // Not `panic!`, which would write to the console.
+            resume_unwind(Box::new(NoHelper))
+        });
+        *lock(&self.helper) = Some(child);
+        let this = self.clone();
+        let watchdog = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(this.limit);
+            this.end_whatever_hangs();
+        });
+        if let Err(e) = watchdog {
+            log::warn!("cannot watch the start of the installer: {e}");
+        }
+        (self.close)();
+    }
+
+    /// Each last step can hang by now, so each has a thread of its own, and
+    /// together they get [`LAST_STEPS_LIMIT`].
+    fn end_whatever_hangs(self: &Arc<Self>) {
+        let steps: [fn(&Handover); 2] = [
+            |this| {
+                let _ = this.keep_helper();
+            },
+            Handover::save_once,
+        ];
+        let (done, all_done) = mpsc::channel::<()>();
+        for step in steps {
+            let (this, done) = (self.clone(), done.clone());
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _done = done;
+                step(&this);
+            });
+        }
+        drop(done);
+        // Nothing is sent: this returns early once no thread has a sender.
+        let _ = all_done.recv_timeout(self.last_steps_limit);
+        (self.ends.kill)();
+    }
+
+    /// Never waits for another save: that one says the same.
+    fn save_once(&self) {
+        if !self.saving.swap(true, Ordering::SeqCst) {
+            (self.ends.save)();
+        }
+    }
+
+    fn launch(&self) -> io::Result<Child> {
+        let files = try_lock(&self.files).and_then(|files| files.clone());
+        let (copy, exe) = files.ok_or(io::ErrorKind::NotFound)?;
+        helper::launch(&copy, &exe)
+    }
+
+    /// Forgets an install that did not get past the hook.
+    fn cancel(&self) {
+        if let Some((copy, _)) = lock(&self.files).take() {
+            helper::discard(&copy);
+        }
+    }
+
+    /// Starts another helper when the first one is gone too early. Whoever
+    /// holds the lock does that already.
+    fn keep_helper(&self) -> io::Result<()> {
+        let Some(mut helper) = try_lock(&self.helper) else {
+            return Ok(());
+        };
+        let ended = |child: &mut Child| !matches!(child.try_wait(), Ok(None));
+        if helper.as_mut().is_some_and(ended) {
+            *helper = Some(self.launch()?);
+        }
+        Ok(())
+    }
+}
+
+/// None while another thread holds it.
+fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 fn percent(done: u64, total: u64) -> u8 {
@@ -121,14 +353,31 @@ fn from_json(e: &(dyn std::error::Error + 'static)) -> bool {
 
 /// What the user reads about a failed download.
 fn download_error(e: &Error) -> &'static str {
-    match e {
-        Error::Minisign(_)
-        | Error::Base64(_)
-        | Error::SignatureUtf8(_)
-        | Error::SignedVersionMismatch { .. }
-        | Error::MissingSignedVersion => BAD_SIGNATURE,
-        _ => DOWNLOAD_FAILED,
+    if bad_signature(e) {
+        BAD_SIGNATURE
+    } else {
+        DOWNLOAD_FAILED
     }
+}
+
+/// What the user reads about an install that Perchbar survived.
+fn install_error(e: &Error) -> &'static str {
+    if bad_signature(e) {
+        BAD_SIGNATURE
+    } else {
+        INSTALL_FAILED
+    }
+}
+
+fn bad_signature(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Minisign(_)
+            | Error::Base64(_)
+            | Error::SignatureUtf8(_)
+            | Error::SignedVersionMismatch { .. }
+            | Error::MissingSignedVersion
+    )
 }
 
 /// The whole error for the log. Without the address: GitHub redirects a
@@ -241,6 +490,7 @@ fn idle_between(last_input: u32, now: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn idle_time_survives_the_counter_starting_over() {
@@ -252,6 +502,237 @@ mod tests {
     fn input_just_after_the_clock_was_read_is_not_idle() {
         assert_eq!(idle_between(1_016, 1_000), 0);
         assert_eq!(idle_between(5, u32::MAX), 0);
+    }
+
+    /// How often the strip closed, the error was saved and the process would
+    /// have ended.
+    #[derive(Clone, Default)]
+    struct Counts {
+        closed: Arc<AtomicUsize>,
+        saved: Arc<AtomicUsize>,
+        killed: Arc<AtomicUsize>,
+    }
+
+    impl Counts {
+        /// Closed, saved, killed.
+        fn get(&self) -> (usize, usize, usize) {
+            let get = |n: &AtomicUsize| n.load(Ordering::SeqCst);
+            (get(&self.closed), get(&self.saved), get(&self.killed))
+        }
+
+        /// Ends that only count.
+        fn ends(&self) -> Ends {
+            Ends {
+                save: count(&self.saved),
+                kill: count(&self.killed),
+            }
+        }
+    }
+
+    fn count(n: &Arc<AtomicUsize>) -> Box<dyn Fn() + Send + Sync> {
+        let n = n.clone();
+        Box::new(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    /// A small program that ends at once stands in for perchbar.exe and the
+    /// helper.
+    fn handover(dir: &Path) -> (Arc<Handover>, Counts) {
+        let counts = Counts::default();
+        let handover = Handover::new(count(&counts.closed), counts.ends());
+        prepare(&handover, dir);
+        (Arc::new(handover), counts)
+    }
+
+    fn hang() {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    fn wait_for_helper(handover: &Handover) -> u32 {
+        let mut helper = lock(&handover.helper);
+        let child = helper.as_mut().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    fn prepare(handover: &Handover, dir: &Path) {
+        let exe = dir.join("perchbar.exe");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system.join("hostname.exe"), &exe).unwrap();
+        handover.prepare(&exe, dir).unwrap();
+    }
+
+    fn copy_of(handover: &Handover) -> PathBuf {
+        lock(&handover.files).clone().unwrap().0
+    }
+
+    #[test]
+    fn perchbar_closes_once_a_helper_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handover, counts) = handover(dir.path());
+        handover.before_exit();
+        assert_eq!(counts.get(), (1, 0, 0));
+
+        let first = wait_for_helper(&handover);
+        handover.keep_helper().unwrap();
+        assert_ne!(wait_for_helper(&handover), first, "a new one");
+    }
+
+    #[test]
+    fn perchbar_stays_when_no_helper_can_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handover, counts) = handover(dir.path());
+        std::fs::remove_file(copy_of(&handover)).unwrap();
+        let started = AtomicUsize::new(0);
+        let result = handover.install(|| {
+            handover.before_exit();
+            started.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err(), "Cannot prepare the update");
+        assert_eq!(started.load(Ordering::SeqCst), 0, "the installer");
+        assert_eq!(counts.get(), (0, 0, 0));
+    }
+
+    #[test]
+    fn perchbar_ends_when_the_installer_did_not_start_after_the_hook() {
+        let refused = || Error::Io(io::ErrorKind::PermissionDenied.into());
+        let dir = tempfile::tempdir().unwrap();
+        let (first, counts) = handover(dir.path());
+        let _ = first.install(|| {
+            first.before_exit();
+            Err(refused())
+        });
+        assert_eq!(counts.get(), (1, 1, 1));
+
+        let (second, counts) = handover(dir.path());
+        let _ = second.install(|| {
+            second.before_exit();
+            resume_unwind(Box::new("a panic in the plugin"));
+        });
+        assert_eq!(counts.get(), (1, 1, 1));
+
+        // Before the hook Perchbar goes on.
+        let (third, counts) = handover(dir.path());
+        let copy = copy_of(&third);
+        let result = third.install(|| Err(refused()));
+        assert_eq!(result.unwrap_err(), INSTALL_FAILED);
+        assert_eq!(counts.get(), (0, 0, 0));
+        assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_hang_after_the_hook_still_ends_perchbar() {
+        let dir = tempfile::tempdir().unwrap();
+        let counts = Counts::default();
+        let (tx, killed) = mpsc::channel();
+        let ends = Ends {
+            kill: Box::new(move || {
+                let _ = tx.send(());
+            }),
+            ..counts.ends()
+        };
+        let mut handover = Handover::new(hang, ends);
+        handover.limit = Duration::from_millis(50);
+        prepare(&handover, dir.path());
+        let handover = Arc::new(handover);
+        std::thread::spawn(move || handover.before_exit());
+        killed
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the process ends");
+        assert_eq!(counts.get(), (0, 1, 0));
+    }
+
+    #[test]
+    fn a_save_that_hangs_does_not_stop_the_watchdog() {
+        let dir = tempfile::tempdir().unwrap();
+        let counts = Counts::default();
+        let ends = Ends {
+            save: Box::new(hang),
+            ..counts.ends()
+        };
+        let mut handover = Handover::new(|| {}, ends);
+        handover.last_steps_limit = Duration::from_millis(500);
+        prepare(&handover, dir.path());
+        let handover = Arc::new(handover);
+        handover.before_exit();
+        let first = wait_for_helper(&handover);
+        end_in_time(&handover);
+        assert_eq!(counts.get(), (0, 0, 1));
+        assert_ne!(wait_for_helper(&handover), first, "the other step");
+    }
+
+    /// Fails when the watchdog's end does not return.
+    fn end_in_time(handover: &Arc<Handover>) {
+        let (tx, returned) = mpsc::channel();
+        let handover = handover.clone();
+        std::thread::spawn(move || {
+            handover.end_whatever_hangs();
+            let _ = tx.send(());
+        });
+        returned
+            .recv_timeout(Duration::from_secs(10))
+            .expect("Perchbar ends in time");
+    }
+
+    #[test]
+    fn two_ends_save_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handover, counts) = handover(dir.path());
+        let _ = handover.install(|| {
+            handover.before_exit();
+            Err(Error::InvalidUpdaterFormat)
+        });
+        end_in_time(&handover);
+        assert_eq!(counts.get(), (1, 1, 2));
+        wait_for_helper(&handover);
+    }
+
+    #[test]
+    fn the_watchdog_brings_a_dead_helper_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handover, counts) = handover(dir.path());
+        handover.before_exit();
+        let first = wait_for_helper(&handover);
+        end_in_time(&handover);
+        assert_ne!(wait_for_helper(&handover), first);
+        assert_eq!(counts.get(), (1, 1, 1));
+    }
+
+    #[test]
+    fn a_helper_lock_that_is_held_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handover, _) = handover(dir.path());
+        let busy = lock(&handover.helper);
+        let (tx, returned) = mpsc::channel();
+        let this = handover.clone();
+        std::thread::spawn(move || {
+            let _ = this.keep_helper();
+            let _ = tx.send(());
+        });
+        let result = returned.recv_timeout(Duration::from_secs(10));
+        drop(busy);
+        result.expect("it goes on without the lock");
+    }
+
+    #[test]
+    fn the_helper_has_time_left_after_a_hang() {
+        let left = helper::LIMIT_SECS - (HANDOVER_LIMIT + LAST_STEPS_LIMIT).as_secs();
+        assert!(left >= helper::QUIET_SECS + 30, "{left}");
+    }
+
+    #[test]
+    fn a_cancelled_install_leaves_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handover, _) = handover(dir.path());
+        let copy = copy_of(&handover);
+        assert!(copy.exists());
+        handover.cancel();
+        assert!(!copy.parent().unwrap().exists());
+        assert!(dir.path().join("perchbar.exe").exists());
     }
 
     /// Wraps an error the way reqwest does.
@@ -317,7 +798,9 @@ mod tests {
             Error::Base64(base64::DecodeError::InvalidLength(1)),
         ] {
             assert_eq!(download_error(&e), BAD_SIGNATURE, "{e}");
+            assert_eq!(install_error(&e), BAD_SIGNATURE, "{e}");
         }
+        assert_eq!(install_error(&Error::InvalidUpdaterFormat), INSTALL_FAILED);
         let network = Error::Network("status: 404".into());
         assert_eq!(download_error(&network), DOWNLOAD_FAILED);
     }
