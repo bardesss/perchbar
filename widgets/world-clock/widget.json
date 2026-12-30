@@ -1,5 +1,5 @@
 {
-  "$schema": "https://perchbar.dev/schema/widget.schema.json",
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
   "id": "world-clock",
   "name": "World Clock",
   "description": "The time in one or more cities, rotating between them.",

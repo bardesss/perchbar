@@ -248,7 +248,7 @@ A widget can only reach the websites listed in `widget.json`:
 
 Perchbar shows the list when you install the widget. If you add a website later, the widget stops after **Reload** until you choose **Allow**. Perchbar does not ask again when you remove a website or change `widget.js`.
 
-A widget cannot read files on the PC or start programs. The schema also accepts `files` and `sources` under `permissions`, but they give a widget nothing, so leave them out.
+A widget cannot read files on the PC or start programs. An older `widget.json` may still list `files` or `sources` under `permissions`. Perchbar ignores them, so you can delete those lines.
 
 ## Limits
 

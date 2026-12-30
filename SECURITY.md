@@ -19,6 +19,6 @@ Expect a response within 7 days.
 In scope:
 
 - Sandbox escapes
-- Permission bypasses (network, files, sources)
+- Permission bypasses (reaching a website the user did not approve)
 - Secret leaks
 - Installing an update that is not signed with Perchbar's key

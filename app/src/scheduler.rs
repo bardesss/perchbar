@@ -949,7 +949,6 @@ mod tests {
                 tooltip: None,
             }],
             rotate: None,
-            click: None,
         }
     }
 
@@ -1775,7 +1774,6 @@ mod tests {
         .unwrap();
         let approved = Permissions {
             network: vec!["approved.example.com".into()],
-            ..Permissions::default()
         };
         let widgets = HashMap::from([(
             "w".to_string(),
