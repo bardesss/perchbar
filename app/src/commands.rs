@@ -23,7 +23,7 @@ use crate::instances::{Group, Instance, Instances};
 use crate::logbook::{LogBook, LogLevel};
 use crate::manifest::{self, Manifest, ManifestError, Permissions, SettingField, SettingKind};
 use crate::paths::{APPROVALS_FILE, LOCAL_FILE};
-use crate::prefs::{self, AppPrefs, Autostart};
+use crate::prefs::{self, AppPrefs, Autostart, AutostartNote};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
 use crate::strip::model::SlotState;
@@ -228,6 +228,8 @@ pub struct StateView {
     pub groups: Vec<Group>,
     pub order: Vec<String>,
     pub autostart: bool,
+    /// Why the switch for it cannot be used, if so.
+    pub autostart_note: Option<AutostartNote>,
     /// Which end of the taskbar the strip sits at.
     pub side: Side,
     /// Extra room at that end, in DIPs.
@@ -591,6 +593,7 @@ impl AppState {
             groups: data.groups,
             order: data.order,
             autostart: self.autostart.enabled(),
+            autostart_note: self.autostart.note(),
             side: place.side,
             edge_offset: place.offset,
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1361,10 +1364,14 @@ mod tests {
     #[derive(Default)]
     struct FakeAutostart {
         on: AtomicBool,
+        note: Mutex<Option<AutostartNote>>,
     }
     impl Autostart for FakeAutostart {
         fn enabled(&self) -> bool {
             self.on.load(Ordering::SeqCst)
+        }
+        fn note(&self) -> Option<AutostartNote> {
+            *self.note.lock().unwrap()
         }
         fn set(&self, on: bool) -> std::io::Result<()> {
             self.on.store(on, Ordering::SeqCst);
@@ -1799,6 +1806,20 @@ mod tests {
         // Windows turned it off: report what Windows says.
         rig.autostart.on.store(false, Ordering::SeqCst);
         assert!(!rig.state.get_state().unwrap().autostart);
+    }
+
+    #[tokio::test]
+    async fn state_passes_on_why_autostart_is_off() {
+        let rig = Rig::start();
+        let note = || {
+            let view = rig.state.get_state().unwrap();
+            serde_json::to_value(view).unwrap()["autostartNote"].clone()
+        };
+        assert_eq!(note(), Value::Null);
+        *rig.autostart.note.lock().unwrap() = Some(AutostartNote::OffInWindows);
+        assert_eq!(note(), "offInWindows");
+        *rig.autostart.note.lock().unwrap() = Some(AutostartNote::Managed);
+        assert_eq!(note(), "managed");
     }
 
     #[tokio::test]
