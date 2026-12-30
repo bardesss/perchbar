@@ -43,6 +43,8 @@ The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.
 
 When you install a new version, its installer and a temporary copy of Perchbar are put in your temp folder (`%TEMP%`). Perchbar deletes them when it starts and once more 10 minutes later. It leaves a folder alone if anything else is in it.
 
+When the daily check finds a new version, Perchbar can show a Windows notification with the version number. Windows keeps notifications in its own list.
+
 If **Start with Windows** is on, Windows also keeps an entry that starts Perchbar when you sign in.
 
 ## Removing everything

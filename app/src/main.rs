@@ -244,13 +244,7 @@ fn main() {
         sched.clone(),
         move || quit_handle.exit(0),
         // Queued for the main thread; the strip never waits.
-        move |focus| {
-            let app = open_handle.clone();
-            let queued = open_handle.run_on_main_thread(move || settings_window::open(&app, focus));
-            if let Err(e) = queued {
-                log::warn!("cannot open the settings window: {e}");
-            }
-        },
+        move |focus| settings_window::open_later(&open_handle, focus),
     );
     let strip_stopper = StripStopper::new(tx, strip_thread);
 
@@ -267,6 +261,7 @@ fn main() {
                 prefs_path: paths::prefs_file(),
                 bridge,
                 strip: update_tx,
+                may_notify: exe.as_ref().is_ok_and(|exe| how.may_notify(exe)),
             }),
             paths::update_file(),
             env!("CARGO_PKG_VERSION"),

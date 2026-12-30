@@ -17,6 +17,8 @@ use serde::Serialize;
 use policy::StartOutcome;
 use state::UpdateState;
 
+use crate::display::truncate_chars;
+
 /// What the user reads when an install did not get far enough to say more.
 const INSTALL_FAILED: &str = "The update could not be installed";
 
@@ -51,8 +53,19 @@ pub trait Backend: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     Available(String),
+    /// With the version now running.
     Updated(String),
     GaveUp(String),
+}
+
+/// A longer version is cut in the menu and in notifications.
+const MAX_VERSION_CHARS: usize = 32;
+
+/// `version` for a place with little room.
+pub fn short_version(version: &str) -> String {
+    let mut version = version.to_string();
+    truncate_chars(&mut version, MAX_VERSION_CHARS);
+    version
 }
 
 /// The PC, the preferences and the rest of Perchbar. Nothing here may block.
@@ -130,6 +143,12 @@ impl Updates {
             (true, false) => Updates::OnlyByHand,
             (false, false) => Updates::Daily,
         }
+    }
+
+    /// Whether Windows notifications may tell about updates. `exe` is the
+    /// running one: without an installation there is nothing to update.
+    pub fn may_notify(self, exe: &Path) -> bool {
+        self == Updates::Daily && is_installed(exe)
     }
 }
 
@@ -1266,6 +1285,18 @@ mod tests {
         // The Store updates its own version, in a test run as well.
         assert_eq!(Updates::pick(false, true), Updates::Off);
         assert_eq!(Updates::pick(true, true), Updates::Off);
+    }
+
+    #[test]
+    fn only_the_installed_github_version_shows_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("perchbar.exe");
+        assert!(!Updates::Daily.may_notify(&exe), "not installed");
+
+        std::fs::write(dir.path().join("uninstall.exe"), "").unwrap();
+        assert!(Updates::Daily.may_notify(&exe));
+        assert!(!Updates::OnlyByHand.may_notify(&exe));
+        assert!(!Updates::Off.may_notify(&exe));
     }
 
     #[test]

@@ -129,6 +129,14 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, focus: Option<String>) {
     }
 }
 
+/// Queues [`open`] for the main thread and does not wait for it.
+pub fn open_later<R: Runtime>(app: &AppHandle<R>, focus: Option<String>) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || open(&handle, focus)) {
+        log::warn!("cannot open the settings window: {e}");
+    }
+}
+
 fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()));
     if !mica_supported() {
