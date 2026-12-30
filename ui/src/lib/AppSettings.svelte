@@ -231,6 +231,8 @@
   .app {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    /* A row that wraps keeps its height when the window is too low. */
+    grid-auto-rows: max-content;
     gap: 4px;
     padding: 12px;
     border-top: 1px solid var(--divider);
