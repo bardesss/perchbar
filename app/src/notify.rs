@@ -73,7 +73,7 @@ fn show_and_keep(
     // SAFETY: takes nothing; the cookie is only needed to undo it.
     let _ = unsafe { CoIncrementMTAUsage() }?;
 
-    let toast = ToastNotification::CreateToastNotification(&markup(title, body)?)?;
+    let toast = toast(title, body)?;
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
         move |_, _| {
             on_click();
@@ -91,6 +91,15 @@ fn show_and_keep(
     // Dropped here, after the lock.
     let _previous = lock(&LAST).replace(toast);
     Ok(())
+}
+
+/// The notification, not shown yet. All have the same tag and group, so a new
+/// one replaces the older one in the notification centre.
+fn toast(title: &str, body: &str) -> windows::core::Result<ToastNotification> {
+    let toast = ToastNotification::CreateToastNotification(&markup(title, body)?)?;
+    toast.SetTag(h!("update"))?;
+    toast.SetGroup(h!("perchbar"))?;
+    Ok(toast)
 }
 
 /// What Windows shows. The lines go in as text nodes, so nothing in them can
@@ -207,6 +216,15 @@ mod tests {
     #[test]
     fn an_empty_second_line_is_left_out() {
         assert_eq!(lines("a", ""), ["a"]);
+    }
+
+    #[test]
+    fn a_new_notification_replaces_the_older_one() {
+        for title in ["a", "b"] {
+            let toast = toast(title, "").unwrap();
+            assert_eq!(toast.Tag().unwrap(), "update");
+            assert_eq!(toast.Group().unwrap(), "perchbar");
+        }
     }
 
     #[test]

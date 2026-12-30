@@ -145,9 +145,10 @@ impl Updates {
         }
     }
 
-    /// Whether Windows notifications may tell about updates.
-    pub fn may_notify(self) -> bool {
-        self == Updates::Daily
+    /// Whether Windows notifications may tell about updates. `exe` is the
+    /// running one: without an installation there is nothing to update.
+    pub fn may_notify(self, exe: &Path) -> bool {
+        self == Updates::Daily && is_installed(exe)
     }
 }
 
@@ -1287,12 +1288,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_github_version_shows_notifications() {
-        assert!(Updates::pick(false, false).may_notify());
-        for (dev_mode, packaged) in [(true, false), (false, true), (true, true)] {
-            let how = Updates::pick(dev_mode, packaged);
-            assert!(!how.may_notify(), "{how:?}");
-        }
+    fn only_the_installed_github_version_shows_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("perchbar.exe");
+        assert!(!Updates::Daily.may_notify(&exe), "not installed");
+
+        std::fs::write(dir.path().join("uninstall.exe"), "").unwrap();
+        assert!(Updates::Daily.may_notify(&exe));
+        assert!(!Updates::OnlyByHand.may_notify(&exe));
+        assert!(!Updates::Off.may_notify(&exe));
     }
 
     #[test]

@@ -442,13 +442,11 @@ impl Env for AppEnv {
     }
 
     fn notify(&self, notice: Notice) {
-        if !self.may_notify {
-            return;
-        }
-        let app = self.app.clone();
-        let focus = notify::focus(&notice);
-        notify::show(&notice, move || {
-            settings_window::open_later(&app, Some(focus.to_string()));
+        announce(self.may_notify, &notice, |focus| {
+            let app = self.app.clone();
+            notify::show(&notice, move || {
+                settings_window::open_later(&app, Some(focus.to_string()));
+            });
         });
     }
 
@@ -458,6 +456,13 @@ impl Env for AppEnv {
 
     fn changed(&self) {
         self.bridge.notify();
+    }
+}
+
+/// Calls `show` with what a click on `notice` opens, if notices are `allowed`.
+fn announce(allowed: bool, notice: &Notice, show: impl FnOnce(&'static str)) {
+    if allowed {
+        show(notify::focus(notice));
     }
 }
 
@@ -505,6 +510,16 @@ mod tests {
     fn input_just_after_the_clock_was_read_is_not_idle() {
         assert_eq!(idle_between(1_016, 1_000), 0);
         assert_eq!(idle_between(5, u32::MAX), 0);
+    }
+
+    #[test]
+    fn a_notice_is_shown_only_where_it_may() {
+        let notice = Notice::Available("0.5.0".into());
+        let mut shown = Vec::new();
+        announce(false, &notice, |focus| shown.push(focus));
+        assert_eq!(shown, [""; 0]);
+        announce(true, &notice, |focus| shown.push(focus));
+        assert_eq!(shown, [FOCUS_UPDATE]);
     }
 
     /// How often the strip closed, the error was saved and the process would

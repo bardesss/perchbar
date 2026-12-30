@@ -261,7 +261,7 @@ fn main() {
                 prefs_path: paths::prefs_file(),
                 bridge,
                 strip: update_tx,
-                may_notify: how.may_notify(),
+                may_notify: exe.as_ref().is_ok_and(|exe| how.may_notify(exe)),
             }),
             paths::update_file(),
             env!("CARGO_PKG_VERSION"),
