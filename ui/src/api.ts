@@ -126,6 +126,8 @@ export interface UpdateView {
   phase: UpdatePhase;
   /** The newer version, while one is known. */
   version: string | null;
+  /** The changelog of that version, if it came with one. Not signed. */
+  notes: string | null;
   /** How much is downloaded. */
   percent: number | null;
   /** What went wrong. */
@@ -247,8 +249,10 @@ export function onStateChanged(cb: () => void): Promise<UnlistenFn> {
 
 /** Asks for the update instead of an instance (`FOCUS_UPDATE` in Rust). */
 export const FOCUS_UPDATE = "@update";
+/** Asks for What's new (`FOCUS_WHATS_NEW` in Rust). */
+export const FOCUS_WHATS_NEW = "@whats-new";
 
-/** Perchbar asks the page to show one instance, or `FOCUS_UPDATE`. */
+/** Perchbar asks the page to show one instance, or one of the above. */
 export function onFocus(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<string>("perchbar://focus", (e) => {
     if (typeof e.payload === "string") cb(e.payload);

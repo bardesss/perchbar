@@ -18,10 +18,22 @@ use state::UpdateState;
 /// The error is text for the user.
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
+/// Longer notes are left out, in bytes. They come from the internet.
+pub const NOTES_MAX: usize = 256 * 1024;
+
+/// A newer version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub version: String,
+    /// `CHANGELOG.md` as it is in that version. Not signed, so only text to
+    /// show.
+    pub notes: Option<String>,
+}
+
 /// Finds, downloads and installs a new version.
 pub trait Backend: Send + Sync {
     /// The newer version, or None. Remembers it for `download`.
-    fn check(&self) -> Fut<'_, Option<String>>;
+    fn check(&self) -> Fut<'_, Option<Found>>;
     /// Downloads and verifies what `check` found. `progress` gets 0..=100.
     fn download<'a>(&'a self, progress: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>>;
     /// Ends the process when it works.
@@ -61,6 +73,8 @@ pub struct UpdateView {
     pub phase: Phase,
     /// The newer version, while one is known.
     pub version: Option<String>,
+    /// The changelog of that version, if it came with one.
+    pub notes: Option<String>,
     /// How much is downloaded.
     pub percent: Option<u8>,
     /// What went wrong.
@@ -167,7 +181,7 @@ impl UpdateService {
                 log::warn!("the update to {version} was not installed");
             }
         }
-        let version = self.known(&memory.state);
+        let (version, notes) = self.known(&memory.state);
         self.show(UpdateView {
             phase: match (&memory.state.last_error, &version) {
                 (Some(_), _) => Phase::Error,
@@ -175,6 +189,7 @@ impl UpdateService {
                 (None, None) => Phase::Idle,
             },
             version: version.clone(),
+            notes,
             percent: None,
             message: memory.state.last_error.clone(),
         });
@@ -204,14 +219,16 @@ impl UpdateService {
     }
 
     async fn check(&self, memory: &mut Memory, by_hand: bool) {
+        let (version, notes) = self.known(&memory.state);
         self.show(UpdateView {
             phase: Phase::Checking,
-            version: self.known(&memory.state),
+            version,
+            notes,
             ..UpdateView::default()
         });
         match self.backend.check().await {
             Ok(found) => {
-                let found = found.filter(|v| policy::is_newer(v, &self.current));
+                let found = found.filter(|f| policy::is_newer(&f.version, &self.current));
                 self.check_succeeded(memory, found, by_hand);
             }
             Err(message) => {
@@ -219,9 +236,11 @@ impl UpdateService {
                 s.last_failed_check = Some(self.env.now());
                 s.failed_checks = s.failed_checks.saturating_add(1);
                 self.save(memory);
+                let (version, notes) = self.known(&memory.state);
                 self.show(UpdateView {
                     phase: Phase::Error,
-                    version: self.known(&memory.state),
+                    version,
+                    notes,
                     percent: None,
                     message: Some(message),
                 });
@@ -230,7 +249,11 @@ impl UpdateService {
         self.finished.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn check_succeeded(&self, memory: &mut Memory, found: Option<String>, by_hand: bool) {
+    fn check_succeeded(&self, memory: &mut Memory, found: Option<Found>, by_hand: bool) {
+        let (found, notes) = match found {
+            Some(f) => (Some(f.version), f.notes.filter(|n| fits(n))),
+            None => (None, None),
+        };
         let s = &mut memory.state;
         s.last_check = Some(self.env.now());
         s.last_failed_check = None;
@@ -244,6 +267,7 @@ impl UpdateService {
             s.announced = found.clone();
         }
         s.found = found.clone();
+        s.found_notes = notes.clone();
         let message = s.last_error.clone();
         self.save(memory);
         self.show(UpdateView {
@@ -253,6 +277,7 @@ impl UpdateService {
                 (None, None) => Phase::Latest,
             },
             version: found.clone(),
+            notes,
             percent: None,
             message,
         });
@@ -268,11 +293,14 @@ impl UpdateService {
         }
     }
 
-    /// The found version, as long as it is newer than this one.
-    fn known(&self, s: &UpdateState) -> Option<String> {
-        s.found
-            .clone()
-            .filter(|v| policy::is_newer(v, &self.current))
+    /// The found version and its notes, as long as it is newer than this one.
+    fn known(&self, s: &UpdateState) -> (Option<String>, Option<String>) {
+        match &s.found {
+            Some(v) if policy::is_newer(v, &self.current) => {
+                (Some(v.clone()), s.found_notes.clone())
+            }
+            _ => (None, None),
+        }
     }
 
     fn save(&self, memory: &mut Memory) {
@@ -295,6 +323,14 @@ impl UpdateService {
     }
 }
 
+fn fits(notes: &str) -> bool {
+    let fits = notes.len() <= NOTES_MAX;
+    if !fits {
+        log::warn!("left out release notes of {} bytes", notes.len());
+    }
+    fits
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,7 +346,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeBackend {
-        answers: Mutex<VecDeque<Result<Option<String>, String>>>,
+        answers: Mutex<VecDeque<Result<Option<Found>, String>>>,
         checks: AtomicUsize,
         installs: AtomicUsize,
         /// When set, a check waits for a permit before it answers.
@@ -318,7 +354,7 @@ mod tests {
     }
 
     impl Backend for FakeBackend {
-        fn check(&self) -> Fut<'_, Option<String>> {
+        fn check(&self) -> Fut<'_, Option<Found>> {
             Box::pin(async {
                 self.checks.fetch_add(1, Ordering::SeqCst);
                 if let Some(gate) = &self.gate {
@@ -383,18 +419,28 @@ mod tests {
         dir: tempfile::TempDir,
     }
 
-    fn found(version: &str) -> Result<Option<String>, String> {
-        Ok(Some(version.to_string()))
+    fn found(version: &str) -> Result<Option<Found>, String> {
+        Ok(Some(Found {
+            version: version.to_string(),
+            notes: None,
+        }))
+    }
+
+    fn found_with(version: &str, notes: &str) -> Result<Option<Found>, String> {
+        Ok(Some(Found {
+            version: version.to_string(),
+            notes: Some(notes.to_string()),
+        }))
     }
 
     impl Rig {
-        fn new(answers: impl IntoIterator<Item = Result<Option<String>, String>>) -> Rig {
+        fn new(answers: impl IntoIterator<Item = Result<Option<Found>, String>>) -> Rig {
             Rig::build(answers, None, |_| {})
         }
 
         /// `prepare` gets the path of `update.json` before the service reads it.
         fn build(
-            answers: impl IntoIterator<Item = Result<Option<String>, String>>,
+            answers: impl IntoIterator<Item = Result<Option<Found>, String>>,
             gate: Option<Semaphore>,
             prepare: impl FnOnce(&Path),
         ) -> Rig {
@@ -450,6 +496,7 @@ mod tests {
         UpdateView {
             phase,
             version: version.map(str::to_string),
+            notes: None,
             percent: None,
             message: message.map(str::to_string),
         }
@@ -534,6 +581,74 @@ mod tests {
         assert_eq!(saved.failed_checks, 1);
         assert_eq!(saved.last_failed_check, Some(T));
         assert_eq!(saved.last_error, None, "only for failed installs");
+    }
+
+    #[tokio::test]
+    async fn notes_reach_the_view_and_survive_a_restart() {
+        let rig = Rig::new([found_with("0.5.0", "New.")]);
+        rig.service.tick().await;
+        assert_eq!(rig.service.view().notes.as_deref(), Some("New."));
+        let saved = rig.saved();
+        assert_eq!(saved.found_notes.as_deref(), Some("New."));
+
+        let rig = Rig::build([], None, |path| state::save(path, &saved).unwrap());
+        rig.service.start().await;
+        assert_eq!(rig.service.view().notes.as_deref(), Some("New."));
+    }
+
+    #[tokio::test]
+    async fn notes_go_with_a_withdrawn_version() {
+        let rig = Rig::new([found_with("0.5.0", "New."), Ok(None)]);
+        rig.service.check_now().await;
+        rig.service.check_now().await;
+        assert_eq!(rig.service.view().notes, None);
+        assert_eq!(rig.saved().found_notes, None);
+    }
+
+    #[tokio::test]
+    async fn notes_go_after_the_update() {
+        let rig = Rig::build([], None, |path| {
+            let saved = UpdateState {
+                found: Some("0.4.0".into()),
+                found_notes: Some("Installed.".into()),
+                ..UpdateState::default()
+            };
+            state::save(path, &saved).unwrap();
+        });
+        rig.service.start().await;
+        assert_eq!(rig.service.view(), view(Phase::Idle, None, None));
+    }
+
+    #[tokio::test]
+    async fn notes_stay_during_and_after_a_failed_check() {
+        let rig = Rig::build(
+            [found_with("0.5.0", "New."), Err(OFFLINE.into())],
+            Some(Semaphore::new(1)),
+            |_| {},
+        );
+        rig.service.check_now().await;
+        let service = rig.service.clone();
+        let second = tokio::spawn(async move { service.check_now().await });
+        while rig.checks() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.service.view().phase, Phase::Checking);
+        assert_eq!(rig.service.view().notes.as_deref(), Some("New."));
+        rig.backend.gate.as_ref().unwrap().add_permits(1);
+        second.await.unwrap();
+        assert_eq!(rig.service.view().phase, Phase::Error);
+        assert_eq!(rig.service.view().notes.as_deref(), Some("New."));
+    }
+
+    #[tokio::test]
+    async fn too_long_notes_are_dropped() {
+        for (len, kept) in [(NOTES_MAX, true), (NOTES_MAX + 1, false)] {
+            let rig = Rig::new([found_with("0.5.0", &"x".repeat(len))]);
+            rig.service.tick().await;
+            assert_eq!(rig.service.view().version.as_deref(), Some("0.5.0"));
+            assert_eq!(rig.service.view().notes.is_some(), kept, "{len}");
+            assert_eq!(rig.saved().found_notes.is_some(), kept, "{len}");
+        }
     }
 
     #[tokio::test]
@@ -704,7 +819,7 @@ mod tests {
     fn view_as_the_page_gets_it() {
         let json = serde_json::to_value(view(Phase::Latest, None, None)).unwrap();
         let expected = serde_json::json!({
-            "phase": "latest", "version": null, "percent": null, "message": null
+            "phase": "latest", "version": null, "notes": null, "percent": null, "message": null
         });
         assert_eq!(json, expected);
     }

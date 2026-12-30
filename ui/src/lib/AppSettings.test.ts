@@ -2,7 +2,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { AutostartNote, Side, UpdateView } from "../api";
 import AppSettings from "./AppSettings.svelte";
 
@@ -10,7 +10,13 @@ afterEach(clearMocks);
 
 type Args = Record<string, unknown>;
 
-const IDLE: UpdateView = { phase: "idle", version: null, percent: null, message: null };
+const IDLE: UpdateView = {
+  phase: "idle",
+  version: null,
+  notes: null,
+  percent: null,
+  message: null,
+};
 
 /**
  * Mounts the settings on a fake backend that starts with 8 DIPs of extra
@@ -47,8 +53,10 @@ async function mount(
   });
   // Like App.svelte: every change reads the state again.
   const onchanged = () => view.rerender({ ...saved });
-  const view = await render(AppSettings, { ...saved, onchanged });
+  const onwhatsnew = vi.fn();
+  const view = await render(AppSettings, { ...saved, onchanged, onwhatsnew });
   return {
+    onwhatsnew,
     calls,
     saved,
     onchanged,
@@ -331,6 +339,32 @@ test("a new version offers its release notes and no install yet", async () => {
   expect(buttons).toEqual(["Check for updates", "Release notes"]);
   await user.click(screen.getByRole("button", { name: "Release notes" }));
   expect(calls).toEqual([["open_release_notes", {}]]);
+});
+
+const notesFor = (version: string) => `## [${version}] - 2027-01-02\n\n### Added\n\n- New.\n`;
+
+test("release notes open What's new when they came with the update", async () => {
+  const { user, calls, onwhatsnew } = await mount(undefined, {
+    update: { ...AVAILABLE, notes: notesFor("0.5.0") },
+  });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(onwhatsnew).toHaveBeenCalledOnce();
+  expect(calls).toEqual([]);
+});
+
+test("release notes open GitHub when the notes miss that version", async () => {
+  const { user, calls, onwhatsnew } = await mount(undefined, {
+    update: { ...AVAILABLE, notes: notesFor("0.4.9") },
+  });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(onwhatsnew).not.toHaveBeenCalled();
+  expect(calls).toEqual([["open_release_notes", {}]]);
+});
+
+test("the Store version has What's new as well", async () => {
+  const { user, onwhatsnew } = await mount(undefined, { update: null });
+  await user.click(screen.getByRole("button", { name: "What's new" }));
+  expect(onwhatsnew).toHaveBeenCalledOnce();
 });
 
 test("release notes that do not open show the error", async () => {

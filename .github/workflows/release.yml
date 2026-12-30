@@ -213,7 +213,7 @@ jobs:
         run: |
           # The build jobs checked that the tag matches the version.
           $version = $env:TAG.Substring(1)
-          .github/scripts/latest-json.ps1 -Version $version -Repo $env:GH_REPO -Dist dist -Out dist/latest.json
+          .github/scripts/latest-json.ps1 -Version $version -Repo $env:GH_REPO -Dist dist -Changelog CHANGELOG.md -Out dist/latest.json
           Get-Content dist/latest.json
           $files = @(Get-ChildItem dist/*.exe)
           if ($files.Count -ne 2) { throw "Expected 2 exe files, found $($files.Count): $($files.Name -join ', ')" }

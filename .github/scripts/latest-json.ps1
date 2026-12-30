@@ -1,8 +1,11 @@
 # Writes latest.json, which lists the installers of a release with their signatures.
+# The app shows the changelog in it before an update.
 
-param([string]$Version, [string]$Repo, [string]$Dist, [string]$Out)
+param([string]$Version, [string]$Repo, [string]$Dist, [string]$Changelog, [string]$Out)
 
 $ErrorActionPreference = "Stop"
+
+if (-not (Test-Path $Changelog -PathType Leaf)) { throw "Missing $Changelog" }
 
 function Get-Platform([string]$Arch) {
     $setup = "Perchbar-$Version-$Arch-setup.exe"
@@ -19,6 +22,8 @@ function Get-Platform([string]$Arch) {
 [ordered]@{
     version   = $Version
     pub_date  = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [cultureinfo]::InvariantCulture)
+    # Not Get-Content: ConvertTo-Json can write its text as an object.
+    notes     = [IO.File]::ReadAllText((Resolve-Path $Changelog))
     platforms = [ordered]@{
         "windows-x86_64"  = Get-Platform "x64"
         "windows-aarch64" = Get-Platform "arm64"

@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import {
     FOCUS_UPDATE,
+    FOCUS_WHATS_NEW,
     getState,
     onFocus,
     onStateChanged,
@@ -17,6 +18,7 @@
   import { keyedSavers } from "./lib/saving";
   import WidgetEditor from "./lib/WidgetEditor.svelte";
   import WidgetList from "./lib/WidgetList.svelte";
+  import WhatsNew from "./lib/WhatsNew.svelte";
 
   let view: StateView | null = $state(null);
   let loadError: string | null = $state(null);
@@ -26,6 +28,20 @@
   /** Goes up on every state change; open logs refetch on it. */
   let changes = $state(0);
   let adding = $state(false);
+  /**
+   * Whether What's new takes the place of the selected widget. Counts up each
+   * time it is asked for, so it then starts at the top again.
+   */
+  let news = $state(0);
+  /** What's new takes the focus when asked for, not after a failed read. */
+  let focusNews = false;
+  let main: HTMLElement | undefined = $state();
+
+  // What takes the place of something else starts at its top.
+  $effect(() => {
+    void [selectedId, news];
+    if (main) main.scrollTop = 0;
+  });
 
   /** Instance ids in strip order, group members in place of their group. */
   const stripInstances = $derived.by(() => {
@@ -75,8 +91,15 @@
     }
   }
 
+  function showNews() {
+    news++;
+    focusNews = true;
+    notice = null;
+  }
+
   function select(id: string) {
     selectedId = id;
+    news = 0;
     notice = null;
   }
 
@@ -88,6 +111,11 @@
   }
 
   function focusRequested(id: string) {
+    if (id === FOCUS_WHATS_NEW) {
+      showNews();
+      return;
+    }
+    news = 0;
     if (id === FOCUS_UPDATE) {
       void showUpdate();
     } else if (view?.instances.some((i) => i.id === id)) {
@@ -135,7 +163,7 @@
           {view}
           {forGroup}
           {labels}
-          {selectedId}
+          selectedId={news ? null : selectedId}
           onselect={select}
           onchanged={refresh}
           onerror={(m) => (notice = m)}
@@ -159,16 +187,30 @@
         update={view.update}
         version={view.version}
         onchanged={refresh}
+        onwhatsnew={showNews}
       />
     {/if}
   </aside>
 
-  <main>
+  <main bind:this={main}>
     {#if notice}<p class="notice field-error" role="alert">{notice}</p>{/if}
     {#if loadError}
       <p class="field-error" role="alert">{loadError}</p>
     {:else if !view}
       <p class="muted">Loading</p>
+    {:else if news}
+      {#key news}
+        <WhatsNew
+          version={view.version}
+          found={view.update?.version ?? null}
+          notes={view.update?.notes ?? null}
+          takeFocus={() => {
+            const asked = focusNews;
+            focusNews = false;
+            return asked;
+          }}
+        />
+      {/key}
     {:else if selectedGroup}
       {#key selectedGroup.id}
         {@const groupId = selectedGroup.id}
@@ -212,6 +254,7 @@
     onclose={() => (adding = false)}
     onadded={(id) => {
       adding = false;
+      news = 0;
       wantedId = id;
       void refresh();
     }}

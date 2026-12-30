@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { UpdateView } from "../api";
 import { updateLine } from "./update";
 
-const none: UpdateView = { phase: "idle", version: null, percent: null, message: null };
+const none: UpdateView = { phase: "idle", version: null, notes: null, percent: null, message: null };
 const found = { ...none, version: "0.5.0" };
 
 test.each<[string, UpdateView, string, string[]]>([

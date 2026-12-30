@@ -19,6 +19,8 @@ pub const LABEL: &str = "settings";
 pub const EVENT_FOCUS: &str = "perchbar://focus";
 /// Sent with [`EVENT_FOCUS`] instead of an instance id to show the update.
 pub const FOCUS_UPDATE: &str = "@update";
+/// The same, to show What's new.
+pub const FOCUS_WHATS_NEW: &str = "@whats-new";
 /// Sent to the page (no payload) when widget state changed.
 pub const EVENT_STATE: &str = "perchbar://state-changed";
 /// Sent by the page once it listens for [`EVENT_FOCUS`].
@@ -86,8 +88,8 @@ fn readiness() -> std::sync::MutexGuard<'static, Readiness> {
 }
 
 /// Opens the settings window, or brings the open one forward. With `focus`,
-/// the page is told to show that instance, or [`FOCUS_UPDATE`], once it is
-/// ready. Call it on the main thread.
+/// the page is told to show that instance, [`FOCUS_UPDATE`] or
+/// [`FOCUS_WHATS_NEW`], once it is ready. Call it on the main thread.
 pub fn open<R: Runtime>(app: &AppHandle<R>, focus: Option<String>) {
     if !LISTENING.swap(true, Ordering::AcqRel) {
         let handle = app.clone();

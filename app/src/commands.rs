@@ -2076,11 +2076,16 @@ mod tests {
 
     #[tokio::test]
     async fn release_notes_are_those_of_the_found_version() {
-        use crate::update::{Backend, Env, Fut, Notice};
+        use crate::update::{self, Backend, Env, Fut, Notice};
         struct Found;
         impl Backend for Found {
-            fn check(&self) -> Fut<'_, Option<String>> {
-                Box::pin(async { Ok(Some("0.5.0".to_string())) })
+            fn check(&self) -> Fut<'_, Option<update::Found>> {
+                Box::pin(async {
+                    Ok(Some(update::Found {
+                        version: "0.5.0".to_string(),
+                        notes: None,
+                    }))
+                })
             }
             fn download<'a>(&'a self, _: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>> {
                 Box::pin(std::future::pending())

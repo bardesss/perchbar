@@ -7,15 +7,17 @@
     type CommandError,
     type UpdateView,
   } from "../api";
+  import { covers } from "./changelog";
   import { updateLine } from "./update";
 
   interface Props {
     checkUpdates: boolean;
     update: UpdateView;
     onchanged: () => Promise<void>;
+    onwhatsnew: () => void;
   }
 
-  let { checkUpdates, update, onchanged }: Props = $props();
+  let { checkUpdates, update, onchanged, onwhatsnew }: Props = $props();
 
   let error: string | null = $state(null);
   let saving = $state(false);
@@ -83,8 +85,13 @@
     asking = false;
   }
 
+  /** In What's new, or on GitHub when the update came without its notes. */
   async function openNotes() {
     error = null;
+    if (update.version && covers(update.notes, update.version)) {
+      onwhatsnew();
+      return;
+    }
     try {
       await openReleaseNotes();
     } catch (err) {

@@ -13,7 +13,7 @@ use crate::prefs::{self, AppPrefs};
 use crate::sandbox::describe;
 use crate::settings_window::{self, StateBridge, FOCUS_UPDATE};
 use crate::strip::{self, StripEvent};
-use crate::update::{Backend, Env, Fut, Notice};
+use crate::update::{Backend, Env, Found, Fut, Notice};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -50,16 +50,19 @@ impl TauriBackend {
 }
 
 impl Backend for TauriBackend {
-    fn check(&self) -> Fut<'_, Option<String>> {
+    fn check(&self) -> Fut<'_, Option<Found>> {
         Box::pin(async {
             let update = self.ask().await.map_err(|e| {
                 let text = check_error(&e);
                 log::warn!("cannot check for updates: {}", cause(e));
                 text.to_string()
             })?;
-            let version = update.as_ref().map(|u| u.version.clone());
+            let found = update.as_ref().map(|u| Found {
+                version: u.version.clone(),
+                notes: u.body.clone(),
+            });
             *self.lock_found() = update;
-            Ok(version)
+            Ok(found)
         })
     }
 
