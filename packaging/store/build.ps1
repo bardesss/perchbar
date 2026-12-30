@@ -110,8 +110,8 @@ try {
   Set-Content "$layout/AppxManifest.xml" $manifest -NoNewline
   Copy-Item "$PSScriptRoot/Assets" $layout -Recurse
 
-  # resources.pri lists the images per size. Without it Windows puts a plate
-  # behind the icon on the taskbar.
+  # resources.pri lists the images per size and theme. Without it Windows puts
+  # a plate behind the icon on the taskbar.
   $config = "$work/priconfig.xml"
   Invoke-SdkTool makepri.exe @("createconfig", "/cf", $config, "/dq", "en-us", "/pv", "10.0.0", "/o")
   # One file for all sizes, instead of one per resource package.

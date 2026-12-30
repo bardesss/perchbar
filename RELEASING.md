@@ -36,7 +36,7 @@ The **Release** workflow also makes `Perchbar-<version>.msixbundle`, with the x6
 2. Open Perchbar in [Partner Center](https://partner.microsoft.com/dashboard) and start an update.
 3. Under **Packages**, upload the `.msixbundle`. Put the changelog section in "What's new in this version", then submit.
 
-The Store only accepts a version that is higher than the last one. The package version is the app version with `.0` behind it.
+The package version is the app version with `.0` behind it. Use a higher version each time, or people who already have Perchbar get no update. The Store does not accept a version that starts with 0, so that has to be solved before the first upload ([#50](https://github.com/bardesss/perchbar/issues/50)).
 
 The package name and publisher in `packaging/store/identity.json` must be the ones Partner Center shows under **Product identity**. Until they are filled in, the file holds test values and the Store refuses the bundle.
 
