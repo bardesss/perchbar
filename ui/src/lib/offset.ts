@@ -1,4 +1,4 @@
-// The "Space next to the tray" setting, in DIPs.
+// The "Extra space at the edge" setting, in DIPs.
 
 /** Largest offset. Matches EDGE_OFFSET_MAX in prefs.rs. */
 export const OFFSET_MAX = 2000;

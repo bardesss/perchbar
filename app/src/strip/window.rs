@@ -687,6 +687,12 @@ impl State {
         let limits = self.limits(&info);
         if self.limits != Some(limits) {
             log::debug!("the strip may use {}..{}", limits.left, limits.right);
+            if self.limits.is_some_and(|l| l.side != limits.side) {
+                // The strip leaves from under the pointer.
+                self.hover = None;
+                self.update_pause();
+                self.hide_tooltip();
+            }
             self.limits = Some(limits);
         }
         let key = self.render_key(&info, &limits);

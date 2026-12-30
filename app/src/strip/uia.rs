@@ -293,11 +293,13 @@ impl Uia {
     }
 }
 
-/// What a search is worth when some windows gave `err`.
+/// What a search is worth when some windows gave `err`. Without Start it says
+/// too little to replace an earlier result.
 fn outcome<E>(found: Option<Buttons>, err: Option<E>) -> Result<Option<Buttons>, E> {
     match (found, err) {
-        (None, Some(e)) => Err(e),
-        (r, _) => Ok(r),
+        (Some(b), Some(_)) if b.start_left.is_some() => Ok(Some(b)),
+        (_, Some(e)) => Err(e),
+        (r, None) => Ok(r),
     }
 }
 

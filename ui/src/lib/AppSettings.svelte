@@ -47,16 +47,26 @@
     busy = false;
   }
 
-  async function pickSide(e: Event) {
+  let sideError: string | null = $state(null);
+  // Saves run one after another, so the last pick wins.
+  let sideSaves: Promise<void> = Promise.resolve();
+
+  function pickSide(e: Event) {
     const select = e.currentTarget as HTMLSelectElement;
-    error = null;
-    try {
-      await setSide(select.value as Side);
-    } catch (err) {
-      error = (err as CommandError).message;
-    }
-    await onchanged();
-    select.value = side;
+    const picked = select.value as Side;
+    const save = (sideSaves = sideSaves.then(async () => {
+      let failed: string | null = null;
+      try {
+        await setSide(picked);
+      } catch (err) {
+        failed = (err as CommandError).message;
+      }
+      await onchanged();
+      // A newer pick is still waiting: leave it on screen.
+      if (save !== sideSaves) return;
+      sideError = failed;
+      select.value = side;
+    }));
   }
 
   async function commitOffset() {
@@ -108,11 +118,19 @@
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="row">
     <label for="side">Position on the taskbar</label>
-    <select id="side" class="input side" value={side} onchange={pickSide}>
+    <select
+      id="side"
+      class="input side"
+      value={side}
+      aria-invalid={sideError ? "true" : undefined}
+      aria-describedby={sideError ? "side-error" : undefined}
+      onchange={pickSide}
+    >
       <option value="tray">Next to the tray</option>
       <option value="left">Left side</option>
     </select>
   </div>
+  {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
   <div class="row">
     <label for="edge-offset">Extra space at the edge</label>
     <input

@@ -119,9 +119,10 @@ pub fn is_neighbour(rect: &RECT, taskbar: &RECT) -> bool {
 /// The gap on the taskbar to put the strip in, less the user's offset at its
 /// end. `blocks` are the things to stay clear of: other apps' widgets and the
 /// buttons before Start. On the left side the room ends at Start; without
-/// Start, or with next to no room there, the strip goes next to the tray.
+/// Start, or with next to no room there, the strip goes next to the tray,
+/// where the offset for the left side does not count.
 pub fn limits(info: &TaskbarInfo, blocks: &[RECT], place: Place, needed_px: i32) -> Limits {
-    let offset = scaled(place.offset as f32, info.scale());
+    let mut offset = scaled(place.offset as f32, info.scale());
     if let (Side::Left, Some(start)) = (place.side, info.start_left) {
         // Mirrored, so the edge plays the part of the tray.
         let mirrored = blocks.iter().map(|b| (-b.right, -b.left)).collect();
@@ -135,6 +136,9 @@ pub fn limits(info: &TaskbarInfo, blocks: &[RECT], place: Place, needed_px: i32)
         if available_px(info, &limits) >= scaled(MIN_LEFT_DIP, info.scale()) {
             return limits;
         }
+    }
+    if place.side == Side::Left {
+        offset = 0;
     }
     let spans = blocks.iter().map(|b| (b.left, b.right)).collect();
     let room = (info.buttons_right, info.tray_left);
