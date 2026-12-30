@@ -73,12 +73,48 @@ pub fn save(path: &Path, prefs: &AppPrefs) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Why the user cannot change Start with Windows from Perchbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutostartNote {
+    /// Turned off in Windows' own startup settings.
+    OffInWindows,
+    /// Decided by a company policy.
+    Managed,
+}
+
 /// Start with Windows.
 pub trait Autostart {
     /// True when Perchbar is registered for this exe and Windows has not
     /// turned it off.
     fn enabled(&self) -> bool;
     fn set(&self, on: bool) -> io::Result<()>;
+    /// `enabled`, and why the user cannot change it, if so. One question, so
+    /// the two always belong together.
+    fn state(&self) -> (bool, Option<AutostartNote>) {
+        (self.enabled(), None)
+    }
+}
+
+/// How this copy of Perchbar starts with Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    /// Not at all: dev and test runs.
+    None,
+    /// The `Run` key: the GitHub version.
+    RunKey,
+    /// The startup task in the package: the Store version.
+    StartupTask,
+}
+
+impl Registration {
+    pub fn pick(dev_mode: bool, packaged: bool) -> Registration {
+        match (dev_mode, packaged) {
+            (true, _) => Registration::None,
+            (false, true) => Registration::StartupTask,
+            (false, false) => Registration::RunKey,
+        }
+    }
 }
 
 /// Reports off and ignores `set`. Used for dev and test runs, so they never
@@ -378,6 +414,46 @@ mod tests {
         let got = startup(&path, &fake, &exe());
         assert!(!got.autostart);
         assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn only_a_package_uses_the_startup_task() {
+        assert_eq!(Registration::pick(false, false), Registration::RunKey);
+        assert_eq!(Registration::pick(false, true), Registration::StartupTask);
+        assert_eq!(Registration::pick(true, false), Registration::None);
+        assert_eq!(Registration::pick(true, true), Registration::None);
+    }
+
+    #[test]
+    fn off_in_prefs_never_asks_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        save(&path, &prefs(false)).unwrap();
+        let fake = Fake::new(None);
+        assert_eq!(startup(&path, &fake, &exe()), prefs(false));
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    /// Off, and Windows refuses to turn it on.
+    struct Refusing;
+
+    impl Autostart for Refusing {
+        fn enabled(&self) -> bool {
+            false
+        }
+        fn set(&self, _on: bool) -> io::Result<()> {
+            Err(io::Error::other("turned off in Windows"))
+        }
+    }
+
+    #[test]
+    fn a_refused_registration_keeps_the_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        save(&path, &prefs(true)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(startup(&path, &Refusing, &exe()), prefs(true));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

@@ -133,6 +133,7 @@
     {#if view}
       <AppSettings
         autostart={view.autostart}
+        autostartNote={view.autostartNote}
         side={view.side}
         edgeOffset={view.edgeOffset}
         version={view.version}

@@ -23,7 +23,7 @@ use crate::instances::{Group, Instance, Instances};
 use crate::logbook::{LogBook, LogLevel};
 use crate::manifest::{self, Manifest, ManifestError, Permissions, SettingField, SettingKind};
 use crate::paths::{APPROVALS_FILE, LOCAL_FILE};
-use crate::prefs::{self, AppPrefs, Autostart};
+use crate::prefs::{self, AppPrefs, Autostart, AutostartNote};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
 use crate::strip::model::SlotState;
@@ -228,6 +228,8 @@ pub struct StateView {
     pub groups: Vec<Group>,
     pub order: Vec<String>,
     pub autostart: bool,
+    /// Why the switch for it cannot be used, if so.
+    pub autostart_note: Option<AutostartNote>,
     /// Which end of the taskbar the strip sits at.
     pub side: Side,
     /// Extra room at that end, in DIPs.
@@ -584,13 +586,15 @@ impl AppState {
 
         let prefs = prefs::load(&self.prefs_file());
         let place = prefs.map(|p| p.place()).unwrap_or_default();
+        let (autostart, autostart_note) = self.autostart.state();
         Ok(StateView {
             widgets,
             missing_local,
             instances,
             groups: data.groups,
             order: data.order,
-            autostart: self.autostart.enabled(),
+            autostart,
+            autostart_note,
             side: place.side,
             edge_offset: place.offset,
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1349,7 +1353,7 @@ mod tests {
     use crate::sandbox::{HttpClient, HttpFuture, HttpRequest, RunError};
     use crate::scheduler::{Runner, Scheduler};
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct NoHttp;
     impl HttpClient for NoHttp {
@@ -1361,10 +1365,16 @@ mod tests {
     #[derive(Default)]
     struct FakeAutostart {
         on: AtomicBool,
+        note: Mutex<Option<AutostartNote>>,
+        asked: AtomicUsize,
     }
     impl Autostart for FakeAutostart {
         fn enabled(&self) -> bool {
-            self.on.load(Ordering::SeqCst)
+            self.state().0
+        }
+        fn state(&self) -> (bool, Option<AutostartNote>) {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            (self.on.load(Ordering::SeqCst), *self.note.lock().unwrap())
         }
         fn set(&self, on: bool) -> std::io::Result<()> {
             self.on.store(on, Ordering::SeqCst);
@@ -1799,6 +1809,22 @@ mod tests {
         // Windows turned it off: report what Windows says.
         rig.autostart.on.store(false, Ordering::SeqCst);
         assert!(!rig.state.get_state().unwrap().autostart);
+    }
+
+    #[tokio::test]
+    async fn state_passes_on_why_autostart_is_off() {
+        let rig = Rig::start();
+        let note = || {
+            let view = rig.state.get_state().unwrap();
+            serde_json::to_value(view).unwrap()["autostartNote"].clone()
+        };
+        assert_eq!(note(), Value::Null);
+        *rig.autostart.note.lock().unwrap() = Some(AutostartNote::OffInWindows);
+        assert_eq!(note(), "offInWindows");
+        *rig.autostart.note.lock().unwrap() = Some(AutostartNote::Managed);
+        assert_eq!(note(), "managed");
+        // Once per read: Windows can be slow, and two answers can differ.
+        assert_eq!(rig.autostart.asked.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

@@ -7,12 +7,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use perchbar::commands::AppState;
-use perchbar::prefs::{self, Autostart, NoAutostart, RegistryAutostart};
+use perchbar::prefs::{self, Autostart, NoAutostart, Registration, RegistryAutostart};
 use perchbar::sandbox::ReqwestClient;
 use perchbar::scheduler::Scheduler;
 use perchbar::settings_window::{self, ExitDecision, StateBridge};
+use perchbar::startup_task::StoreAutostart;
 use perchbar::strip::{self, StripEvent};
-use perchbar::{logger, paths, setup};
+use perchbar::{logger, package, paths, setup};
 
 /// Takes the session-wide `Local\Perchbar` mutex. Returns false when another
 /// Perchbar already holds it. The handle is never closed: the mutex lives
@@ -69,13 +70,18 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         paths::data_dir().display()
     );
+    if let Some(name) = package::full_name() {
+        log::info!("running from package {name}");
+    }
 
     // Dev and test runs (PERCHBAR_DATA_DIR set) must not register themselves
-    // in the real Run key.
+    // to start with Windows.
     let dev_mode = std::env::var_os(paths::DATA_DIR_ENV).is_some_and(|v| !v.is_empty());
     let exe = std::env::current_exe();
-    let autostart: Arc<dyn Autostart + Send + Sync> = match &exe {
-        Ok(exe) if !dev_mode => Arc::new(RegistryAutostart { exe: exe.clone() }),
+    let registration = Registration::pick(dev_mode, package::full_name().is_some());
+    let autostart: Arc<dyn Autostart + Send + Sync> = match (registration, &exe) {
+        (Registration::StartupTask, _) => Arc::new(StoreAutostart),
+        (Registration::RunKey, Ok(exe)) => Arc::new(RegistryAutostart { exe: exe.clone() }),
         _ => Arc::new(NoAutostart),
     };
     match &exe {
