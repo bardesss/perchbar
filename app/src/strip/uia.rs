@@ -21,8 +21,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-    IUIAutomationCondition, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    IUIAutomationCondition, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
 };
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -190,10 +190,7 @@ fn worker(rx: Receiver<ButtonQuery>, slot: Arc<Mutex<Option<ButtonResult>>>, not
     };
     while let Ok(q) = rx.recv() {
         let buttons = uia.as_ref().and_then(|u| u.buttons(&q));
-        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(ButtonResult {
-            query: q,
-            buttons,
-        });
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(ButtonResult { query: q, buttons });
         notify();
     }
     drop(uia);
