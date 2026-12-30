@@ -17,6 +17,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 ### Changed
 
 - A new icon: a bird that perches on a bar.
+- The **Perchbar** settings are grouped and in a new order, with **Open log folder** and **Quit Perchbar** at the bottom.
 
 ### Removed
 
