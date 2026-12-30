@@ -2,7 +2,7 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-30
 
 ### Added
 
@@ -13,6 +13,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 - **Install** in the settings window downloads and installs a new version. Perchbar restarts by itself; if the installation fails, your old version comes back and the settings window says so.
 - **Install updates automatically** in the settings window installs a new version when nobody has used the PC for 10 minutes, or the next time Perchbar starts. It is off until you turn it on.
 - A Windows notification after an update. Click it to see what is new.
+- A [guide for making your own widgets](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md), with or without an AI assistant.
 
 ### Changed
 
@@ -57,5 +58,6 @@ What changed for people who use Perchbar, newest version first. The format follo
 - Your own widgets, each running in a sandbox that only reaches the websites it declares.
 - Start with Windows.
 
+[0.4.0]: https://github.com/bardesss/perchbar/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bardesss/perchbar/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/bardesss/perchbar/releases/tag/v0.2.0
