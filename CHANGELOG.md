@@ -8,6 +8,10 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 - A new icon: a bird that perches on a bar.
 
+### Removed
+
+- The portable exe. Run the installer once; your widgets and settings stay.
+
 ### Fixed
 
 - The uninstaller now deletes your widgets, settings and secrets when you tick **Delete the application data**. Before, it left them behind.
