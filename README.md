@@ -73,13 +73,13 @@ export default async function update({ settings, time }) {
 }
 ```
 
-You don't need to be a developer. Point your own AI assistant (ChatGPT, Claude, Copilot or any other) at this repo and describe what you want. The templates in [`widgets/`](widgets) are written as examples for exactly that. Bring your own icon too: drop an SVG or PNG in the widget folder, and Perchbar can tint it to match the taskbar.
+**[Making your own widget](docs/making-widgets.md)** takes you from an empty folder to a widget on the taskbar, and lists everything a widget can do.
 
-To try your widget, open the settings window, choose **Add widget**, then **Load from folder**. Perchbar shows what the widget asks for (the websites it may reach, the files it may read and the sources it uses) and installs it only after you approve. The folder is used where it is, so after an edit you press **Reload** and see the change. If an edit asks for a new website or file, the widget waits until you choose **Allow**. **Remove widget** takes it off Perchbar but never deletes your folder.
+You don't need to be a developer. The guide has a prompt for your own AI assistant (ChatGPT, Claude, Copilot or any other). The templates in [`widgets/`](widgets) are good examples. Bring your own icon too: drop an SVG or PNG in the widget folder, and Perchbar can tint it to match the taskbar.
 
-A widget folder you copy by hand into Perchbar's `widgets` folder also needs one **Allow** before it can use the network or files. The built-in templates are approved for you.
+To try your widget, open the settings window, choose **Add widget**, then **Load from folder**. Perchbar shows which websites the widget may reach and installs it only after you approve. Then click it in the list to put it on the taskbar. The folder is used where it is, so after an edit you press **Reload** and see the change. If an edit asks for a new website, the widget waits until you choose **Allow**. **Remove widget** takes it off Perchbar but never deletes your folder.
 
-Made something good? Share it with a pull request, and it can land in the catalog for everyone.
+A widget folder you copy by hand into Perchbar's `widgets` folder also needs one **Allow** before it can use the network. The built-in templates are approved for you.
 
 ## Status
 
