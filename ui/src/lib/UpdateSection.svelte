@@ -23,7 +23,9 @@
 
   let { checkUpdates, autoUpdate, update, onchanged, onwhatsnew }: Props = $props();
 
+  // Why a button did not work, and why a switch could not be saved.
   let error: string | null = $state(null);
+  let switchError: string | null = $state(null);
   // The switch that is being saved.
   let saving: "check" | "auto" | null = $state(null);
   // What the user asked for here, until its answer is in `update`.
@@ -77,11 +79,11 @@
       return;
     }
     saving = which;
-    error = null;
+    switchError = null;
     try {
       await (which === "check" ? setCheckUpdates : setAutoUpdate)(box.checked);
     } catch (err) {
-      error = (err as CommandError).message;
+      switchError = (err as CommandError).message;
     }
     // Show what is saved now, whichever way it went.
     await onchanged();
@@ -122,6 +124,38 @@
 </script>
 
 <div class="update" role="group" aria-label="Updates" bind:this={section}>
+  <!-- Always there, so a change in it is read out. -->
+  <div class="line" class:empty={!line.text && !line.progress}>
+    <p class={update.phase === "error" && !busy ? "field-error" : "muted"} aria-live="polite">
+      {line.text}
+    </p>
+    {#if line.progress}<span class="muted">{line.progress}</span>{/if}
+  </div>
+  {#if error}<p class="field-error" role="alert">{error}</p>{/if}
+  <div class="buttons">
+    <button
+      type="button"
+      class="btn"
+      bind:this={button}
+      disabled={busy}
+      onclick={() => ask(checkForUpdates)}
+    >
+      Check for updates
+    </button>
+    {#if installLabel}
+      <button
+        type="button"
+        class="btn accent"
+        bind:this={installButton}
+        onclick={() => ask(installUpdate)}
+      >
+        {installLabel}
+      </button>
+    {/if}
+    {#if line.actions.includes("notes")}
+      <button type="button" class="btn subtle" onclick={openNotes}>Release notes</button>
+    {/if}
+  </div>
   <div class="row">
     <label for="check-updates">Check for updates daily</label>
     <input
@@ -151,42 +185,12 @@
   {#if !checkUpdates}
     <p id="auto-update-note" class="muted">Turn on the daily check to use this.</p>
   {/if}
-  <div class="buttons">
-    <button
-      type="button"
-      class="btn"
-      bind:this={button}
-      disabled={busy}
-      onclick={() => ask(checkForUpdates)}
-    >
-      Check for updates
-    </button>
-    {#if installLabel}
-      <button
-        type="button"
-        class="btn accent"
-        bind:this={installButton}
-        onclick={() => ask(installUpdate)}
-      >
-        {installLabel}
-      </button>
-    {/if}
-    {#if line.actions.includes("notes")}
-      <button type="button" class="btn subtle" onclick={openNotes}>Release notes</button>
-    {/if}
-  </div>
-  <!-- Always there, so a change in it is read out. -->
-  <div class="line">
-    <p class={update.phase === "error" && !busy ? "field-error" : "muted"} aria-live="polite">
-      {line.text}
-    </p>
-    {#if line.progress}<span class="muted">{line.progress}</span>{/if}
-  </div>
-  {#if error}<p class="field-error" role="alert">{error}</p>{/if}
+  {#if switchError}<p class="field-error" role="alert">{switchError}</p>{/if}
 </div>
 
 <style>
   .update {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
@@ -209,6 +213,11 @@
   .line {
     display: flex;
     gap: 6px;
+  }
+
+  /* Takes no room, so no second gap between the version and the buttons. */
+  .line.empty {
+    position: absolute;
   }
 
   p {

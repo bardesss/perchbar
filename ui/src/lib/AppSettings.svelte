@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The "Perchbar" section: Start with Windows, where the strip goes,
-  // version, log folder, updates.
+  // The "Perchbar" section: Start with Windows and where the strip goes, then
+  // version and updates, then the log folder and Quit.
   import {
     openLogFolder,
     quitApp,
@@ -56,6 +56,8 @@
 
   let error: string | null = $state(null);
   let busy = $state(false);
+  // Of the two buttons at the bottom.
+  let bottomError: string | null = $state(null);
   // What the user is typing; null shows the saved offset.
   let draft: string | null = $state(null);
   let offsetError: string | null = $state(null);
@@ -126,21 +128,12 @@
     if (draft === typed) draft = null;
   }
 
-  async function quit() {
-    error = null;
+  async function atBottom(command: () => Promise<void>) {
+    bottomError = null;
     try {
-      await quitApp();
+      await command();
     } catch (err) {
-      error = (err as CommandError).message;
-    }
-  }
-
-  async function openFolder() {
-    error = null;
-    try {
-      await openLogFolder();
-    } catch (err) {
-      error = (err as CommandError).message;
+      bottomError = (err as CommandError).message;
     }
   }
 </script>
@@ -205,15 +198,9 @@
     />
   </div>
   {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
-  <div class="row footer">
-    <span class="version">
-      <span class="muted">{version ? `Version ${version}` : ""}</span>
-      <button type="button" class="btn subtle" onclick={onwhatsnew}>What's new</button>
-    </span>
-    <span class="buttons">
-      <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
-      <button type="button" class="btn subtle" onclick={quit}>Quit Perchbar</button>
-    </span>
+  <div class="version">
+    <span class="muted">{version ? `Version ${version}` : ""}</span>
+    <button type="button" class="btn subtle" onclick={onwhatsnew}>What's new</button>
   </div>
   {#if update}
     <UpdateSection
@@ -224,6 +211,20 @@
       {onchanged}
       {onwhatsnew}
     />
+  {/if}
+  <div class="buttons">
+    <button type="button" class="btn subtle" onclick={() => atBottom(openLogFolder)}>
+      Open log folder
+    </button>
+    <button type="button" class="btn subtle" onclick={() => atBottom(quitApp)}>
+      Quit Perchbar
+    </button>
+  </div>
+  {#if bottomError}
+    <!-- It comes below the buttons, which can be the end of what is in view. -->
+    <p class="field-error" role="alert" {@attach (p) => p.scrollIntoView?.({ block: "nearest" })}>
+      {bottomError}
+    </p>
   {/if}
 </section>
 
@@ -263,19 +264,20 @@
     padding: 4px 0;
   }
 
-  .footer {
-    flex-wrap: wrap;
-  }
-
-  .version {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-
+  /* The first row of the updates, and of the bottom: extra room above. */
+  .version,
   .buttons {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    margin-top: 8px;
+  }
+
+  .version {
+    min-height: 32px;
+  }
+
+  .buttons {
     margin-left: -11px;
   }
 

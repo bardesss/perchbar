@@ -547,3 +547,75 @@ test("a failed check shows why, with one button to check again", async () => {
   expect(group.querySelectorAll("button")).toHaveLength(1);
   expect(checkButton().disabled).toBe(false);
 });
+
+/** Whether the elements are in the page in this order, which Tab follows. */
+const inOrder = (...elements: Element[]) =>
+  elements.every(
+    (el, i) =>
+      i === 0 || !!(elements[i - 1].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
+  );
+
+const button = (name: string) => screen.getByRole("button", { name });
+
+/** The controls of the section, by name, in page order. */
+const controlNames = () =>
+  [...screen.getByRole("region", { name: "Perchbar" }).querySelectorAll("input, select, button")].map(
+    (el) => ((el as HTMLInputElement).labels?.[0] ?? el).textContent?.trim(),
+  );
+
+const TASKBAR = ["Start with Windows", "Position on the taskbar", "Extra space at the edge"];
+const BOTTOM = ["Open log folder", "Quit Perchbar"];
+
+test("the taskbar settings come first, then updates, then log folder and Quit", async () => {
+  await mount(undefined, { checkUpdates: false, update: AVAILABLE });
+  expect(controlNames()).toEqual([
+    ...TASKBAR,
+    "What's new",
+    "Check for updates",
+    "Install",
+    "Release notes",
+    "Check for updates daily",
+    "Install updates automatically",
+    ...BOTTOM,
+  ]);
+  expect(
+    inOrder(
+      screen.getByLabelText("Extra space at the edge"),
+      screen.getByText("Version 1.2.3"),
+      screen.getByText("Version 0.5.0 is available."),
+      checkButton(),
+    ),
+  ).toBe(true);
+  expect(inOrder(automatic(), screen.getByText(NEEDS_CHECK), button("Open log folder"))).toBe(true);
+});
+
+test("without updates, the version sits between the taskbar settings and the bottom", async () => {
+  await mount(undefined, { update: null });
+  expect(controlNames()).toEqual([...TASKBAR, "What's new", ...BOTTOM]);
+});
+
+test.each(BOTTOM)("an error of %s shows below those buttons", async (name) => {
+  const { user } = await mount(refuse("No luck"));
+  await user.click(button(name));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("No luck");
+  expect(inOrder(button("Quit Perchbar"), alert)).toBe(true);
+});
+
+test("an error of Start with Windows shows below its switch", async () => {
+  const { user, autostart, side } = await mount(refuse("No luck"));
+  await user.click(autostart);
+  expect(inOrder(autostart, await screen.findByRole("alert"), side)).toBe(true);
+});
+
+test("a refused check shows why above its button", async () => {
+  const { user } = await mount(refuse("Not now"));
+  await user.click(checkButton());
+  expect(inOrder(await screen.findByRole("alert"), checkButton())).toBe(true);
+});
+
+test("a switch that cannot be saved shows why below the switches", async () => {
+  const { user } = await mount(refuse("Disk full"));
+  await user.click(daily());
+  expect(inOrder(automatic(), await screen.findByRole("alert"), button("Open log folder"))).toBe(true);
+});
