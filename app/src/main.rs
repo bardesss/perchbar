@@ -87,6 +87,10 @@ fn main() {
     } = setup::boot(&paths::data_dir());
 
     let (tx, rx) = mpsc::channel();
+    let tray_offset = prefs::load(&paths::prefs_file()).map_or(0, |p| p.tray_offset);
+    // The strip reads it before it first shows.
+    let _ = tx.send(StripEvent::TrayOffset(tray_offset));
+    let offset_tx = tx.clone();
     let publish_tx = tx.clone();
     let (bridge, bridge_rx) = StateBridge::new();
     // The same store, shared with the settings commands.
@@ -113,6 +117,10 @@ fn main() {
         sched.logbook(),
         autostart,
         paths::data_dir(),
+        Box::new(move |dip| {
+            let _ = offset_tx.send(StripEvent::TrayOffset(dip));
+            strip::wake();
+        }),
     );
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

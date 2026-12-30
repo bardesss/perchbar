@@ -103,6 +103,7 @@ impl App {
             sched.logbook(),
             autostart.clone(),
             data_dir.to_path_buf(),
+            Box::new(|_| {}),
         );
         App { state, sched, seen }
     }

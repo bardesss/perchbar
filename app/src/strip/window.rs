@@ -377,15 +377,21 @@ fn message_loop() {
 impl State {
     fn drain(&mut self) {
         let mut latest = None;
+        let mut offset = None;
         loop {
             match self.rx.try_recv() {
                 Ok(StripEvent::Model(m)) => latest = Some(m),
+                Ok(StripEvent::TrayOffset(dip)) => offset = Some(dip),
                 Ok(StripEvent::Quit) | Err(TryRecvError::Disconnected) => {
                     self.quit();
                     return;
                 }
                 Err(TryRecvError::Empty) => break,
             }
+        }
+        if let Some(dip) = offset.filter(|&dip| dip != self.tray_offset) {
+            self.tray_offset = dip;
+            self.refresh();
         }
         if let Some(m) = latest {
             let old = std::mem::replace(&mut self.model, m);

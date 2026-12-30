@@ -63,6 +63,9 @@ impl std::error::Error for CommandError {}
 
 pub type CommandResult<T> = Result<T, CommandError>;
 
+/// Told about a new tray offset, in DIPs. Must not block.
+pub type OnTrayOffset = Box<dyn Fn(u32) + Send + Sync>;
+
 /// Shared state behind the commands (Tauri managed state).
 pub struct AppState {
     sched: SchedulerHandle,
@@ -76,6 +79,9 @@ pub struct AppState {
     /// approval or removal so those run one at a time; taken before the
     /// scheduler's lock, never while holding it.
     registry: Mutex<Registry>,
+    /// Held while `app.json` is read, changed and written.
+    prefs_lock: Mutex<()>,
+    on_tray_offset: OnTrayOffset,
 }
 
 /// What `approvals.json` and `local.json` hold, kept in step with them.
@@ -221,6 +227,8 @@ pub struct StateView {
     pub groups: Vec<Group>,
     pub order: Vec<String>,
     pub autostart: bool,
+    /// Extra room next to the tray, in DIPs.
+    pub tray_offset: u32,
     pub version: String,
     pub log_folder: String,
 }
@@ -362,6 +370,7 @@ impl AppState {
         logbook: LogBook,
         autostart: Arc<dyn Autostart + Send + Sync>,
         data_dir: PathBuf,
+        on_tray_offset: OnTrayOffset,
     ) -> AppState {
         AppState {
             sched,
@@ -386,6 +395,8 @@ impl AppState {
                     local_unreadable,
                 }
             }),
+            prefs_lock: Mutex::new(()),
+            on_tray_offset,
             data_dir,
         }
     }
@@ -575,6 +586,7 @@ impl AppState {
             groups: data.groups,
             order: data.order,
             autostart: self.autostart.enabled(),
+            tray_offset: prefs::load(&self.prefs_file()).map_or(0, |p| p.tray_offset),
             version: env!("CARGO_PKG_VERSION").to_string(),
             log_folder: self.log_folder().display().to_string(),
         })
@@ -811,11 +823,33 @@ impl AppState {
             log::warn!("cannot change Start with Windows: {e}");
             CommandError::new("Cannot change Start with Windows")
         })?;
-        let path = self.prefs_file();
-        prefs::save(&path, &AppPrefs { autostart: on }).map_err(|e| {
-            log::warn!("cannot save {}: {e}", path.display());
+        self.edit_prefs(|p| p.autostart = on).map_err(|_| {
             CommandError::new("Start with Windows changed, but the choice could not be saved")
         })
+    }
+
+    /// Saves the extra room next to the tray and moves the strip.
+    pub fn set_tray_offset(&self, dip: u32) -> CommandResult<()> {
+        if dip > prefs::TRAY_OFFSET_MAX {
+            return Err(CommandError::new("Use a whole number from 0 to 2000"));
+        }
+        self.edit_prefs(|p| p.tray_offset = dip)
+            .map_err(|_| CommandError::new("Cannot save the space next to the tray"))?;
+        (self.on_tray_offset)(dip);
+        Ok(())
+    }
+
+    /// Changes `app.json` and keeps every other preference in it.
+    fn edit_prefs(&self, change: impl FnOnce(&mut AppPrefs)) -> std::io::Result<()> {
+        let _guard = self.prefs_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let path = self.prefs_file();
+        let mut prefs = prefs::load(&path).unwrap_or_else(|| AppPrefs {
+            autostart: self.autostart.enabled(),
+            tray_offset: 0,
+        });
+        change(&mut prefs);
+        prefs::save(&path, &prefs)
+            .inspect_err(|e| log::warn!("cannot save {}: {e}", path.display()))
     }
 
     /// Reads a folder's `widget.json` and checks it could be installed.
@@ -1225,6 +1259,11 @@ pub mod ipc {
     }
 
     #[tauri::command(async)]
+    pub fn set_tray_offset(state: State<'_, AppState>, dip: u32) -> CommandResult<()> {
+        state.set_tray_offset(dip)
+    }
+
+    #[tauri::command(async)]
     pub fn open_log_folder() -> CommandResult<()> {
         super::open_log_folder()
     }
@@ -1326,6 +1365,8 @@ mod tests {
     struct Rig {
         state: AppState,
         autostart: Arc<FakeAutostart>,
+        /// Every tray offset the strip was told about.
+        offsets: Arc<Mutex<Vec<u32>>>,
         dir: tempfile::TempDir,
     }
 
@@ -1373,16 +1414,20 @@ mod tests {
             );
             let logbook = sched.logbook();
             let autostart = Arc::new(FakeAutostart::default());
+            let offsets: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let told = offsets.clone();
             let state = AppState::new(
                 sched,
                 secrets,
                 logbook,
                 autostart.clone(),
                 dir.path().to_path_buf(),
+                Box::new(move |dip| told.lock().unwrap().push(dip)),
             );
             Rig {
                 state,
                 autostart,
+                offsets,
                 dir,
             }
         }
@@ -1716,6 +1761,32 @@ mod tests {
         // Windows turned it off: report what Windows says.
         rig.autostart.on.store(false, Ordering::SeqCst);
         assert!(!rig.state.get_state().unwrap().autostart);
+    }
+
+    #[tokio::test]
+    async fn tray_offset_is_saved_applied_and_survives_autostart() {
+        let rig = Rig::start();
+        rig.state.set_tray_offset(120).unwrap();
+        assert_eq!(*rig.offsets.lock().unwrap(), [120]);
+        rig.state.set_autostart(false).unwrap();
+        assert_eq!(rig.state.get_state().unwrap().tray_offset, 120);
+    }
+
+    #[tokio::test]
+    async fn tray_offset_does_not_change_autostart() {
+        let rig = Rig::start();
+        rig.state.set_autostart(false).unwrap();
+        rig.state.set_tray_offset(5).unwrap();
+        let prefs = prefs::load(&rig.dir.path().join("app.json")).unwrap();
+        assert!(!prefs.autostart);
+    }
+
+    #[tokio::test]
+    async fn tray_offset_over_the_maximum_is_refused() {
+        let rig = Rig::start();
+        assert!(rig.state.set_tray_offset(2001).is_err());
+        assert!(rig.offsets.lock().unwrap().is_empty());
+        assert_eq!(rig.state.get_state().unwrap().tray_offset, 0);
     }
 
     #[tokio::test]
