@@ -459,6 +459,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_left_offset_does_not_shrink_the_room_next_to_the_tray() {
+        let mut i = info(1700, 1470, 96, false);
+        i.start_left = Some(430);
+        // 400 of the 430 on the left are kept free: too little is left.
+        assert_eq!(placed(&i, &[], left(400)), placed(&i, &[], tray(0)));
+    }
+
+    #[test]
+    fn left_side_at_150_percent_on_a_monitor_left_of_the_primary_one() {
+        let mut i = info(-300, -700, 144, false);
+        i.taskbar.left = -1920;
+        i.taskbar.right = 0;
+        i.start_left = Some(-1120);
+        // A widget at the edge, then 10 DIPs of extra space.
+        assert_eq!(placed(&i, &[row(-1920, -1800)], left(10)).0, -1785);
+        // A widget over Start ends the room; one beyond it does not matter.
+        assert_eq!(placed(&i, &[row(-1200, -1000)], left(0)).1, -1200);
+        assert_eq!(placed(&i, &[row(-1000, -900)], left(0)).1, -1120);
+    }
+
     /// The limits with no neighbours and no offset.
     fn free(i: &TaskbarInfo) -> Limits {
         limits(i, &[], tray(0), 0)

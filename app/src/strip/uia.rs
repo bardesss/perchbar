@@ -289,10 +289,15 @@ impl Uia {
                 }
             }
         }
-        match (summary(&rects, &q.taskbar_rect, q.tray_left), last_err) {
-            (None, Some(e)) => Err(e),
-            (r, _) => Ok(r),
-        }
+        outcome(summary(&rects, &q.taskbar_rect, q.tray_left), last_err)
+    }
+}
+
+/// What a search is worth when some windows gave `err`.
+fn outcome<E>(found: Option<Buttons>, err: Option<E>) -> Result<Option<Buttons>, E> {
+    match (found, err) {
+        (None, Some(e)) => Err(e),
+        (r, _) => Ok(r),
     }
 }
 
@@ -403,6 +408,19 @@ mod tests {
         assert_eq!(found, Some(want));
         let no_start = summary(&plain(&[weather, app]), &tb, 1700).unwrap();
         assert_eq!((no_start.start_left, no_start.before_start), (None, vec![]));
+    }
+
+    #[test]
+    fn a_search_that_missed_start_because_of_an_error_failed() {
+        let found = |start_left| Buttons {
+            right: 896,
+            start_left,
+            before_start: Vec::new(),
+        };
+        assert!(outcome(Some(found(None)), Some("hung")).is_err());
+        assert!(outcome(None, Some("hung")).is_err());
+        assert!(outcome(Some(found(Some(800))), Some("hung")).is_ok());
+        assert!(outcome(Some(found(None)), None::<&str>).is_ok());
     }
 
     #[test]
