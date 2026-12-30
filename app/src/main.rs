@@ -12,7 +12,7 @@ use perchbar::sandbox::ReqwestClient;
 use perchbar::scheduler::Scheduler;
 use perchbar::settings_window::{self, ExitDecision, StateBridge};
 use perchbar::strip::{self, StripEvent};
-use perchbar::{logger, paths, setup};
+use perchbar::{logger, package, paths, setup};
 
 /// Takes the session-wide `Local\Perchbar` mutex. Returns false when another
 /// Perchbar already holds it. The handle is never closed: the mutex lives
@@ -69,6 +69,9 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         paths::data_dir().display()
     );
+    if let Some(name) = package::full_name() {
+        log::info!("running from package {name}");
+    }
 
     // Dev and test runs (PERCHBAR_DATA_DIR set) must not register themselves
     // in the real Run key.

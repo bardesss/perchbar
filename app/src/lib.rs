@@ -8,6 +8,7 @@ pub mod instances;
 pub mod logbook;
 pub mod logger;
 pub mod manifest;
+pub mod package;
 pub mod paths;
 pub mod prefs;
 pub mod sandbox;
