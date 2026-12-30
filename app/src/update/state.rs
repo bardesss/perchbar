@@ -42,13 +42,17 @@ fn lenient_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
     Ok(v.as_str().map(str::to_string))
 }
 
-/// Reads `update.json`. A missing or damaged file is an empty state.
-pub fn load(path: &Path) -> UpdateState {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return UpdateState::default();
+/// Reads `update.json`. A missing or damaged file is an empty state. One that
+/// cannot be read now, such as when it is in use, is an error: it can hold
+/// tries, so do not save over it.
+pub fn load(path: &Path) -> io::Result<UpdateState> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(UpdateState::default()),
+        Err(e) => return Err(e),
     };
-    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(json).unwrap_or_default()
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(serde_json::from_slice(json).unwrap_or_default())
 }
 
 /// Writes `<path>.tmp` next to the target, then renames it over the target.
@@ -64,7 +68,7 @@ pub fn save(path: &Path, s: &UpdateState) -> io::Result<()> {
 /// Saves why the install that `update.json` tells about went wrong, for a
 /// process that ends right after.
 pub fn save_error(path: &Path, message: &str) -> io::Result<()> {
-    let mut s = load(path);
+    let mut s = load(path)?;
     s.last_error = Some(message.to_string());
     save(path, &s)
 }
@@ -77,10 +81,10 @@ mod tests {
     fn missing_or_damaged_file_is_empty_state() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("update.json");
-        assert_eq!(load(&path), UpdateState::default());
+        assert_eq!(load(&path).unwrap(), UpdateState::default());
         for bad in ["{", r#"{"tries":"x"}"#] {
             std::fs::write(&path, bad).unwrap();
-            assert_eq!(load(&path), UpdateState::default(), "{bad}");
+            assert_eq!(load(&path).unwrap(), UpdateState::default(), "{bad}");
         }
     }
 
@@ -91,9 +95,26 @@ mod tests {
         // Without `tries`, Perchbar could install again and again.
         for json in [r#"{"tries":[1],"foundNotes":5}"#, r#"{"tries":[1]}"#] {
             std::fs::write(&path, json).unwrap();
-            let got = load(&path);
+            let got = load(&path).unwrap();
             assert_eq!((got.tries, got.found_notes), (vec![1], None), "{json}");
         }
+    }
+
+    #[test]
+    fn a_file_in_use_is_not_an_empty_state() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        std::fs::write(&path, r#"{"tries":[1]}"#).unwrap();
+        let mut open = std::fs::File::options();
+        let busy = open.read(true).share_mode(0).open(&path).unwrap();
+        assert!(load(&path).is_err());
+        assert!(save_error(&path, "no").is_err());
+        assert!(!dir.path().join("update.json.tmp").exists());
+        drop(busy);
+        assert_eq!(load(&path).unwrap().tries, [1]);
+        save_error(&path, "no").unwrap();
+        assert_eq!(load(&path).unwrap().tries, [1]);
     }
 
     #[test]
@@ -117,7 +138,7 @@ mod tests {
             last_error: Some("no".into()),
             ..before
         };
-        assert_eq!(load(&path), expected);
+        assert_eq!(load(&path).unwrap(), expected);
     }
 
     #[test]
@@ -141,7 +162,7 @@ mod tests {
             last_error: Some("no".into()),
         };
         save(&path, &state).unwrap();
-        assert_eq!(load(&path), state);
+        assert_eq!(load(&path).unwrap(), state);
         let json = std::fs::read_to_string(&path).unwrap();
         assert!(json.contains("\"lastFailedCheck\""), "{json}");
         assert!(json.contains("\"byHand\""), "{json}");

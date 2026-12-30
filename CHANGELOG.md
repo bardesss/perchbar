@@ -7,7 +7,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 ### Added
 
 - Perchbar asks GitHub once a day whether there is a new version and shows it in the right-click menu and the settings window. You can turn this off with **Check for updates daily**.
-- A Windows notification when the daily check finds a new version, once per version.
+- A Windows notification when the daily check finds a new version, once per version. It does not come for a version that Perchbar will install automatically.
 - A **Check for updates** button in the settings window.
 - **What's new** in the settings window: the changes in each version, and those of a new version before you install it.
 - **Install** in the settings window downloads and installs a new version. Perchbar restarts by itself; if the installation fails, your old version comes back and the settings window says so.

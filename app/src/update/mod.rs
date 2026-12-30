@@ -164,13 +164,15 @@ pub fn is_installed(exe: &Path) -> bool {
 /// What is remembered, in memory and in `update.json`.
 struct Memory {
     state: UpdateState,
+    /// `update.json` could be read. If not, this run leaves the file alone, as
+    /// it can hold tries.
+    readable: bool,
     /// The last save worked. Without that, tries cannot be counted, so
     /// nothing installs by itself.
     saved: bool,
     /// A failed save is logged once per run.
     failure_logged: bool,
-    /// The version and installer of an automatic install that stopped because
-    /// the user was back.
+    /// The version and installer of an automatic install that was put off.
     kept: Option<(String, Vec<u8>)>,
 }
 
@@ -209,13 +211,19 @@ impl UpdateService {
         state_path: PathBuf,
         current: &str,
     ) -> UpdateService {
+        let state = state::load(&state_path);
+        if let Err(e) = &state {
+            log::warn!("cannot read {}: {e}", state_path.display());
+        }
+        let readable = state.is_ok();
         UpdateService {
             backend,
             env,
             current: current.to_string(),
             memory: tokio::sync::Mutex::new(Memory {
-                state: state::load(&state_path),
-                saved: true,
+                state: state.unwrap_or_default(),
+                readable,
+                saved: readable,
                 failure_logged: false,
                 kept: None,
             }),
@@ -422,7 +430,7 @@ impl UpdateService {
         };
 
         if !self.may_install(memory, why) {
-            log::info!("the install of {version} waits: Perchbar or the PC is in use");
+            log::info!("the install of {version} was put off");
             return self.keep(memory, version, bytes);
         }
         let before = memory.state.clone();
@@ -567,6 +575,9 @@ impl UpdateService {
     }
 
     fn save(&self, memory: &mut Memory) {
+        if !memory.readable {
+            return;
+        }
         let result = state::save(&self.state_path, &memory.state);
         memory.saved = result.is_ok();
         if let Err(e) = result {
@@ -678,7 +689,7 @@ mod tests {
             })
         }
         fn install(&self, bytes: &[u8]) -> Result<(), String> {
-            let saved = state::load(&self.state_path);
+            let saved = state::load(&self.state_path).unwrap_or_default();
             self.installs.lock().unwrap().push((bytes.to_vec(), saved));
             self.install_error
                 .lock()
@@ -729,7 +740,7 @@ mod tests {
             self.available.lock().unwrap().push(version);
         }
         fn notify(&self, notice: Notice) {
-            let saved = state::load(&self.state_path).announced;
+            let saved = state::load(&self.state_path).unwrap_or_default().announced;
             self.notices.lock().unwrap().push((notice, saved));
         }
         fn open_settings(&self) {
@@ -840,7 +851,7 @@ mod tests {
         }
 
         fn saved(&self) -> UpdateState {
-            state::load(&self.dir.path().join("update.json"))
+            state::load(&self.dir.path().join("update.json")).unwrap()
         }
     }
 
@@ -1378,6 +1389,34 @@ mod tests {
         assert_eq!(rig.service.view().phase, Phase::Available);
         rig.service.tick().await;
         assert_eq!(rig.checks(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_state_is_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut before = UpdateState::default();
+        tries(&[T - DAY])(&mut before);
+        let mut busy = None;
+        let answers = [found("0.5.0"), found("0.5.0"), found("0.5.0")];
+        let rig = Rig::build(answers, None, |path| {
+            state::save(path, &before).unwrap();
+            let mut open = std::fs::File::options();
+            busy = Some(open.read(true).share_mode(0).open(path).unwrap());
+        });
+        rig.env.auto_update.store(true, Ordering::SeqCst);
+        // Free again before the first save.
+        drop(busy);
+        rig.service.start().await;
+        for _ in 0..3 {
+            rig.service.tick().await;
+        }
+        assert_eq!((rig.checks(), rig.downloads()), (1, 0));
+        assert_eq!(rig.notices(), [Notice::Available("0.5.0".into())]);
+        rig.service.check_now().await;
+        assert_eq!(rig.service.view().phase, Phase::Available);
+        rig.service.install_now().await;
+        assert_eq!(rig.installs().len(), 1, "by hand");
+        assert_eq!(rig.saved(), before);
     }
 
     #[tokio::test]
