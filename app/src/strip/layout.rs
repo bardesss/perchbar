@@ -891,6 +891,24 @@ mod tests {
     }
 
     #[test]
+    fn long_text_in_a_column_continues_on_the_next_line() {
+        let shown = |s: &str| -> Vec<String> {
+            lines(&frame(vec![text(s)]), 48.0, &Fake)
+                .into_iter()
+                .map(|l| match l.block {
+                    Block::Text { value, .. } => value,
+                    b => panic!("not text: {b:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(shown("Amsterdam 10:37"), ["Amsterdam", "10:37"]);
+        assert_eq!(shown("ab cd"), ["ab cd"]);
+        // Three lines at most; the last one is cut off.
+        let long = shown("aaaaaaaa bbbbbbbb cccccccc dddddddd");
+        assert_eq!(long, ["aaaaaaaa", "bbbbbbbb", "cccccccc dddddddd"]);
+    }
+
+    #[test]
     fn a_column_stacks_slots_and_folds_the_rest() {
         let slot = |id| single(id, frames(vec![frame(vec![icon(), text("ab")])]), None);
         let m = model(vec![slot("a"), slot("b"), slot("c")]);
