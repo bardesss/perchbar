@@ -152,6 +152,9 @@ test("the last of two quick picks wins", async () => {
   expect(calls).toEqual([["set_side", { side: "left" }]]);
   saves[0].finish();
   await waitFor(() => expect(calls).toHaveLength(2));
+  await settle();
+  // The first pick is saved now, but the newer one stays on screen.
+  expect(side.value).toBe("tray");
   expect(calls[1]).toEqual(["set_side", { side: "tray" }]);
   saves[1].finish();
   await settle();

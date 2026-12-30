@@ -8,6 +8,10 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 - A new icon: a bird that perches on a bar.
 
+### Fixed
+
+- **Position on the taskbar** no longer jumps back for a moment when you pick twice quickly.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
