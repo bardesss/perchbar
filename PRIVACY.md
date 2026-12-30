@@ -33,8 +33,8 @@ If **Start with Windows** is on, Windows also keeps an entry that starts Perchba
 
 ## Removing everything
 
-1. Uninstall Perchbar in **Settings > Apps > Installed apps**. If you use the portable exe, first turn off **Start with Windows**, quit Perchbar and delete the exe.
-2. Delete the folders `%APPDATA%\Perchbar` and `%LOCALAPPDATA%\dev.perchbar.app`. Uninstalling leaves the first one behind, and the second one too unless you chose to delete the application data. You can paste each path into the address bar of File Explorer.
+1. Uninstall Perchbar in **Settings > Apps > Installed apps** and tick **Delete the application data**. This deletes `%APPDATA%\Perchbar` and `%LOCALAPPDATA%\dev.perchbar.app`. Widget folders you added from elsewhere stay where they are.
+2. Delete those two folders by hand if you did not tick the box, if you use the portable exe, or if you uninstalled version 0.3.0 or older, which left the first one behind. With the portable exe, first turn off **Start with Windows**, quit Perchbar and delete the exe. You can paste each path into the address bar of File Explorer.
 
 ## Questions
 

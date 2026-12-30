@@ -24,7 +24,8 @@
     "shortDescription": "Live widgets on your Windows 11 taskbar",
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "installer/hooks.nsh"
       }
     }
   }
