@@ -152,7 +152,7 @@
       spellcheck="false"
       value={draft ?? String(edgeOffset)}
       aria-invalid={offsetError ? "true" : undefined}
-      aria-describedby={offsetError ? "edge-offset-hint edge-offset-error" : "edge-offset-hint"}
+      aria-describedby={offsetError ? "edge-offset-error" : undefined}
       oninput={(e) => (draft = e.currentTarget.value)}
       onblur={commitOffset}
       onkeydown={(e) => {
@@ -160,9 +160,6 @@
       }}
     />
   </div>
-  <p id="edge-offset-hint" class="muted hint">
-    Perchbar already makes room for other widgets. Only needed if one still overlaps.
-  </p>
   {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row footer">
     <span class="muted">{version ? `Version ${version}` : ""}</span>
@@ -217,11 +214,6 @@
     width: 72px;
     text-align: right;
     font-variant-numeric: tabular-nums;
-  }
-
-  .hint {
-    font-size: 12px;
-    line-height: 16px;
   }
 
   p {
