@@ -40,6 +40,14 @@ pub fn check_due(s: &UpdateState, now: i64) -> bool {
 
 /// Whether `version` may be installed automatically once more.
 pub fn may_try(s: &UpdateState, version: &str, now: i64) -> bool {
+    // Only one version's tries are kept, so an older one, offered again when a
+    // release is withdrawn, gets none.
+    if s.tries_version
+        .as_deref()
+        .is_some_and(|t| is_newer(t, version))
+    {
+        return false;
+    }
     s.tries_version.as_deref() != Some(version)
         || (s.tries.len() < MAX_TRIES && s.tries.iter().all(|&t| waited(t, DAY, now)))
 }
@@ -104,6 +112,8 @@ pub enum StartOutcome {
 pub fn on_start(s: &mut UpdateState, current: &str) -> StartOutcome {
     if s.found.as_deref().is_some_and(|v| !is_newer(v, current)) {
         s.found = None;
+        // That version is here now, so a failure to install it is old news.
+        s.last_error = None;
     }
     let Some(Installing { version, by_hand }) = s.installing.take() else {
         return StartOutcome::Nothing;
@@ -214,6 +224,26 @@ mod tests {
         record_try(&mut st, "0.5.1", T + DAY, false);
         assert_eq!(st.tries_version.as_deref(), Some("0.5.1"));
         assert_eq!(st.tries, vec![T + DAY]);
+    }
+
+    #[test]
+    fn going_back_to_an_older_version_adds_no_tries() {
+        let mut st = s();
+        record_try(&mut st, "0.5.0", T, false);
+        record_try(&mut st, "0.5.0", T + DAY, false);
+        record_try(&mut st, "0.5.1", T + 2 * DAY, false);
+        assert!(!may_try(&st, "0.5.0", T + 9 * DAY));
+        assert!(may_try(&st, "0.5.2", T + 9 * DAY));
+    }
+
+    #[test]
+    fn an_unreadable_tried_version_does_not_block() {
+        let st = UpdateState {
+            tries_version: Some("new".into()),
+            tries: vec![T, T],
+            ..s()
+        };
+        assert!(may_try(&st, "0.5.0", T));
     }
 
     #[test]
@@ -357,5 +387,35 @@ mod tests {
         let mut st = found();
         assert_eq!(on_start(&mut st, "0.6.0"), StartOutcome::Nothing);
         assert_eq!(st.found, None);
+    }
+
+    #[test]
+    fn a_failure_is_forgotten_once_that_version_runs() {
+        let mut st = found();
+        record_try(&mut st, "0.5.0", T, false);
+        on_start(&mut st, "0.4.0");
+        let error = st.last_error.clone();
+        assert!(error.is_some());
+        assert_eq!(on_start(&mut st, "0.4.0"), StartOutcome::Nothing);
+        assert_eq!(st.last_error, error);
+        // Installed some other way.
+        assert_eq!(on_start(&mut st, "0.5.0"), StartOutcome::Nothing);
+        assert_eq!(st.last_error, None);
+    }
+
+    #[test]
+    fn a_failure_by_hand_of_another_version_has_not_given_up() {
+        let mut st = s();
+        record_try(&mut st, "0.5.0", T, false);
+        record_try(&mut st, "0.5.0", T + DAY, false);
+        record_try(&mut st, "0.5.1", T + 2 * DAY, true);
+        assert_eq!(
+            on_start(&mut st, "0.4.0"),
+            StartOutcome::Failed {
+                version: "0.5.1".into(),
+                by_hand: true,
+                gave_up: false
+            }
+        );
     }
 }
