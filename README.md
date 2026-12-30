@@ -86,7 +86,7 @@ A widget folder you copy by hand into Perchbar's `widgets` folder also needs one
 Perchbar is in early development. The taskbar strip, the sandbox, the settings window and the first two templates work today. Next up:
 
 1. A catalog in this repo, browsable from the app, plus a Share button that turns your widget into a pull request.
-2. The remaining templates and a guide for writing widgets with AI.
+2. The remaining templates.
 
 ## Install
 
