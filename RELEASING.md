@@ -8,8 +8,8 @@
    git push origin v0.2.0
    ```
 
-3. The **Release** workflow tests, builds the installer and the portable exe, writes `SHA256SUMS.txt` and creates a **draft** release with generated notes. Versions starting with `0.` are marked as pre-release.
-4. Open the draft on the Releases page, check the notes and the files, then publish it.
+3. The **Release** workflow tests, builds the installer and the portable exe, writes `SHA256SUMS.txt` and creates a **draft** release with generated notes.
+4. Open the draft on the Releases page, check the notes and the files, then publish it as the latest release.
 
 The workflow fails if the tag does not match the version in both files.
 

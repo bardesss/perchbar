@@ -123,6 +123,5 @@ jobs:
           Get-Content dist/SHA256SUMS.txt
           $ghArgs = @("release", "create", $env:TAG) + (Get-ChildItem dist/*).FullName +
             @("--draft", "--title", "Perchbar $version", "--generate-notes")
-          if ($version.StartsWith("0.")) { $ghArgs += "--prerelease" }
           gh @ghArgs
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
