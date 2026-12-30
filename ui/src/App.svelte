@@ -131,7 +131,12 @@
       </button>
     </div>
     {#if view}
-      <AppSettings autostart={view.autostart} version={view.version} onchanged={refresh} />
+      <AppSettings
+        autostart={view.autostart}
+        trayOffset={view.trayOffset}
+        version={view.version}
+        onchanged={refresh}
+      />
     {/if}
   </aside>
 

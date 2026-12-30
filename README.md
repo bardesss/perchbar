@@ -49,7 +49,7 @@ Run the same widget more than once (a clock for each office), or group several w
 
 ## Settings
 
-Click a widget to open its settings (a click on a group moves it to the next widget; right-click and choose **Widget settings** instead). **Open Perchbar settings** in the same menu opens the window without a widget picked. From there you add, configure, reorder, group and hide widgets, and turn **Start with Windows** on or off. API keys and other secrets are encrypted for your Windows account and never written to the settings file.
+Click a widget to open its settings (a click on a group moves it to the next widget; right-click and choose **Widget settings** instead). **Open Perchbar settings** in the same menu opens the window without a widget picked. From there you add, configure, reorder, group and hide widgets, and turn **Start with Windows** on or off. Perchbar makes room for other apps' widgets on the taskbar by itself; **Space next to the tray** keeps extra pixels free on top of that. API keys and other secrets are encrypted for your Windows account and never written to the settings file.
 
 <p align="center">
   <picture>
