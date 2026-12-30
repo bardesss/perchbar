@@ -3,13 +3,28 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-/// Preferences of the app itself, as opposed to its widgets.
+/// Largest `tray_offset`, in DIPs.
+pub const TRAY_OFFSET_MAX: u32 = 2000;
+
+/// Preferences of the app itself, as opposed to its widgets. A field added
+/// later needs a serde default: a file that does not load counts as a first
+/// run, which turns Start with Windows back on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPrefs {
     pub autostart: bool,
+    /// Extra room to leave next to the tray, in DIPs.
+    #[serde(default, deserialize_with = "lenient_offset")]
+    pub tray_offset: u32,
+}
+
+/// Anything but a whole number counts as 0, so a bad value never makes the
+/// whole file unreadable. Values over the maximum become the maximum.
+fn lenient_offset<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let n = serde_json::Value::deserialize(d)?.as_u64().unwrap_or(0);
+    Ok(n.min(TRAY_OFFSET_MAX.into()) as u32)
 }
 
 /// Reads `app.json`. None when it is missing or corrupt.
@@ -57,7 +72,10 @@ impl Autostart for NoAutostart {
 pub fn startup(prefs_path: &Path, autostart: &dyn Autostart, exe: &Path) -> AppPrefs {
     match load(prefs_path) {
         None => {
-            let prefs = AppPrefs { autostart: true };
+            let prefs = AppPrefs {
+                autostart: true,
+                tray_offset: 0,
+            };
             apply_on(autostart, exe);
             if let Err(e) = save(prefs_path, &prefs) {
                 log::warn!("cannot save {}: {e}", prefs_path.display());
@@ -263,25 +281,63 @@ mod tests {
         PathBuf::from(r"C:\apps\perchbar.exe")
     }
 
+    fn prefs(autostart: bool) -> AppPrefs {
+        AppPrefs {
+            autostart,
+            tray_offset: 0,
+        }
+    }
+
+    #[test]
+    fn prefs_from_0_2_0_keep_autostart_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        std::fs::write(&path, r#"{"autostart": false}"#).unwrap();
+        let fake = Fake::new(None);
+        assert_eq!(startup(&path, &fake, &exe()), prefs(false));
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn tray_offset_is_kept_within_its_maximum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        std::fs::write(&path, r#"{"autostart": true, "trayOffset": 120}"#).unwrap();
+        assert_eq!(load(&path).unwrap().tray_offset, 120);
+        std::fs::write(&path, r#"{"autostart": true, "trayOffset": 9999}"#).unwrap();
+        assert_eq!(load(&path).unwrap().tray_offset, TRAY_OFFSET_MAX);
+    }
+
+    #[test]
+    fn bad_tray_offset_does_not_count_as_a_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        for bad in ["-5", "1.5", "\"10\"", "null"] {
+            let json = format!(r#"{{"autostart": false, "trayOffset": {bad}}}"#);
+            std::fs::write(&path, json).unwrap();
+            assert_eq!(load(&path), Some(prefs(false)), "{bad}");
+        }
+    }
+
     #[test]
     fn first_run_turns_autostart_on() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
         let fake = Fake::new(None);
-        let prefs = startup(&path, &fake, &exe());
-        assert_eq!(prefs, AppPrefs { autostart: true });
+        let got = startup(&path, &fake, &exe());
+        assert_eq!(got, prefs(true));
         assert_eq!(*fake.calls.borrow(), vec![true]);
-        assert_eq!(load(&path), Some(AppPrefs { autostart: true }));
+        assert_eq!(load(&path), Some(prefs(true)));
     }
 
     #[test]
     fn user_off_is_respected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
-        save(&path, &AppPrefs { autostart: false }).unwrap();
+        save(&path, &prefs(false)).unwrap();
         let fake = Fake::new(Some(r"D:\old\perchbar.exe"));
-        let prefs = startup(&path, &fake, &exe());
-        assert!(!prefs.autostart);
+        let got = startup(&path, &fake, &exe());
+        assert!(!got.autostart);
         assert!(fake.calls.borrow().is_empty());
     }
 
@@ -289,7 +345,7 @@ mod tests {
     fn moved_exe_is_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
-        save(&path, &AppPrefs { autostart: true }).unwrap();
+        save(&path, &prefs(true)).unwrap();
         let fake = Fake::new(Some(r"D:\old\perchbar.exe"));
         startup(&path, &fake, &exe());
         assert_eq!(*fake.calls.borrow(), vec![true]);
@@ -300,7 +356,7 @@ mod tests {
     fn matching_registration_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
-        save(&path, &AppPrefs { autostart: true }).unwrap();
+        save(&path, &prefs(true)).unwrap();
         let fake = Fake::new(Some(r"C:\apps\perchbar.exe"));
         startup(&path, &fake, &exe());
         assert!(fake.calls.borrow().is_empty());
@@ -313,10 +369,10 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(load(&path), None);
         let fake = Fake::new(None);
-        let prefs = startup(&path, &fake, &exe());
-        assert!(prefs.autostart);
+        let got = startup(&path, &fake, &exe());
+        assert!(got.autostart);
         assert_eq!(*fake.calls.borrow(), vec![true]);
-        assert_eq!(load(&path), Some(AppPrefs { autostart: true }));
+        assert_eq!(load(&path), Some(prefs(true)));
     }
 
     #[test]
@@ -324,7 +380,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.json");
         std::fs::write(&path, r#"{"autostart": true, "future": 1}"#).unwrap();
-        assert_eq!(load(&path), Some(AppPrefs { autostart: true }));
+        assert_eq!(load(&path), Some(prefs(true)));
     }
 
     #[test]

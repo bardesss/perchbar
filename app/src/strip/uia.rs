@@ -13,7 +13,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, PCWSTR};
+use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -26,9 +26,6 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible,
 };
 
 use crate::strip::placement;
@@ -317,31 +314,19 @@ fn buttons_right(rects: &[RECT], taskbar: &RECT, tray_left: i32) -> Option<i32> 
         .max()
 }
 
-/// Visible direct children of the taskbar owned by other processes, minus
-/// the tray. Searching these one by one, instead of the taskbar itself,
-/// keeps UI Automation away from our own strip window (and the worker away
-/// from the strip thread), which would otherwise be asked for its provider.
+/// Explorer's own visible windows on the taskbar, minus the tray. Searching
+/// these one by one, instead of the taskbar itself, keeps UI Automation away
+/// from our own strip window (and the worker away from the strip thread),
+/// which would otherwise be asked for its provider. It also skips other
+/// apps' widgets: their buttons are not app buttons.
 fn searchable_children(taskbar: HWND) -> Vec<HWND> {
-    let own_pid = std::process::id();
+    let explorer = placement::window_pid(taskbar);
     let tray = placement::tray_hwnd(taskbar);
-    let mut out = Vec::new();
-    let mut after: Option<HWND> = None;
-    // SAFETY: plain window enumeration; a handle that goes stale only makes
-    // the later calls fail.
-    unsafe {
-        while let Ok(child) = FindWindowExW(Some(taskbar), after, PCWSTR::null(), PCWSTR::null()) {
-            if child.is_invalid() {
-                break;
-            }
-            after = Some(child);
-            let mut pid = 0;
-            GetWindowThreadProcessId(child, Some(&mut pid));
-            if pid != own_pid && Some(child) != tray && IsWindowVisible(child).as_bool() {
-                out.push(child);
-            }
-        }
-    }
-    out
+    placement::visible_children(taskbar)
+        .into_iter()
+        .filter(|&(child, pid)| pid == explorer && Some(child) != tray)
+        .map(|(child, _)| child)
+        .collect()
 }
 
 #[cfg(test)]

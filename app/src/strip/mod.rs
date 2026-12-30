@@ -19,6 +19,8 @@ use model::StripModel;
 
 pub enum StripEvent {
     Model(StripModel),
+    /// Extra room to leave next to the tray, in DIPs.
+    TrayOffset(u32),
     Quit,
 }
 
