@@ -275,6 +275,7 @@
 
   .buttons {
     display: flex;
+    flex-wrap: wrap;
     margin-left: -11px;
   }
 
