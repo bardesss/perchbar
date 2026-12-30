@@ -823,7 +823,9 @@ impl AppState {
             log::warn!("cannot change Start with Windows: {e}");
             CommandError::new("Cannot change Start with Windows")
         })?;
-        self.edit_prefs(|p| p.autostart = on).map_err(|_| {
+        let guard = self.lock_prefs();
+        let saved = self.edit_prefs(&guard, |p| p.autostart = on);
+        saved.map_err(|_| {
             CommandError::new("Start with Windows changed, but the choice could not be saved")
         })
     }
@@ -833,15 +835,24 @@ impl AppState {
         if dip > prefs::TRAY_OFFSET_MAX {
             return Err(CommandError::new("Use a whole number from 0 to 2000"));
         }
-        self.edit_prefs(|p| p.tray_offset = dip)
+        // Held until the strip is told, so it hears the last saved value last.
+        let guard = self.lock_prefs();
+        self.edit_prefs(&guard, |p| p.tray_offset = dip)
             .map_err(|_| CommandError::new("Cannot save the space next to the tray"))?;
         (self.on_tray_offset)(dip);
         Ok(())
     }
 
+    fn lock_prefs(&self) -> MutexGuard<'_, ()> {
+        self.prefs_lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Changes `app.json` and keeps every other preference in it.
-    fn edit_prefs(&self, change: impl FnOnce(&mut AppPrefs)) -> std::io::Result<()> {
-        let _guard = self.prefs_lock.lock().unwrap_or_else(|p| p.into_inner());
+    fn edit_prefs(
+        &self,
+        _guard: &MutexGuard<'_, ()>,
+        change: impl FnOnce(&mut AppPrefs),
+    ) -> std::io::Result<()> {
         let path = self.prefs_file();
         let mut prefs = prefs::load(&path).unwrap_or_else(|| AppPrefs {
             autostart: self.autostart.enabled(),

@@ -405,8 +405,9 @@ fn plus_width(count: usize, m: &dyn Measure) -> f32 {
 }
 
 /// The width in DIPs the strip needs to show every slot.
-pub fn full_width(_model: &StripModel, _m: &dyn Measure) -> f32 {
-    0.0
+pub fn full_width(model: &StripModel, m: &dyn Measure) -> f32 {
+    let slots: f32 = model.slots.iter().map(|s| slot_width(s, m)).sum();
+    slots + model.slots.len().saturating_sub(1) as f32 * SLOT_GAP_DIP
 }
 
 pub fn layout(

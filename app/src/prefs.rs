@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Largest `tray_offset`, in DIPs.
 pub const TRAY_OFFSET_MAX: u32 = 2000;
@@ -16,17 +16,22 @@ pub const TRAY_OFFSET_MAX: u32 = 2000;
 pub struct AppPrefs {
     pub autostart: bool,
     /// Extra room to leave next to the tray, in DIPs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_offset")]
     pub tray_offset: u32,
+}
+
+/// Anything but a whole number counts as 0, so a bad value never makes the
+/// whole file unreadable. Values over the maximum become the maximum.
+fn lenient_offset<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let n = serde_json::Value::deserialize(d)?.as_u64().unwrap_or(0);
+    Ok(n.min(TRAY_OFFSET_MAX.into()) as u32)
 }
 
 /// Reads `app.json`. None when it is missing or corrupt.
 pub fn load(path: &Path) -> Option<AppPrefs> {
     let text = std::fs::read_to_string(path).ok()?;
     let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut prefs: AppPrefs = serde_json::from_str(json).ok()?;
-    prefs.tray_offset = prefs.tray_offset.min(TRAY_OFFSET_MAX);
-    Some(prefs)
+    serde_json::from_str(json).ok()
 }
 
 /// Writes `<path>.tmp` next to the target, then renames it over the target.

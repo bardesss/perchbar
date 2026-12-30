@@ -47,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsChild, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, TrackPopupMenuEx, TranslateMessage, CW_USEDEFAULT,
-    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, GW_CHILD, HWND_TOP,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, GW_CHILD, HWND_TOP,
     IDC_ARROW, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, OBJID_CLIENT, OBJID_WINDOW,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
@@ -163,6 +163,10 @@ struct State {
     neighbours: Vec<Neighbour>,
     /// Extra room to leave next to the tray, in DIPs.
     tray_offset: u32,
+    /// Width of the strip with every slot shown, in DIPs.
+    full_width: f32,
+    /// The limits of the last refresh.
+    limits: Option<Limits>,
     layout: StripLayout,
     width_px: i32,
     key: Option<RenderKey>,
@@ -332,6 +336,8 @@ fn setup(
             info: None,
             neighbours: Vec::new(),
             tray_offset: 0,
+            full_width: 0.0,
+            limits: None,
             layout: StripLayout::default(),
             width_px: 0,
             key: None,
@@ -395,6 +401,7 @@ impl State {
         }
         if let Some(m) = latest {
             let old = std::mem::replace(&mut self.model, m);
+            self.full_width = layout::full_width(&self.model, &self.renderer);
             // Widget files may have changed; icons re-resolve off-thread.
             self.renderer.invalidate_icons();
             note_updates(&old, &self.model, Local::now(), &mut self.updated);
@@ -619,7 +626,8 @@ impl State {
 
     fn hook(&mut self, pid: u32) {
         for (min, max) in [
-            (EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY),
+            // Create, destroy, show and hide.
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         ] {
             // SAFETY: out-of-context hook delivered to this thread's loop.
@@ -645,10 +653,11 @@ impl State {
     /// The room the strip has on the taskbar now.
     fn limits(&self, info: &TaskbarInfo) -> Limits {
         let rects: Vec<RECT> = self.neighbours.iter().map(|n| n.rect).collect();
-        placement::limits(info, &rects, self.tray_offset, 0)
+        let needed = (self.full_width * info.scale()).ceil() as i32;
+        placement::limits(info, &rects, self.tray_offset, needed)
     }
 
-    fn render_key(&self, info: &TaskbarInfo) -> RenderKey {
+    fn render_key(&self, info: &TaskbarInfo, limits: &Limits) -> RenderKey {
         RenderKey {
             generation: self.model.generation,
             groups: sorted(&self.rot.group_index),
@@ -657,7 +666,7 @@ impl State {
             dark: self.dark,
             dpi: info.dpi,
             height: info.height(),
-            available: placement::available_px(info, &self.limits(info)),
+            available: placement::available_px(info, limits),
         }
     }
 
@@ -672,7 +681,12 @@ impl State {
         let (Some(strip), Some(info), Some(taskbar)) = (self.strip, self.info, self.taskbar) else {
             return;
         };
-        let key = self.render_key(&info);
+        let limits = self.limits(&info);
+        if self.limits != Some(limits) {
+            log::debug!("the strip may use {}..{}", limits.left, limits.right);
+            self.limits = Some(limits);
+        }
+        let key = self.render_key(&info, &limits);
         let mut fresh: Option<Bitmap> = None;
         if self.key.as_ref() != Some(&key) {
             let scale = info.scale();
@@ -702,7 +716,7 @@ impl State {
         // SAFETY: window calls on our own strip and the live taskbar handle.
         unsafe {
             let visible = IsWindowVisible(strip).as_bool();
-            match placement::compute(&info, &self.limits(&info), self.width_px) {
+            match placement::compute(&info, &limits, self.width_px) {
                 Some(pos) if self.width_px > 0 => {
                     let on_top = GetWindow(taskbar, GW_CHILD).ok() == Some(strip);
                     if self.pos != Some(pos) || !on_top || !visible {

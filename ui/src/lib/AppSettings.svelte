@@ -106,7 +106,7 @@
     />
   </div>
   <p id="tray-offset-hint" class="muted hint">
-    Extra pixels to keep free. Perchbar already makes room for other widgets.
+    Perchbar already makes room for other widgets. Only needed if one still overlaps.
   </p>
   {#if offsetError}<p id="tray-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row">
