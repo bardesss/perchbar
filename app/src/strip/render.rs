@@ -1173,7 +1173,7 @@ mod tests {
     fn a_vertical_strip_draws_every_slot_and_plus_n_in_its_own_place() {
         let mut r = Renderer::new().expect("renderer");
         let mut model = text_model("12:34");
-        for id in ["s2", "s3"] {
+        for id in ["s2", "s3", "s4"] {
             let mut slot = model.slots[0].clone();
             slot.id = id.into();
             model.slots.push(slot);
@@ -1185,7 +1185,7 @@ mod tests {
             scale: 1.0,
             available_dip: 96.0,
         };
-        // Two slots of 24 and "+1" of 24, with gaps of 12.
+        // Two slots of 24 and "+2" of 24, with gaps of 12.
         let l = layout(&model, &RotationState::default(), &m, &r);
         assert_eq!((l.items.len(), l.width_dip), (2, 96.0));
         let b = r.render(&l, &model, &m, &pal, None).expect("render");
