@@ -1294,6 +1294,13 @@ pub mod ipc {
         state.set_edge_offset(dip)
     }
 
+    /// Ends Perchbar, as "Quit Perchbar" in the strip's menu does.
+    #[tauri::command]
+    pub fn quit_app<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+        log::info!("quit requested from the settings window");
+        app.exit(0);
+    }
+
     #[tauri::command(async)]
     pub fn open_log_folder() -> CommandResult<()> {
         super::open_log_folder()

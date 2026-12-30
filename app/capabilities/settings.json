@@ -26,6 +26,7 @@
     "allow-set-side",
     "allow-set-edge-offset",
     "allow-open-log-folder",
+    "allow-quit-app",
     "allow-inspect-folder",
     "allow-install-local",
     "allow-reload-widget",
