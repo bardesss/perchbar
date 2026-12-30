@@ -1,6 +1,6 @@
 # Releasing
 
-1. Set the same version in `app/Cargo.toml` and `app/tauri.conf.json` (for example `0.2.0`). In `CHANGELOG.md`, add a section `## [0.2.0] - YYYY-MM-DD` with what changed for users, under `Added`, `Changed`, `Fixed` or `Removed`, and its link at the bottom. Merge that to `main`.
+1. Set the same version in `app/Cargo.toml` and `app/tauri.conf.json` (for example `0.2.0`). In `CHANGELOG.md`, add a section `## [0.2.0] - YYYY-MM-DD` with what changed for users, under `Added`, `Changed`, `Fixed` or `Removed`, and its link at the bottom. The app shows that section, also to people who have not updated yet, so it has to be right before you tag. The tests fail when the current version has no section or the app cannot read a line. Merge that to `main`.
 2. Tag the merge commit and push the tag:
 
    ```bash
