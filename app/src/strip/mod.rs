@@ -16,11 +16,12 @@ use std::thread::JoinHandle;
 
 use crate::scheduler::SchedulerHandle;
 use model::StripModel;
+use placement::Place;
 
 pub enum StripEvent {
     Model(StripModel),
-    /// Extra room to leave next to the tray, in DIPs.
-    TrayOffset(u32),
+    /// Where the strip goes from now on.
+    Place(Place),
     Quit,
 }
 

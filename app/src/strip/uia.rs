@@ -21,18 +21,20 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-    IUIAutomationCondition, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    IUIAutomationCondition, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
 };
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
-use crate::strip::placement;
+use crate::strip::placement::{self, Buttons};
 
 /// UI Automation timeouts, so a hung Explorer cannot stall the worker for long.
 const UIA_CONNECTION_TIMEOUT_MS: u32 = 2000;
 const UIA_TRANSACTION_TIMEOUT_MS: u32 = 2000;
+/// Automation id of the Start button.
+const START_ID: &str = "StartButton";
 /// A search slower than this is logged.
 const UIA_SLOW_MS: u128 = 50;
 
@@ -45,11 +47,11 @@ pub struct ButtonQuery {
     pub tray_left: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ButtonResult {
     pub query: ButtonQuery,
     /// `None` when no button was found or UI Automation failed.
-    pub buttons_right: Option<i32>,
+    pub buttons: Option<Buttons>,
 }
 
 /// How long a request may stay in flight with no result before the
@@ -187,11 +189,8 @@ fn worker(rx: Receiver<ButtonQuery>, slot: Arc<Mutex<Option<ButtonResult>>>, not
         }
     };
     while let Ok(q) = rx.recv() {
-        let buttons_right = uia.as_ref().and_then(|u| u.buttons_right(&q));
-        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(ButtonResult {
-            query: q,
-            buttons_right,
-        });
+        let buttons = uia.as_ref().and_then(|u| u.buttons(&q));
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(ButtonResult { query: q, buttons });
         notify();
     }
     drop(uia);
@@ -204,7 +203,7 @@ fn worker(rx: Receiver<ButtonQuery>, slot: Arc<Mutex<Option<ButtonResult>>>, not
 /// The cached UI Automation client.
 struct Uia {
     automation: IUIAutomation,
-    buttons: IUIAutomationCondition,
+    is_button: IUIAutomationCondition,
     cache: IUIAutomationCacheRequest,
 }
 
@@ -227,21 +226,22 @@ impl Uia {
                 }
                 Err(e) => log::warn!("UI Automation has no IUIAutomation2, no timeouts: {e}"),
             }
-            let buttons = automation.CreatePropertyCondition(
+            let is_button = automation.CreatePropertyCondition(
                 UIA_ControlTypePropertyId,
                 &VARIANT::from(UIA_ButtonControlTypeId.0),
             )?;
             let cache = automation.CreateCacheRequest()?;
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            cache.AddProperty(UIA_AutomationIdPropertyId)?;
             Ok(Uia {
                 automation,
-                buttons,
+                is_button,
                 cache,
             })
         }
     }
 
-    fn buttons_right(&self, q: &ButtonQuery) -> Option<i32> {
+    fn buttons(&self, q: &ButtonQuery) -> Option<Buttons> {
         let started = Instant::now();
         let result = self.search(q);
         let took = started.elapsed().as_millis();
@@ -257,14 +257,14 @@ impl Uia {
         }
     }
 
-    fn search(&self, q: &ButtonQuery) -> windows::core::Result<Option<i32>> {
+    fn search(&self, q: &ButtonQuery) -> windows::core::Result<Option<Buttons>> {
         let mut rects = Vec::new();
         let mut last_err = None;
         for child in searchable_children(HWND(q.taskbar as _)) {
             // SAFETY: COM calls on live interfaces owned by this thread.
             let found = unsafe {
                 self.automation.ElementFromHandle(child).and_then(|root| {
-                    root.FindAllBuildCache(TreeScope_Descendants, &self.buttons, &self.cache)
+                    root.FindAllBuildCache(TreeScope_Descendants, &self.is_button, &self.cache)
                 })
             };
             let all = match found {
@@ -278,31 +278,41 @@ impl Uia {
             let len = unsafe { all.Length() }.unwrap_or(0);
             for i in 0..len {
                 // SAFETY: as above; `i` is in range.
-                let rect = unsafe { all.GetElement(i).and_then(|e| e.CachedBoundingRectangle()) };
-                if let Ok(r) = rect {
-                    rects.push(r);
+                let found = unsafe {
+                    all.GetElement(i).and_then(|e| {
+                        let is_start = e.CachedAutomationId().is_ok_and(|id| id == START_ID);
+                        Ok((e.CachedBoundingRectangle()?, is_start))
+                    })
+                };
+                if let Ok(b) = found {
+                    rects.push(b);
                 }
             }
         }
-        match (
-            buttons_right(&rects, &q.taskbar_rect, q.tray_left),
-            last_err,
-        ) {
-            (None, Some(e)) => Err(e),
-            (r, _) => Ok(r),
-        }
+        outcome(summary(&rects, &q.taskbar_rect, q.tray_left), last_err)
     }
 }
 
-/// The rightmost edge among button rects that count as app buttons: not
-/// empty, inside the taskbar, left of the tray (the tray and its descendants
-/// sit at or right of its left edge), and not wider than half the taskbar
-/// (a "button" that wide is a container, not a taskbar button).
-fn buttons_right(rects: &[RECT], taskbar: &RECT, tray_left: i32) -> Option<i32> {
+/// What a search is worth when some windows gave `err`. Without Start it says
+/// too little to replace an earlier result.
+fn outcome<E>(found: Option<Buttons>, err: Option<E>) -> Result<Option<Buttons>, E> {
+    match (found, err) {
+        (Some(b), Some(_)) if b.start_left.is_some() => Ok(Some(b)),
+        (_, Some(e)) => Err(e),
+        (r, None) => Ok(r),
+    }
+}
+
+/// What the strip needs to know about the button rects, each with whether it
+/// is Start. Counted as buttons: not empty, inside the taskbar, left of the
+/// tray (the tray and its descendants sit at or right of its left edge), and
+/// not wider than half the taskbar (a "button" that wide is a container, not
+/// a taskbar button). `None` when there are none.
+fn summary(rects: &[(RECT, bool)], taskbar: &RECT, tray_left: i32) -> Option<Buttons> {
     let max_width = (taskbar.right - taskbar.left) / 2;
-    rects
+    let buttons: Vec<_> = rects
         .iter()
-        .filter(|r| {
+        .filter(|(r, _)| {
             let w = r.right - r.left;
             w > 0
                 && w <= max_width
@@ -310,8 +320,18 @@ fn buttons_right(rects: &[RECT], taskbar: &RECT, tray_left: i32) -> Option<i32> 
                 && r.right <= taskbar.right
                 && r.left < tray_left
         })
-        .map(|r| r.right)
-        .max()
+        .collect();
+    let start = buttons.iter().find(|(_, is_start)| *is_start);
+    let start_left = start.map(|(r, _)| r.left);
+    Some(Buttons {
+        right: buttons.iter().map(|(r, _)| r.right).max()?,
+        start_left,
+        before_start: buttons
+            .iter()
+            .map(|(r, _)| *r)
+            .filter(|r| start_left.is_some_and(|s| r.right <= s))
+            .collect(),
+    })
 }
 
 /// Explorer's own visible windows on the taskbar, minus the tray. Searching
@@ -373,6 +393,38 @@ mod tests {
         assert_eq!(c.request(5, at(19_700)), Some(5));
     }
 
+    fn plain(rects: &[RECT]) -> Vec<(RECT, bool)> {
+        rects.iter().map(|&r| (r, false)).collect()
+    }
+
+    #[test]
+    fn start_and_the_buttons_before_it_are_found() {
+        let tb = rect(0, 1920);
+        let (weather, start, app) = (rect(0, 150), rect(800, 848), rect(848, 896));
+        let found = summary(&[(weather, false), (start, true), (app, false)], &tb, 1700);
+        let want = Buttons {
+            right: 896,
+            start_left: Some(800),
+            before_start: vec![weather],
+        };
+        assert_eq!(found, Some(want));
+        let no_start = summary(&plain(&[weather, app]), &tb, 1700).unwrap();
+        assert_eq!((no_start.start_left, no_start.before_start), (None, vec![]));
+    }
+
+    #[test]
+    fn a_search_that_missed_start_because_of_an_error_failed() {
+        let found = |start_left| Buttons {
+            right: 896,
+            start_left,
+            before_start: Vec::new(),
+        };
+        assert!(outcome(Some(found(None)), Some("hung")).is_err());
+        assert!(outcome(None, Some("hung")).is_err());
+        assert!(outcome(Some(found(Some(800))), Some("hung")).is_ok());
+        assert!(outcome(Some(found(None)), None::<&str>).is_ok());
+    }
+
     #[test]
     fn button_edge_skips_wide_empty_outside_and_tray_rects() {
         let tb = rect(0, 1920);
@@ -388,8 +440,8 @@ mod tests {
             // In the tray.
             rect(1720, 1760),
         ];
-        assert_eq!(buttons_right(&rects, &tb, 1700), Some(1000));
-        assert_eq!(buttons_right(&[], &tb, 1700), None);
-        assert_eq!(buttons_right(&[rect(100, 1500)], &tb, 1700), None);
+        assert_eq!(summary(&plain(&rects), &tb, 1700).unwrap().right, 1000);
+        assert_eq!(summary(&[], &tb, 1700), None);
+        assert_eq!(summary(&plain(&[rect(100, 1500)]), &tb, 1700), None);
     }
 }

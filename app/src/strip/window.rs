@@ -69,7 +69,7 @@ use crate::strip::layout::{
     FLYOUT_SPACING_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
-use crate::strip::placement::{self, Limits, Neighbour, TaskbarInfo};
+use crate::strip::placement::{self, Buttons, Limits, Neighbour, Place, TaskbarInfo};
 use crate::strip::render::{Bitmap, Renderer};
 use crate::strip::theme::{self, Palette};
 use crate::strip::uia::{ButtonQuery, UiaWorker};
@@ -161,8 +161,8 @@ struct State {
     info: Option<TaskbarInfo>,
     /// Other apps' widgets on the taskbar, as of the last tick.
     neighbours: Vec<Neighbour>,
-    /// Extra room to leave next to the tray, in DIPs.
-    tray_offset: u32,
+    /// The end of the taskbar the user picked, and the room to leave there.
+    place: Place,
     /// Width of the strip with every slot shown, in DIPs.
     full_width: f32,
     /// The limits of the last refresh.
@@ -175,7 +175,7 @@ struct State {
     uia: UiaWorker,
     /// Last UI Automation result for the current taskbar; `None` until the
     /// first one arrives (the placement fallback guess applies meanwhile).
-    buttons_right: Option<i32>,
+    buttons: Option<Buttons>,
     last_create_warn: Option<Instant>,
     /// Ends the whole app; taken when "Quit Perchbar" runs.
     on_quit: Option<Box<dyn FnOnce() + Send>>,
@@ -335,7 +335,7 @@ fn setup(
             palette,
             info: None,
             neighbours: Vec::new(),
-            tray_offset: 0,
+            place: Place::default(),
             full_width: 0.0,
             limits: None,
             layout: StripLayout::default(),
@@ -344,7 +344,7 @@ fn setup(
             pos: None,
             debounce_pending: false,
             uia: UiaWorker::start(|| post_to_ctl(WM_APP_BUTTONS)),
-            buttons_right: None,
+            buttons: None,
             last_create_warn: None,
             on_quit: Some(on_quit),
             on_open_settings,
@@ -383,11 +383,11 @@ fn message_loop() {
 impl State {
     fn drain(&mut self) {
         let mut latest = None;
-        let mut offset = None;
+        let mut place = None;
         loop {
             match self.rx.try_recv() {
                 Ok(StripEvent::Model(m)) => latest = Some(m),
-                Ok(StripEvent::TrayOffset(dip)) => offset = Some(dip),
+                Ok(StripEvent::Place(p)) => place = Some(p),
                 Ok(StripEvent::Quit) | Err(TryRecvError::Disconnected) => {
                     self.quit();
                     return;
@@ -395,8 +395,8 @@ impl State {
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if let Some(dip) = offset.filter(|&dip| dip != self.tray_offset) {
-            self.tray_offset = dip;
+        if let Some(p) = place.filter(|&p| p != self.place) {
+            self.place = p;
             self.refresh();
         }
         if let Some(m) = latest {
@@ -483,7 +483,7 @@ impl State {
             search = Search::Always;
         }
         TASKBAR.store(taskbar.0 as isize, Ordering::Release);
-        let info = placement::read(taskbar, self.buttons_right);
+        let info = placement::read(taskbar, self.buttons.as_ref());
         let neighbours = match &info {
             Some(i) => placement::neighbours(taskbar, &i.taskbar),
             None => Vec::new(),
@@ -533,13 +533,13 @@ impl State {
         if Some(result.query.taskbar) != current {
             return;
         }
-        log::debug!("app buttons end at {:?}", result.buttons_right);
+        log::debug!("app buttons: {:?}", result.buttons);
         // A failed search keeps the last good edge.
-        if let Some(right) = result.buttons_right {
-            self.buttons_right = Some(right);
+        if let Some(buttons) = result.buttons {
             if let Some(info) = self.info.as_mut() {
-                info.buttons_right = right.min(info.tray_left);
+                info.set_buttons(&buttons);
             }
+            self.buttons = Some(buttons);
             self.refresh();
         }
     }
@@ -553,7 +553,7 @@ impl State {
         }
         if self.taskbar != Some(taskbar) {
             // A new taskbar: the old button edge means nothing.
-            self.buttons_right = None;
+            self.buttons = None;
             self.info = None;
         }
         // SAFETY: creates a child of the taskbar with our registered class.
@@ -652,9 +652,12 @@ impl State {
 
     /// The room the strip has on the taskbar now.
     fn limits(&self, info: &TaskbarInfo) -> Limits {
-        let rects: Vec<RECT> = self.neighbours.iter().map(|n| n.rect).collect();
+        let mut rects: Vec<RECT> = self.neighbours.iter().map(|n| n.rect).collect();
+        if let Some(b) = &self.buttons {
+            rects.extend(&b.before_start);
+        }
         let needed = (self.full_width * info.scale()).ceil() as i32;
-        placement::limits(info, &rects, self.tray_offset, needed)
+        placement::limits(info, &rects, self.place, needed)
     }
 
     fn render_key(&self, info: &TaskbarInfo, limits: &Limits) -> RenderKey {
@@ -684,6 +687,12 @@ impl State {
         let limits = self.limits(&info);
         if self.limits != Some(limits) {
             log::debug!("the strip may use {}..{}", limits.left, limits.right);
+            if self.limits.is_some_and(|l| l.side != limits.side) {
+                // The strip leaves from under the pointer.
+                self.hover = None;
+                self.update_pause();
+                self.hide_tooltip();
+            }
             self.limits = Some(limits);
         }
         let key = self.render_key(&info, &limits);

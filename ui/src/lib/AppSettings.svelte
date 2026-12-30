@@ -1,17 +1,25 @@
 <script lang="ts">
-  // The "Perchbar" section: Start with Windows, the space next to the
-  // tray, version, log folder.
-  import { openLogFolder, setAutostart, setTrayOffset, type CommandError } from "../api";
+  // The "Perchbar" section: Start with Windows, where the strip goes,
+  // version, log folder.
+  import {
+    openLogFolder,
+    setAutostart,
+    setEdgeOffset,
+    setSide,
+    type CommandError,
+    type Side,
+  } from "../api";
   import { OFFSET_MAX, parseOffset } from "./offset";
 
   interface Props {
     autostart: boolean;
-    trayOffset: number;
+    side: Side;
+    edgeOffset: number;
     version: string;
     onchanged: () => Promise<void>;
   }
 
-  let { autostart, trayOffset, version, onchanged }: Props = $props();
+  let { autostart, side, edgeOffset, version, onchanged }: Props = $props();
 
   let error: string | null = $state(null);
   let busy = $state(false);
@@ -39,6 +47,28 @@
     busy = false;
   }
 
+  let sideError: string | null = $state(null);
+  // Saves run one after another, so the last pick wins.
+  let sideSaves: Promise<void> = Promise.resolve();
+
+  function pickSide(e: Event) {
+    const select = e.currentTarget as HTMLSelectElement;
+    const picked = select.value as Side;
+    const save = (sideSaves = sideSaves.then(async () => {
+      let failed: string | null = null;
+      try {
+        await setSide(picked);
+      } catch (err) {
+        failed = (err as CommandError).message;
+      }
+      await onchanged();
+      // A newer pick is still waiting: leave it on screen.
+      if (save !== sideSaves) return;
+      sideError = failed;
+      select.value = side;
+    }));
+  }
+
   async function commitOffset() {
     if (draft === null) return;
     const typed = draft;
@@ -48,9 +78,9 @@
       return;
     }
     offsetError = null;
-    if (dip !== trayOffset) {
+    if (dip !== edgeOffset) {
       try {
-        await setTrayOffset(dip);
+        await setEdgeOffset(dip);
       } catch (err) {
         offsetError = (err as CommandError).message;
         return;
@@ -87,17 +117,32 @@
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="row">
-    <label for="tray-offset">Space next to the tray</label>
+    <label for="side">Position on the taskbar</label>
+    <select
+      id="side"
+      class="input side"
+      value={side}
+      aria-invalid={sideError ? "true" : undefined}
+      aria-describedby={sideError ? "side-error" : undefined}
+      onchange={pickSide}
+    >
+      <option value="tray">Next to the tray</option>
+      <option value="left">Left side</option>
+    </select>
+  </div>
+  {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
+  <div class="row">
+    <label for="edge-offset">Extra space at the edge</label>
     <input
-      id="tray-offset"
+      id="edge-offset"
       class="input offset"
       type="text"
       inputmode="numeric"
       autocomplete="off"
       spellcheck="false"
-      value={draft ?? String(trayOffset)}
+      value={draft ?? String(edgeOffset)}
       aria-invalid={offsetError ? "true" : undefined}
-      aria-describedby={offsetError ? "tray-offset-hint tray-offset-error" : "tray-offset-hint"}
+      aria-describedby={offsetError ? "edge-offset-hint edge-offset-error" : "edge-offset-hint"}
       oninput={(e) => (draft = e.currentTarget.value)}
       onblur={commitOffset}
       onkeydown={(e) => {
@@ -105,10 +150,10 @@
       }}
     />
   </div>
-  <p id="tray-offset-hint" class="muted hint">
+  <p id="edge-offset-hint" class="muted hint">
     Perchbar already makes room for other widgets. Only needed if one still overlaps.
   </p>
-  {#if offsetError}<p id="tray-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
+  {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row">
     <span class="muted">{version ? `Version ${version}` : ""}</span>
     <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
@@ -136,6 +181,10 @@
     justify-content: space-between;
     gap: 8px;
     min-height: 32px;
+  }
+
+  .side {
+    width: auto;
   }
 
   .offset {

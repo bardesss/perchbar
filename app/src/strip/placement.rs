@@ -1,5 +1,5 @@
-//! Where the strip goes on the taskbar: just left of the tray, never over
-//! the app buttons.
+//! Where the strip goes on the taskbar: next to the tray or at the left
+//! edge, never over the app buttons.
 //!
 //! [`read`] reads the live taskbar with plain Win32 calls. The app button
 //! edge comes from UI Automation on a separate worker thread
@@ -7,6 +7,7 @@
 //! [`available_px`], [`is_hidden`] and [`same_row`] are pure so they can be
 //! tested.
 
+use serde::{Deserialize, Serialize};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -17,13 +18,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
 };
 
-/// Gap between the strip's right edge and the tray, in DIPs.
-pub const TRAY_GAP_DIP: f32 = 2.0;
+/// Gap between the strip and the tray, or the left edge, in DIPs.
+pub const EDGE_GAP_DIP: f32 = 2.0;
 /// Gap between the app buttons and the strip, in DIPs.
 pub const APP_GAP_DIP: f32 = crate::strip::layout::MIN_APP_GAP_DIP;
 /// A window ending this close to the tray, or to the next widget, leaves no
 /// gap worth using.
 pub const NEIGHBOUR_GAP_DIP: f32 = 16.0;
+/// With less room than this left of Start, the strip goes next to the tray.
+const MIN_LEFT_DIP: f32 = 32.0;
 /// A taskbar with less than this many pixels on its monitor is auto-hidden.
 const HIDDEN_THRESHOLD_PX: i32 = 4;
 
@@ -35,6 +38,8 @@ pub struct TaskbarInfo {
     pub tray_left: i32,
     /// Rightmost edge of app buttons, Start, Search and Widgets, in screen pixels.
     pub buttons_right: i32,
+    /// Left edge of the Start button in screen pixels, once found.
+    pub start_left: Option<i32>,
     pub dpi: u32,
     /// Auto-hide has slid the taskbar off screen.
     pub hidden: bool,
@@ -48,6 +53,42 @@ impl TaskbarInfo {
     pub fn height(&self) -> i32 {
         self.taskbar.bottom - self.taskbar.top
     }
+
+    /// Takes over a finished button search. Capped at the tray edge.
+    pub fn set_buttons(&mut self, buttons: &Buttons) {
+        self.buttons_right = buttons.right.min(self.tray_left);
+        self.start_left = buttons.start_left;
+    }
+}
+
+/// The taskbar's buttons, as UI Automation reports them, in screen pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Buttons {
+    /// Rightmost edge of any button.
+    pub right: i32,
+    /// Left edge of Start.
+    pub start_left: Option<i32>,
+    /// Buttons that end left of Start, such as the weather button.
+    pub before_start: Vec<RECT>,
+}
+
+/// The end of the taskbar the strip sits at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    /// Next to the tray.
+    #[default]
+    Tray,
+    /// At the left edge of the taskbar, before Start.
+    Left,
+}
+
+/// Where the user wants the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Place {
+    pub side: Side,
+    /// Extra room to leave at that end, in DIPs.
+    pub offset: u32,
 }
 
 fn scaled(dip: f32, scale: f32) -> i32 {
@@ -59,6 +100,8 @@ fn scaled(dip: f32, scale: f32) -> i32 {
 pub struct Limits {
     pub left: i32,
     pub right: i32,
+    /// The limit the strip sits against.
+    pub side: Side,
 }
 
 /// True for a window the size of a taskbar widget: not empty, in the
@@ -73,41 +116,78 @@ pub fn is_neighbour(rect: &RECT, taskbar: &RECT) -> bool {
         && rect.bottom > taskbar.top
 }
 
-/// The gap between the app buttons and the tray to put the strip in, less the
-/// user's `offset_dip` on the right. Other apps' widgets (`neighbours`) split
-/// that room into gaps; the one nearest the tray that holds `needed_px` of
-/// strip wins, or the widest when none does. Anything narrower than
-/// `NEIGHBOUR_GAP_DIP` between two widgets, or beside the tray, is no gap.
-pub fn limits(info: &TaskbarInfo, neighbours: &[RECT], offset_dip: u32, needed_px: i32) -> Limits {
-    let near = scaled(NEIGHBOUR_GAP_DIP, info.scale());
-    let offset = scaled(offset_dip as f32, info.scale());
-    let gap = |left: i32, right: i32| Limits {
-        left: left.max(info.buttons_right),
-        right: right - offset,
-    };
-    let mut from_tray = neighbours.to_vec();
-    from_tray.sort_unstable_by_key(|n| -n.right);
-    let mut gaps = Vec::new();
-    let mut right = info.tray_left;
-    for n in from_tray.iter().filter(|n| n.left < info.tray_left) {
-        if n.right < right - near {
-            gaps.push(gap(n.right, right));
+/// The gap on the taskbar to put the strip in, less the user's offset at its
+/// end. `blocks` are the things to stay clear of: other apps' widgets and the
+/// buttons before Start. On the left side the room ends at Start; without
+/// Start, or with next to no room there, the strip goes next to the tray,
+/// where the offset for the left side does not count.
+pub fn limits(info: &TaskbarInfo, blocks: &[RECT], place: Place, needed_px: i32) -> Limits {
+    let mut offset = scaled(place.offset as f32, info.scale());
+    if let (Side::Left, Some(start)) = (place.side, info.start_left) {
+        // Mirrored, so the edge plays the part of the tray.
+        let mirrored = blocks.iter().map(|b| (-b.right, -b.left)).collect();
+        let edge = -info.taskbar.left;
+        let (l, r) = pick_gap(info, (-start, edge), mirrored, offset, needed_px);
+        let limits = Limits {
+            left: -r,
+            right: -l,
+            side: Side::Left,
+        };
+        if available_px(info, &limits) >= scaled(MIN_LEFT_DIP, info.scale()) {
+            return limits;
         }
-        right = right.min(n.left);
     }
-    let last = gap(info.buttons_right, right);
+    if place.side == Side::Left {
+        offset = 0;
+    }
+    let spans = blocks.iter().map(|b| (b.left, b.right)).collect();
+    let room = (info.buttons_right, info.tray_left);
+    let (left, right) = pick_gap(info, room, spans, offset, needed_px);
+    Limits {
+        left,
+        right,
+        side: Side::Tray,
+    }
+}
+
+/// Splits `room` into the gaps `blocks` leave and takes `offset` off the end
+/// of each. The last gap that holds `needed_px` of strip wins, or the widest
+/// when none does. Anything narrower than `NEIGHBOUR_GAP_DIP` between two
+/// blocks, or at the end, is no gap. All spans are (start, end).
+fn pick_gap(
+    info: &TaskbarInfo,
+    room: (i32, i32),
+    mut blocks: Vec<(i32, i32)>,
+    offset: i32,
+    needed_px: i32,
+) -> (i32, i32) {
+    let near = scaled(NEIGHBOUR_GAP_DIP, info.scale());
+    let gap = |start: i32, end: i32| (start.max(room.0), end - offset);
+    blocks.sort_unstable_by_key(|b| -b.1);
+    let mut gaps = Vec::new();
+    let mut end = room.1;
+    for b in blocks.iter().filter(|b| b.0 < room.1) {
+        if b.1 < end - near {
+            gaps.push(gap(b.1, end));
+        }
+        end = end.min(b.0);
+    }
+    let last = gap(room.0, end);
     gaps.push(last);
-    let fits = gaps
-        .iter()
-        .find(|g| available_px(info, g) >= needed_px.max(1));
-    // `rev` because `max_by_key` keeps the last of equals: nearest the tray.
-    let widest = || gaps.iter().rev().max_by_key(|g| g.right - g.left);
+    let needed = needed_px.max(1) + margins(info);
+    let fits = gaps.iter().find(|g| g.1 - g.0 >= needed);
+    // `rev` because `max_by_key` keeps the last of equals: nearest the end.
+    let widest = || gaps.iter().rev().max_by_key(|g| g.1 - g.0);
     fits.or_else(widest).copied().unwrap_or(last)
 }
 
-/// The strip rect relative to the taskbar (x, y, w, h), right edge
-/// `TRAY_GAP_DIP` left of the right limit. `None` while the taskbar is
-/// auto-hidden.
+/// Pixels to leave free at both ends of the strip together.
+fn margins(info: &TaskbarInfo) -> i32 {
+    scaled(APP_GAP_DIP, info.scale()) + scaled(EDGE_GAP_DIP, info.scale())
+}
+
+/// The strip rect relative to the taskbar (x, y, w, h), `EDGE_GAP_DIP` from
+/// the limit on its side. `None` while the taskbar is auto-hidden.
 pub fn compute(
     info: &TaskbarInfo,
     limits: &Limits,
@@ -116,17 +196,18 @@ pub fn compute(
     if info.hidden {
         return None;
     }
-    let right = limits.right - info.taskbar.left - scaled(TRAY_GAP_DIP, info.scale());
+    let gap = scaled(EDGE_GAP_DIP, info.scale());
     let w = strip_width_px.max(0);
-    Some(((right - w).max(0), 0, w, info.height()))
+    let x = match limits.side {
+        Side::Tray => limits.right - gap - w,
+        Side::Left => limits.left + gap,
+    };
+    Some(((x - info.taskbar.left).max(0), 0, w, info.height()))
 }
 
 /// Pixels the strip may use between the limits.
 pub fn available_px(info: &TaskbarInfo, limits: &Limits) -> i32 {
-    let scale = info.scale();
-    let free =
-        limits.right - limits.left - scaled(APP_GAP_DIP, scale) - scaled(TRAY_GAP_DIP, scale);
-    free.max(0)
+    (limits.right - limits.left - margins(info)).max(0)
 }
 
 /// True when less than `HIDDEN_THRESHOLD_PX` of the taskbar is on its monitor
@@ -232,9 +313,9 @@ pub fn neighbours(taskbar: HWND, taskbar_rect: &RECT) -> Vec<Neighbour> {
 }
 
 /// Reads the live taskbar with Win32 calls only (no cross-process COM).
-/// `buttons_right` is the last UI Automation result for this taskbar, or
-/// `None` to use [`fallback_buttons_right`]. It is capped at the tray edge.
-pub fn read(taskbar: HWND, buttons_right: Option<i32>) -> Option<TaskbarInfo> {
+/// `buttons` is the last UI Automation result for this taskbar, or `None` to
+/// use [`fallback_buttons_right`].
+pub fn read(taskbar: HWND, buttons: Option<&Buttons>) -> Option<TaskbarInfo> {
     let mut tb = RECT::default();
     // SAFETY: valid out pointer; the window may vanish, which gives an error.
     unsafe { GetWindowRect(taskbar, &mut tb) }.ok()?;
@@ -248,15 +329,18 @@ pub fn read(taskbar: HWND, buttons_right: Option<i32>) -> Option<TaskbarInfo> {
         .unwrap_or(tb.right);
     // SAFETY: plain call on a window handle.
     let dpi = unsafe { GetDpiForWindow(taskbar) }.max(96);
-    Some(TaskbarInfo {
+    let mut info = TaskbarInfo {
         taskbar: tb,
         tray_left,
-        buttons_right: buttons_right
-            .unwrap_or_else(|| fallback_buttons_right(&tb))
-            .min(tray_left),
+        buttons_right: fallback_buttons_right(&tb).min(tray_left),
+        start_left: None,
         dpi,
         hidden: monitor_rect(taskbar).is_some_and(|m| is_hidden(&tb, &m)),
-    })
+    };
+    if let Some(b) = buttons {
+        info.set_buttons(b);
+    }
+    Some(info)
 }
 
 fn monitor_rect(taskbar: HWND) -> Option<RECT> {
@@ -287,6 +371,7 @@ mod tests {
             },
             tray_left,
             buttons_right,
+            start_left: None,
             dpi,
             hidden,
         }
@@ -306,9 +391,102 @@ mod tests {
         rect(left, 1032, right, 1080)
     }
 
+    fn tray(offset: u32) -> Place {
+        Place {
+            side: Side::Tray,
+            offset,
+        }
+    }
+
+    fn left(offset: u32) -> Place {
+        Place {
+            side: Side::Left,
+            offset,
+        }
+    }
+
+    /// Centred apps: Start at 800, the last app ends at 1100, tray at 1700.
+    fn centred() -> TaskbarInfo {
+        TaskbarInfo {
+            start_left: Some(800),
+            ..info(1700, 1100, 96, false)
+        }
+    }
+
+    /// The left and right limit and where a 200 pixel strip starts.
+    fn placed(i: &TaskbarInfo, blocks: &[RECT], place: Place) -> (i32, i32, i32) {
+        let l = limits(i, blocks, place, 200);
+        (l.left, l.right, compute(i, &l, 200).unwrap().0)
+    }
+
+    #[test]
+    fn left_side_starts_at_the_edge_and_ends_at_start() {
+        let i = centred();
+        assert_eq!(placed(&i, &[], left(0)), (0, 800, 2));
+        assert_eq!(available_px(&i, &limits(&i, &[], left(0), 200)), 790);
+        assert_eq!(placed(&i, &[], left(100)), (100, 800, 102));
+    }
+
+    #[test]
+    fn left_side_works_on_a_taskbar_that_does_not_start_at_zero() {
+        let mut i = centred();
+        i.taskbar.left = -1920;
+        i.taskbar.right = 0;
+        i.start_left = Some(-1120);
+        assert_eq!(placed(&i, &[], left(0)), (-1920, -1120, 2));
+    }
+
+    #[test]
+    fn left_side_keeps_clear_of_the_weather_button_and_widgets() {
+        let i = centred();
+        assert_eq!(placed(&i, &[row(0, 150)], left(0)), (150, 800, 152));
+        let blocks = [row(160, 300), row(0, 150)];
+        assert_eq!(placed(&i, &blocks, left(0)), (300, 800, 302));
+        // Too narrow before the widget, room after it.
+        assert_eq!(placed(&i, &[row(100, 300)], left(0)), (300, 800, 302));
+        assert_eq!(placed(&i, &[row(400, 500)], left(0)), (0, 400, 2));
+    }
+
+    #[test]
+    fn left_side_folds_instead_of_changing_sides() {
+        let mut i = centred();
+        i.start_left = Some(150);
+        assert_eq!(placed(&i, &[], left(0)).0, 0);
+    }
+
+    #[test]
+    fn left_side_without_room_or_start_falls_back_to_the_tray() {
+        let mut i = centred();
+        for start in [None, Some(0), Some(12)] {
+            i.start_left = start;
+            assert_eq!(placed(&i, &[], left(0)), placed(&i, &[], tray(0)));
+        }
+    }
+
+    #[test]
+    fn the_left_offset_does_not_shrink_the_room_next_to_the_tray() {
+        let mut i = info(1700, 1470, 96, false);
+        i.start_left = Some(430);
+        // 400 of the 430 on the left are kept free: too little is left.
+        assert_eq!(placed(&i, &[], left(400)), placed(&i, &[], tray(0)));
+    }
+
+    #[test]
+    fn left_side_at_150_percent_on_a_monitor_left_of_the_primary_one() {
+        let mut i = info(-300, -700, 144, false);
+        i.taskbar.left = -1920;
+        i.taskbar.right = 0;
+        i.start_left = Some(-1120);
+        // A widget at the edge, then 10 DIPs of extra space.
+        assert_eq!(placed(&i, &[row(-1920, -1800)], left(10)).0, -1785);
+        // A widget over Start ends the room; one beyond it does not matter.
+        assert_eq!(placed(&i, &[row(-1200, -1000)], left(0)).1, -1200);
+        assert_eq!(placed(&i, &[row(-1000, -900)], left(0)).1, -1120);
+    }
+
     /// The limits with no neighbours and no offset.
     fn free(i: &TaskbarInfo) -> Limits {
-        limits(i, &[], 0, 0)
+        limits(i, &[], tray(0), 0)
     }
 
     #[test]
@@ -320,7 +498,7 @@ mod tests {
     #[test]
     fn neighbour_at_the_tray_moves_the_right_limit() {
         let i = info(1700, 1100, 96, false);
-        let l = limits(&i, &[row(1500, 1698)], 0, 200);
+        let l = limits(&i, &[row(1500, 1698)], tray(0), 200);
         assert_eq!((l.left, l.right), (1100, 1500));
         assert_eq!(compute(&i, &l, 200), Some((1298, 0, 200, 48)));
         assert_eq!(available_px(&i, &l), 390);
@@ -330,20 +508,20 @@ mod tests {
     fn neighbours_in_a_row_chain_in_any_order() {
         let i = info(1700, 1100, 96, false);
         let (near, far) = (row(1500, 1698), row(1400, 1498));
-        assert_eq!(limits(&i, &[near, far], 0, 200).right, 1400);
-        assert_eq!(limits(&i, &[far, near], 0, 200).right, 1400);
+        assert_eq!(limits(&i, &[near, far], tray(0), 200).right, 1400);
+        assert_eq!(limits(&i, &[far, near], tray(0), 200).right, 1400);
     }
 
     #[test]
     fn neighbour_overlapping_the_tray_edge_counts() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(limits(&i, &[row(1600, 1750)], 0, 200).right, 1600);
+        assert_eq!(limits(&i, &[row(1600, 1750)], tray(0), 200).right, 1600);
     }
 
     #[test]
     fn detached_neighbour_raises_the_left_limit() {
         let i = info(1700, 1100, 96, false);
-        let l = limits(&i, &[row(1200, 1400)], 0, 200);
+        let l = limits(&i, &[row(1200, 1400)], tray(0), 200);
         assert_eq!((l.left, l.right), (1400, 1700));
     }
 
@@ -352,56 +530,56 @@ mod tests {
         // 205 pixels beside the tray hold 195 of strip.
         let i = info(1700, 1100, 96, false);
         let n = [row(1400, 1495)];
-        let l = limits(&i, &n, 0, 195);
+        let l = limits(&i, &n, tray(0), 195);
         assert_eq!((l.left, l.right), (1495, 1700));
-        let l = limits(&i, &n, 0, 196);
+        let l = limits(&i, &n, tray(0), 196);
         assert_eq!((l.left, l.right), (1100, 1400));
     }
 
     #[test]
     fn strip_that_fits_nowhere_gets_the_widest_gap() {
         let i = info(1700, 1100, 96, false);
-        let l = limits(&i, &[row(1300, 1400)], 0, 900);
+        let l = limits(&i, &[row(1300, 1400)], tray(0), 900);
         assert_eq!((l.left, l.right), (1400, 1700));
-        let l = limits(&i, &[row(1500, 1600)], 0, 900);
+        let l = limits(&i, &[row(1500, 1600)], tray(0), 900);
         assert_eq!((l.left, l.right), (1100, 1500));
     }
 
     #[test]
     fn offset_moves_the_strip_past_a_detached_neighbour() {
         let i = info(1700, 1100, 96, false);
-        let l = limits(&i, &[row(1400, 1500)], 0, 180);
+        let l = limits(&i, &[row(1400, 1500)], tray(0), 180);
         assert_eq!((l.left, l.right), (1500, 1700));
-        let l = limits(&i, &[row(1400, 1500)], 50, 180);
+        let l = limits(&i, &[row(1400, 1500)], tray(50), 180);
         assert_eq!((l.left, l.right), (1100, 1350));
     }
 
     #[test]
     fn neighbour_left_of_the_buttons_changes_nothing() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(limits(&i, &[row(0, 300)], 0, 200), free(&i));
+        assert_eq!(limits(&i, &[row(0, 300)], tray(0), 200), free(&i));
     }
 
     #[test]
     fn neighbour_distance_scales_with_dpi() {
         // 16 DIP is 24 pixels at 150%.
         let i = info(1700, 1100, 144, false);
-        assert_eq!(limits(&i, &[row(1500, 1676)], 0, 0).right, 1500);
-        assert_eq!(limits(&i, &[row(1500, 1675)], 0, 0).right, 1700);
+        assert_eq!(limits(&i, &[row(1500, 1676)], tray(0), 0).right, 1500);
+        assert_eq!(limits(&i, &[row(1500, 1675)], tray(0), 0).right, 1700);
     }
 
     #[test]
     fn offset_scales_and_applies_after_neighbours() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(limits(&i, &[row(1500, 1698)], 100, 200).right, 1400);
+        assert_eq!(limits(&i, &[row(1500, 1698)], tray(100), 200).right, 1400);
         let i = info(1700, 1100, 144, false);
-        assert_eq!(limits(&i, &[], 100, 200).right, 1550);
+        assert_eq!(limits(&i, &[], tray(100), 200).right, 1550);
     }
 
     #[test]
     fn offset_beyond_the_free_space_leaves_nothing() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(available_px(&i, &limits(&i, &[], 2000, 200)), 0);
+        assert_eq!(available_px(&i, &limits(&i, &[], tray(2000), 200)), 0);
     }
 
     #[test]
