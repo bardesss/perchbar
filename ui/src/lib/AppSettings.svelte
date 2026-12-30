@@ -25,6 +25,7 @@
     update: UpdateView | null;
     version: string;
     onchanged: () => Promise<void>;
+    onwhatsnew: () => void;
   }
 
   let {
@@ -36,6 +37,7 @@
     update,
     version,
     onchanged,
+    onwhatsnew,
   }: Props = $props();
 
   let updates: UpdateSection | undefined = $state();
@@ -202,13 +204,16 @@
   </div>
   {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row footer">
-    <span class="muted">{version ? `Version ${version}` : ""}</span>
+    <span class="version">
+      <span class="muted">{version ? `Version ${version}` : ""}</span>
+      <button type="button" class="btn subtle" onclick={onwhatsnew}>What's new</button>
+    </span>
     <span class="buttons">
       <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
       <button type="button" class="btn subtle" onclick={quit}>Quit Perchbar</button>
     </span>
   </div>
-  {#if update}<UpdateSection bind:this={updates} {checkUpdates} {update} {onchanged} />{/if}
+  {#if update}<UpdateSection bind:this={updates} {checkUpdates} {update} {onchanged} {onwhatsnew} />{/if}
 </section>
 
 <style>
@@ -247,6 +252,12 @@
 
   .footer {
     flex-wrap: wrap;
+  }
+
+  .version {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
   }
 
   .buttons {

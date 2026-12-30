@@ -10,6 +10,8 @@ export default defineConfig({
   plugins: [svelte(), svelteTesting()],
   base: "./",
   clearScreen: false,
+  // What's new shows the changelog, the one file from outside this folder.
+  server: { fs: { allow: [".", "../CHANGELOG.md"] } },
   build: {
     outDir: "dist",
     emptyOutDir: true,
