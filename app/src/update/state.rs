@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -15,6 +15,9 @@ pub struct UpdateState {
     /// In a row.
     pub failed_checks: u32,
     pub found: Option<String>,
+    /// What changed in `found`, as in `CHANGELOG.md`.
+    #[serde(deserialize_with = "lenient_text")]
+    pub found_notes: Option<String>,
     pub announced: Option<String>,
     pub tries_version: Option<String>,
     /// When `tries_version` was tried automatically.
@@ -30,6 +33,13 @@ pub struct UpdateState {
 pub struct Installing {
     pub version: String,
     pub by_hand: bool,
+}
+
+/// Anything but text counts as none, so bad notes do not reset the rest: that
+/// holds the tries, which keep Perchbar from installing again and again.
+fn lenient_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_str().map(str::to_string))
 }
 
 /// Reads `update.json`. A missing or damaged file is an empty state.
@@ -67,6 +77,18 @@ mod tests {
     }
 
     #[test]
+    fn damaged_notes_do_not_reset_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        // Without `tries`, Perchbar could install again and again.
+        for json in [r#"{"tries":[1],"foundNotes":5}"#, r#"{"tries":[1]}"#] {
+            std::fs::write(&path, json).unwrap();
+            let got = load(&path);
+            assert_eq!((got.tries, got.found_notes), (vec![1], None), "{json}");
+        }
+    }
+
+    #[test]
     fn state_survives_a_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("update.json");
@@ -75,6 +97,7 @@ mod tests {
             last_failed_check: Some(2),
             failed_checks: 3,
             found: Some("0.5.0".into()),
+            found_notes: Some("## [0.5.0]".into()),
             announced: Some("0.5.0".into()),
             tries_version: Some("0.5.0".into()),
             tries: vec![4, 5],
