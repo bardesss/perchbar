@@ -240,6 +240,7 @@ fn main() {
     let mut rot = RotationState::default();
     rot.tick(&model, std::time::Instant::now());
     let mut metrics = Metrics {
+        vertical: false,
         height_dip: 48.0,
         scale,
         available_dip: 10_000.0,

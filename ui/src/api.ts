@@ -185,6 +185,7 @@ export const setAutostart = (on: boolean) => call<void>("set_autostart", { on })
 export const setSide = (side: Side) => call<void>("set_side", { side });
 export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { dip });
 export const openLogFolder = () => call<void>("open_log_folder");
+export const quitApp = () => call<void>("quit_app");
 export const inspectFolder = (path: string) => call<FolderReport>("inspect_folder", { path });
 /**
  * `permissions` is what the user reviewed; anything more is refused.

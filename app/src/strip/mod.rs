@@ -43,6 +43,12 @@ pub fn spawn(
         .expect("cannot spawn the strip thread")
 }
 
+/// Asks the Perchbar that is already running to open its settings window.
+/// Returns false when it cannot be reached.
+pub fn open_running_settings() -> bool {
+    window::open_running_settings()
+}
+
 /// Wakes the strip thread to read its channel. Never blocks, so it is safe
 /// to call from the scheduler's publish callback.
 pub fn wake() {
@@ -60,8 +66,10 @@ pub(crate) struct RenderKey {
     pub hover: Option<String>,
     pub dark: bool,
     pub dpi: u32,
-    /// Taskbar height in pixels.
+    /// The taskbar is on the left or right edge of the screen.
+    pub vertical: bool,
+    /// How thick the taskbar is, in pixels.
     pub height: i32,
-    /// Available width in pixels.
+    /// Available length along the taskbar in pixels.
     pub available: i32,
 }

@@ -38,11 +38,13 @@ const START_ID: &str = "StartButton";
 /// A search slower than this is logged.
 const UIA_SLOW_MS: u128 = 50;
 
-/// What to search: the taskbar, plus its rect and tray edge for filtering.
+/// What to search: the taskbar, plus its rect and tray edge for filtering
+/// (see [`placement::along`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ButtonQuery {
     /// Taskbar HWND as an integer, so the query can cross threads.
     pub taskbar: isize,
+    pub vertical: bool,
     pub taskbar_rect: RECT,
     pub tray_left: i32,
 }
@@ -281,7 +283,8 @@ impl Uia {
                 let found = unsafe {
                     all.GetElement(i).and_then(|e| {
                         let is_start = e.CachedAutomationId().is_ok_and(|id| id == START_ID);
-                        Ok((e.CachedBoundingRectangle()?, is_start))
+                        let rect = e.CachedBoundingRectangle()?;
+                        Ok((placement::along(&rect, q.vertical), is_start))
                     })
                 };
                 if let Ok(b) = found {
@@ -289,7 +292,11 @@ impl Uia {
                 }
             }
         }
-        outcome(summary(&rects, &q.taskbar_rect, q.tray_left), last_err)
+        let mut found = summary(&rects, &q.taskbar_rect, q.tray_left);
+        if let Some(b) = &mut found {
+            b.vertical = q.vertical;
+        }
+        outcome(found, last_err)
     }
 }
 
@@ -324,6 +331,7 @@ fn summary(rects: &[(RECT, bool)], taskbar: &RECT, tray_left: i32) -> Option<But
     let start = buttons.iter().find(|(_, is_start)| *is_start);
     let start_left = start.map(|(r, _)| r.left);
     Some(Buttons {
+        vertical: false,
         right: buttons.iter().map(|(r, _)| r.right).max()?,
         start_left,
         before_start: buttons
@@ -403,6 +411,7 @@ mod tests {
         let (weather, start, app) = (rect(0, 150), rect(800, 848), rect(848, 896));
         let found = summary(&[(weather, false), (start, true), (app, false)], &tb, 1700);
         let want = Buttons {
+            vertical: false,
             right: 896,
             start_left: Some(800),
             before_start: vec![weather],
@@ -415,6 +424,7 @@ mod tests {
     #[test]
     fn a_search_that_missed_start_because_of_an_error_failed() {
         let found = |start_left| Buttons {
+            vertical: false,
             right: 896,
             start_left,
             before_start: Vec::new(),
@@ -423,6 +433,18 @@ mod tests {
         assert!(outcome(None, Some("hung")).is_err());
         assert!(outcome(Some(found(Some(800))), Some("hung")).is_ok());
         assert!(outcome(Some(found(None)), None::<&str>).is_ok());
+    }
+
+    #[test]
+    fn buttons_from_before_the_taskbar_moved_do_not_count() {
+        // Still at the left edge of the screen; the taskbar is at the bottom.
+        let old = RECT {
+            left: 0,
+            top: 707,
+            right: 72,
+            bottom: 757,
+        };
+        assert_eq!(summary(&[(old, true)], &rect(0, 1920), 1700), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "set_side",
     "set_edge_offset",
     "open_log_folder",
+    "quit_app",
     "inspect_folder",
     "install_local",
     "reload_widget",

@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
 };
 
+use crate::strip::layout::is_vertical;
+
 /// Gap between the strip and the tray, or the left edge, in DIPs.
 pub const EDGE_GAP_DIP: f32 = 2.0;
 /// Gap between the app buttons and the strip, in DIPs.
@@ -30,8 +32,26 @@ const MIN_LEFT_DIP: f32 = 32.0;
 /// A taskbar with less than this many pixels on its monitor is auto-hidden.
 const HIDDEN_THRESHOLD_PX: i32 = 4;
 
+/// `r` with x and y swapped for a vertical taskbar. All placement works along
+/// the taskbar, so its rules hold on every edge: "left" is up and "right" is
+/// down on a vertical one. Doing it twice gives `r` back.
+pub fn along(r: &RECT, vertical: bool) -> RECT {
+    if !vertical {
+        return *r;
+    }
+    RECT {
+        left: r.top,
+        top: r.left,
+        right: r.bottom,
+        bottom: r.right,
+    }
+}
+
+/// The taskbar as last read. Its positions are [`along`] it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TaskbarInfo {
+    /// On the left or right edge of the screen.
+    pub vertical: bool,
     /// Taskbar window rect in screen pixels.
     pub taskbar: RECT,
     /// Left edge of the tray in screen pixels.
@@ -50,20 +70,38 @@ impl TaskbarInfo {
         self.dpi.max(1) as f32 / 96.0
     }
 
+    /// How thick the taskbar is, in pixels.
     pub fn height(&self) -> i32 {
         self.taskbar.bottom - self.taskbar.top
     }
 
-    /// Takes over a finished button search. Capped at the tray edge.
+    /// The taskbar window on screen.
+    pub fn screen_rect(&self) -> RECT {
+        along(&self.taskbar, self.vertical)
+    }
+
+    /// The width of a vertical taskbar in DIPs.
+    pub fn column_dip(&self) -> Option<f32> {
+        self.vertical.then(|| self.height() as f32 / self.scale())
+    }
+
+    /// Takes over a finished button search, unless the taskbar has turned
+    /// since. Capped at the tray edge.
     pub fn set_buttons(&mut self, buttons: &Buttons) {
+        if buttons.vertical != self.vertical {
+            return;
+        }
         self.buttons_right = buttons.right.min(self.tray_left);
         self.start_left = buttons.start_left;
     }
 }
 
-/// The taskbar's buttons, as UI Automation reports them, in screen pixels.
+/// The taskbar's buttons, as UI Automation reports them, in screen pixels
+/// [`along`] the taskbar.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Buttons {
+    /// Measured on a vertical taskbar.
+    pub vertical: bool,
     /// Rightmost edge of any button.
     pub right: i32,
     /// Left edge of Start.
@@ -79,7 +117,8 @@ pub enum Side {
     /// Next to the tray.
     #[default]
     Tray,
-    /// At the left edge of the taskbar, before Start.
+    /// At the left edge of the taskbar (the top of a vertical one), before
+    /// Start.
     Left,
 }
 
@@ -187,22 +226,28 @@ fn margins(info: &TaskbarInfo) -> i32 {
 }
 
 /// The strip rect relative to the taskbar (x, y, w, h), `EDGE_GAP_DIP` from
-/// the limit on its side. `None` while the taskbar is auto-hidden.
+/// the limit on its side, for a strip `length_px` long. `None` while the
+/// taskbar is auto-hidden.
 pub fn compute(
     info: &TaskbarInfo,
     limits: &Limits,
-    strip_width_px: i32,
+    length_px: i32,
 ) -> Option<(i32, i32, i32, i32)> {
     if info.hidden {
         return None;
     }
     let gap = scaled(EDGE_GAP_DIP, info.scale());
-    let w = strip_width_px.max(0);
-    let x = match limits.side {
-        Side::Tray => limits.right - gap - w,
+    let length = length_px.max(0);
+    let start = match limits.side {
+        Side::Tray => limits.right - gap - length,
         Side::Left => limits.left + gap,
     };
-    Some(((x - info.taskbar.left).max(0), 0, w, info.height()))
+    let start = (start - info.taskbar.left).max(0);
+    Some(if info.vertical {
+        (0, start, info.height(), length)
+    } else {
+        (start, 0, length, info.height())
+    })
 }
 
 /// Pixels the strip may use between the limits.
@@ -218,14 +263,21 @@ pub fn is_hidden(taskbar: &RECT, monitor: &RECT) -> bool {
     w.min(h) < HIDDEN_THRESHOLD_PX
 }
 
-/// True when two readings share the taskbar row: same horizontal extent,
-/// tray edge and DPI. Auto-hide only moves the taskbar vertically, so the
-/// app button edge measured for one still holds for the other.
+/// True when two readings share the taskbar row: same direction, extent along
+/// it, tray edge and DPI. Auto-hide only moves the taskbar across its row, so
+/// the app button edge measured for one still holds for the other.
 pub fn same_row(a: &TaskbarInfo, b: &TaskbarInfo) -> bool {
-    a.taskbar.left == b.taskbar.left
+    a.vertical == b.vertical
+        && a.taskbar.left == b.taskbar.left
         && a.taskbar.right == b.taskbar.right
         && a.tray_left == b.tray_left
         && a.dpi == b.dpi
+}
+
+/// True when the taskbar went to another edge of the screen between two
+/// readings. Auto-hide moves it by less than its own thickness.
+pub fn changed_edge(a: &TaskbarInfo, b: &TaskbarInfo) -> bool {
+    a.vertical != b.vertical && a.dpi != b.dpi
 }
 
 /// Conservative guess when no UI Automation result is available yet:
@@ -284,7 +336,7 @@ pub fn visible_children(taskbar: HWND) -> Vec<(HWND, u32)> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Neighbour {
     pub pid: u32,
-    /// In screen pixels.
+    /// In screen pixels, [`along`] the taskbar.
     pub rect: RECT,
 }
 
@@ -294,7 +346,7 @@ pub fn is_foreign(pid: u32, own_pid: u32, explorer_pid: u32) -> bool {
 }
 
 /// Other apps' widgets on the taskbar now.
-pub fn neighbours(taskbar: HWND, taskbar_rect: &RECT) -> Vec<Neighbour> {
+pub fn neighbours(taskbar: HWND, info: &TaskbarInfo) -> Vec<Neighbour> {
     let own = std::process::id();
     let explorer = window_pid(taskbar);
     if explorer == 0 {
@@ -307,7 +359,8 @@ pub fn neighbours(taskbar: HWND, taskbar_rect: &RECT) -> Vec<Neighbour> {
             let mut rect = RECT::default();
             // SAFETY: valid out pointer; a vanished window gives an error.
             unsafe { GetWindowRect(child, &mut rect) }.ok()?;
-            is_neighbour(&rect, taskbar_rect).then_some(Neighbour { pid, rect })
+            let rect = along(&rect, info.vertical);
+            is_neighbour(&rect, &info.taskbar).then_some(Neighbour { pid, rect })
         })
         .collect()
 }
@@ -319,23 +372,27 @@ pub fn read(taskbar: HWND, buttons: Option<&Buttons>) -> Option<TaskbarInfo> {
     let mut tb = RECT::default();
     // SAFETY: valid out pointer; the window may vanish, which gives an error.
     unsafe { GetWindowRect(taskbar, &mut tb) }.ok()?;
+    let hidden = monitor_rect(taskbar).is_some_and(|m| is_hidden(&tb, &m));
+    let vertical = is_vertical(&tb);
+    let tb = along(&tb, vertical);
     let tray_left = tray_hwnd(taskbar)
         .and_then(|tray| {
             let mut r = RECT::default();
             // SAFETY: valid out pointer.
             unsafe { GetWindowRect(tray, &mut r) }.ok()?;
-            Some(r.left)
+            Some(along(&r, vertical).left)
         })
         .unwrap_or(tb.right);
     // SAFETY: plain call on a window handle.
     let dpi = unsafe { GetDpiForWindow(taskbar) }.max(96);
     let mut info = TaskbarInfo {
+        vertical,
         taskbar: tb,
         tray_left,
         buttons_right: fallback_buttons_right(&tb).min(tray_left),
         start_left: None,
         dpi,
-        hidden: monitor_rect(taskbar).is_some_and(|m| is_hidden(&tb, &m)),
+        hidden,
     };
     if let Some(b) = buttons {
         info.set_buttons(b);
@@ -363,6 +420,7 @@ mod tests {
 
     fn info(tray_left: i32, buttons_right: i32, dpi: u32, hidden: bool) -> TaskbarInfo {
         TaskbarInfo {
+            vertical: false,
             taskbar: RECT {
                 left: 0,
                 top: 1032,
@@ -463,6 +521,59 @@ mod tests {
         }
     }
 
+    /// This laptop's taskbar on the right edge of the screen, at 150%.
+    fn on_the_right() -> TaskbarInfo {
+        let bar = rect(2808, 0, 2880, 1800);
+        let vertical = is_vertical(&bar);
+        TaskbarInfo {
+            vertical,
+            taskbar: along(&bar, vertical),
+            tray_left: along(&rect(2808, 1542, 2880, 1800), vertical).left,
+            buttons_right: along(&rect(2808, 1045, 2880, 1093), vertical).right,
+            start_left: Some(along(&rect(2808, 707, 2880, 757), vertical).left),
+            dpi: 144,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn a_vertical_strip_sits_above_the_tray_or_at_the_top() {
+        let i = on_the_right();
+        assert_eq!(i.column_dip(), Some(48.0));
+        assert_eq!(i.screen_rect(), rect(2808, 0, 2880, 1800));
+        let l = limits(&i, &[], tray(0), 200);
+        assert_eq!((l.left, l.right), (1093, 1542));
+        assert_eq!(compute(&i, &l, 200), Some((0, 1339, 72, 200)));
+        let l = limits(&i, &[], left(0), 200);
+        assert_eq!((l.left, l.right), (0, 707));
+        assert_eq!(compute(&i, &l, 200), Some((0, 3, 72, 200)));
+    }
+
+    #[test]
+    fn a_vertical_strip_keeps_clear_of_a_widget_above_the_tray() {
+        let i = on_the_right();
+        let widget = along(&rect(2808, 1400, 2880, 1540), i.vertical);
+        assert!(is_neighbour(&widget, &i.taskbar));
+        let l = limits(&i, &[widget], tray(0), 200);
+        assert_eq!(compute(&i, &l, 200), Some((0, 1197, 72, 200)));
+    }
+
+    #[test]
+    fn buttons_measured_before_the_taskbar_turned_are_ignored() {
+        let mut i = on_the_right();
+        let old = Buttons {
+            vertical: false,
+            right: 1598,
+            start_left: Some(1281),
+            before_start: Vec::new(),
+        };
+        i.set_buttons(&old);
+        assert_eq!((i.buttons_right, i.start_left), (1093, Some(707)));
+        let mut turned = i;
+        turned.vertical = false;
+        assert!(!same_row(&i, &turned));
+    }
+
     #[test]
     fn the_left_offset_does_not_shrink_the_room_next_to_the_tray() {
         let mut i = info(1700, 1470, 96, false);
@@ -482,6 +593,19 @@ mod tests {
         // A widget over Start ends the room; one beyond it does not matter.
         assert_eq!(placed(&i, &[row(-1200, -1000)], left(0)).1, -1200);
         assert_eq!(placed(&i, &[row(-1000, -900)], left(0)).1, -1120);
+    }
+
+    #[test]
+    fn a_move_to_another_edge_is_not_an_auto_hide() {
+        let right = on_the_right();
+        let at = |bar: RECT| TaskbarInfo {
+            vertical: is_vertical(&bar),
+            taskbar: along(&bar, is_vertical(&bar)),
+            ..right
+        };
+        assert!(changed_edge(&right, &at(rect(0, 0, 72, 1800))));
+        assert!(changed_edge(&right, &at(rect(0, 1728, 2880, 1800))));
+        assert!(!changed_edge(&right, &at(rect(2878, 0, 2950, 1800))));
     }
 
     /// The limits with no neighbours and no offset.

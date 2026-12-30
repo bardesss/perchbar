@@ -252,6 +252,7 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         ipc::set_side,
         ipc::set_edge_offset,
         ipc::open_log_folder,
+        ipc::quit_app,
         ipc::inspect_folder,
         ipc::install_local,
         ipc::reload_widget,

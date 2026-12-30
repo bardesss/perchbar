@@ -3,6 +3,7 @@
   // version, log folder.
   import {
     openLogFolder,
+    quitApp,
     setAutostart,
     setEdgeOffset,
     setSide,
@@ -127,7 +128,7 @@
       onchange={pickSide}
     >
       <option value="tray">Next to the tray</option>
-      <option value="left">Left side</option>
+      <option value="left">Left side (top on a vertical taskbar)</option>
     </select>
   </div>
   {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
@@ -156,7 +157,10 @@
   {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row">
     <span class="muted">{version ? `Version ${version}` : ""}</span>
-    <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
+    <span>
+      <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
+      <button type="button" class="btn subtle" onclick={() => void quitApp()}>Quit Perchbar</button>
+    </span>
   </div>
 </section>
 

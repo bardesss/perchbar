@@ -2,6 +2,10 @@
 //! group member is showing, which slots overflow into "+N", and where the
 //! "+N" flyout and its rows go.
 //! No Win32 calls here; text measurement is injected through [`Measure`].
+//!
+//! Positions and widths of slots run along the taskbar. On a vertical one, a
+//! "column", that is from top to bottom: `x_dip` is a slot's top and
+//! `width_dip` its height.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +20,14 @@ use crate::strip::model::{Slot, SlotKind, SlotState, StripModel};
 pub const SLOT_GAP_DIP: f32 = 12.0;
 pub const SLOT_PAD_DIP: f32 = 4.0;
 pub const BLOCK_GAP_DIP: f32 = 4.0;
+/// Space between two lines of a slot in a column.
+pub const LINE_GAP_DIP: f32 = 2.0;
+/// Space left and right of a slot's lines in a column.
+pub const COLUMN_PAD_DIP: f32 = 2.0;
+/// Room under a slot's lines in a column for the rotation dots.
+pub const COLUMN_DOTS_DIP: f32 = 6.0;
+/// Height of "+N" in a column.
+pub const COLUMN_PLUS_N_DIP: f32 = 24.0;
 pub const ICON_DIP: f32 = 16.0;
 pub const RING_DIP: f32 = 16.0;
 pub const DEFAULT_BAR_WIDTH_DIP: f32 = 32.0;
@@ -58,12 +70,22 @@ pub trait Measure {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
-    /// Taskbar height in DIPs.
+    /// The taskbar is on the left or right edge of the screen.
+    pub vertical: bool,
+    /// How thick the taskbar is, in DIPs.
     pub height_dip: f32,
     /// dpi / 96.
     pub scale: f32,
-    /// Free width in DIPs.
+    /// Free length along the taskbar in DIPs.
     pub available_dip: f32,
+}
+
+impl Metrics {
+    /// The width of the column the slots are stacked in, on a vertical
+    /// taskbar.
+    pub fn column(&self) -> Option<f32> {
+        None
+    }
 }
 
 /// Which instance and which of its frames to draw.
@@ -336,6 +358,97 @@ fn output_width(o: &Output, m: &dyn Measure) -> f32 {
     widest + 2.0 * SLOT_PAD_DIP
 }
 
+/// One line of a slot in a column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub block: Block,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The blocks of a frame as lines for a column `column` DIPs wide: a stack
+/// becomes two lines, text that is too wide becomes small, and nothing is
+/// wider than the column.
+pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
+    fn flatten<'a>(b: &'a Block, out: &mut Vec<&'a Block>) {
+        match b {
+            Block::Stack { top, bottom } => {
+                flatten(top, out);
+                flatten(bottom, out);
+            }
+            _ => out.push(b),
+        }
+    }
+    let max = (column - 2.0 * COLUMN_PAD_DIP).max(0.0);
+    let mut blocks = Vec::new();
+    frame.blocks.iter().for_each(|b| flatten(b, &mut blocks));
+    blocks
+        .into_iter()
+        .map(|b| {
+            let mut block = b.clone();
+            let wide = block_width(b, m) > max;
+            match &mut block {
+                Block::Text { size, .. } if wide => *size = TextSize::Small,
+                Block::Bar { width, .. } if wide => *width = Some(max as u32),
+                _ => {}
+            }
+            Line {
+                width: block_width(&block, m).min(max),
+                height: line_height(&block),
+                block,
+            }
+        })
+        .collect()
+}
+
+fn line_height(b: &Block) -> f32 {
+    match b {
+        Block::Text { size, .. } => match size {
+            TextSize::Normal => 16.0,
+            TextSize::Small => 12.0,
+        },
+        Block::Icon { .. } => ICON_DIP,
+        Block::Bar { .. } => 2.0 * BAR_HEIGHT_DIP,
+        Block::Ring { .. } => RING_DIP,
+        Block::Spark { .. } => SPARK_HEIGHT_DIP,
+        Block::Stack { top, bottom } => line_height(top) + LINE_GAP_DIP + line_height(bottom),
+    }
+}
+
+/// The height of `lines` with the gaps between them.
+pub fn lines_height(lines: &[Line]) -> f32 {
+    let gaps = lines.len().saturating_sub(1) as f32 * LINE_GAP_DIP;
+    lines.iter().map(|l| l.height).sum::<f32>() + gaps
+}
+
+/// A slot's height in a column: its tallest frame plus padding, and room for
+/// the dots when it rotates, so rotation does not jitter the strip.
+fn slot_height(slot: &Slot, column: f32, m: &dyn Measure) -> f32 {
+    let (outputs, members) = match &slot.kind {
+        SlotKind::Single { state, .. } => (vec![state_output(state)], 1),
+        SlotKind::Group { members, .. } => (
+            members.iter().map(|mem| state_output(&mem.state)).collect(),
+            members.len(),
+        ),
+    };
+    let shown = || outputs.iter().copied().flatten();
+    let tallest = shown()
+        .flat_map(|o| &o.frames)
+        .map(|f| lines_height(&lines(f, column, m)) + 2.0 * SLOT_PAD_DIP)
+        .fold(0.0, f32::max);
+    let rotates = members > 1 || shown().any(|o| o.frames.len() > 1);
+    let dots = if rotates { COLUMN_DOTS_DIP } else { 0.0 };
+    tallest.max(EMPTY_SLOT_DIP) + dots
+}
+
+/// A slot's length along the taskbar; `column` as in [`Metrics::column`].
+fn slot_length(slot: &Slot, column: Option<f32>, m: &dyn Measure) -> f32 {
+    match column {
+        Some(w) => slot_height(slot, w, m),
+        None => slot_width(slot, m),
+    }
+}
+
 fn slot_width(slot: &Slot, m: &dyn Measure) -> f32 {
     match &slot.kind {
         SlotKind::Single {
@@ -400,14 +513,18 @@ fn plus_text(count: usize) -> String {
     format!("+{count}")
 }
 
-fn plus_width(count: usize, m: &dyn Measure) -> f32 {
+fn plus_length(count: usize, column: Option<f32>, m: &dyn Measure) -> f32 {
+    if column.is_some() {
+        return COLUMN_PLUS_N_DIP;
+    }
     m.text_width(&plus_text(count), TextSize::Normal) + PLUS_N_PAD_DIP
 }
 
-/// The width in DIPs the strip needs to show every slot.
-pub fn full_width(model: &StripModel, m: &dyn Measure) -> f32 {
-    let slots: f32 = model.slots.iter().map(|s| slot_width(s, m)).sum();
-    slots + model.slots.len().saturating_sub(1) as f32 * SLOT_GAP_DIP
+/// The length in DIPs the strip needs to show every slot; `column` as in
+/// [`Metrics::column`].
+pub fn full_length(model: &StripModel, column: Option<f32>, m: &dyn Measure) -> f32 {
+    let lengths = model.slots.iter().map(|s| slot_length(s, column, m));
+    lengths.sum::<f32>() + model.slots.len().saturating_sub(1) as f32 * SLOT_GAP_DIP
 }
 
 pub fn layout(
@@ -417,17 +534,18 @@ pub fn layout(
     m: &dyn Measure,
 ) -> StripLayout {
     let n = model.slots.len();
+    let column = metrics.column();
     let mut items: Vec<PlacedSlot> = Vec::new();
     let mut overflow: Vec<String> = Vec::new();
     let mut used = 0.0_f32;
 
     for (i, slot) in model.slots.iter().enumerate() {
-        let w = slot_width(slot, m);
+        let w = slot_length(slot, column, m);
         let gap = if items.is_empty() { 0.0 } else { SLOT_GAP_DIP };
         let remaining = n - i - 1;
         // Keep room for "+N" when slots would still follow this one.
         let reserve = if remaining > 0 {
-            SLOT_GAP_DIP + plus_width(remaining, m)
+            SLOT_GAP_DIP + plus_length(remaining, column, m)
         } else {
             0.0
         };
@@ -444,7 +562,7 @@ pub fn layout(
         None
     } else {
         let gap = if items.is_empty() { 0.0 } else { SLOT_GAP_DIP };
-        let width = plus_width(overflow.len(), m);
+        let width = plus_length(overflow.len(), column, m);
         let item = OverflowItem {
             x_dip: used + gap,
             width_dip: width,
@@ -475,8 +593,8 @@ pub enum Hit {
     Overflow,
 }
 
-/// The slot or "+N" item at `x_dip` from the strip's left edge; `None` in
-/// the gaps between them and outside the strip.
+/// The slot or "+N" item at `x_dip` along the strip; `None` in the gaps
+/// between them and outside the strip.
 pub fn hit_test(layout: &StripLayout, x_dip: f32) -> Option<Hit> {
     let inside = |x: f32, w: f32| x_dip >= x && x_dip < x + w;
     if let Some(p) = layout.items.iter().find(|p| inside(p.x_dip, p.width_dip)) {
@@ -494,10 +612,24 @@ pub fn hit_test(layout: &StripLayout, x_dip: f32) -> Option<Hit> {
 pub enum Edge {
     Top,
     Bottom,
+    Left,
+    Right,
+}
+
+/// True for a taskbar on the left or right edge of the screen.
+pub fn is_vertical(taskbar: &RECT) -> bool {
+    taskbar.bottom < taskbar.top
 }
 
 /// The edge of `monitor` that `taskbar` is closer to.
 pub fn taskbar_edge(taskbar: RECT, monitor: RECT) -> Edge {
+    if is_vertical(&taskbar) {
+        return if taskbar.left - monitor.left < monitor.right - taskbar.right {
+            Edge::Left
+        } else {
+            Edge::Right
+        };
+    }
     if taskbar.top - monitor.top < monitor.bottom - taskbar.bottom {
         Edge::Top
     } else {
@@ -527,7 +659,9 @@ pub struct FlyoutGeometry {
 /// as wide as the widest row plus padding (at least
 /// [`FLYOUT_MIN_WIDTH_DIP`]), [`FLYOUT_GAP_DIP`] above the anchor for a
 /// bottom taskbar (below it for a top one), right-aligned to it and kept
-/// inside `work`. `anchor` is the "+N" item in screen pixels.
+/// inside `work`. For a vertical taskbar it opens sideways, towards the
+/// middle of the screen, with its bottom at the anchor's. `anchor` is the
+/// "+N" item in screen pixels.
 pub fn flyout_geometry(
     rows: &[f32],
     row_height_dip: f32,
@@ -546,10 +680,15 @@ pub fn flyout_geometry(
 
     // Right-aligned to the anchor, then shifted inside the work area (its
     // left edge wins when the flyout is wider than the work area).
-    let left = (anchor.right - w).min(work.right - w).max(work.left);
+    let left = match taskbar_edge {
+        Edge::Top | Edge::Bottom => anchor.right - w,
+        Edge::Left | Edge::Right => anchor.right - w,
+    };
+    let left = left.min(work.right - w).max(work.left);
     let top = match taskbar_edge {
         Edge::Bottom => (anchor.top - gap - h).max(work.top),
         Edge::Top => (anchor.bottom + gap).min(work.bottom - h).max(work.top),
+        Edge::Left | Edge::Right => (anchor.bottom - h).min(work.bottom - h).max(work.top),
     };
     let row_rects = (0..shown)
         .map(|i| {
@@ -664,6 +803,7 @@ mod tests {
 
     fn metrics(available: f32) -> Metrics {
         Metrics {
+            vertical: false,
             height_dip: 48.0,
             scale: 1.0,
             available_dip: available,
@@ -695,10 +835,83 @@ mod tests {
             model(vec![btc("s1")]),
             model(vec![btc("s1"), btc("s2"), btc("s3")]),
         ] {
-            let full = full_width(&m, &Fake);
+            let full = full_length(&m, None, &Fake);
             assert_eq!(full, run(&m, 5000.0).width_dip);
             assert!(run(&m, full).overflow.is_empty());
         }
+    }
+
+    /// `run` on a vertical taskbar 48 DIPs wide.
+    fn run_column(m: &StripModel, available: f32) -> StripLayout {
+        let metrics = Metrics {
+            vertical: true,
+            ..metrics(available)
+        };
+        layout(m, &RotationState::default(), &metrics, &Fake)
+    }
+
+    fn icon() -> Block {
+        Block::Icon {
+            name: Some("sun".into()),
+            src: None,
+            tint: false,
+            color: Color::Default,
+        }
+    }
+
+    fn frames(frames: Vec<Frame>) -> SlotState {
+        SlotState::Ok(Output {
+            frames,
+            rotate: None,
+            click: None,
+        })
+    }
+
+    #[test]
+    fn a_column_puts_the_parts_of_a_widget_on_their_own_lines() {
+        let stack = Block::Stack {
+            top: Box::new(text("ab")),
+            bottom: Box::new(text("abcdefgh")),
+        };
+        let bar = Block::Bar {
+            value: 0.5,
+            color: Color::Default,
+            width: Some(100),
+        };
+        let f = frame(vec![icon(), stack, bar]);
+        let l = lines(&f, 48.0, &Fake);
+        let sizes: Vec<(f32, f32)> = l.iter().map(|l| (l.width, l.height)).collect();
+        // The 56 wide text turns small and is cut to the 44 there are.
+        let want = [(16.0, 16.0), (14.0, 16.0), (44.0, 12.0), (44.0, 8.0)];
+        assert_eq!(sizes, want);
+        let m = model(vec![single("a", frames(vec![f]), None)]);
+        // The lines, 3 gaps of 2 and padding 8.
+        assert_eq!(run_column(&m, 500.0).items[0].width_dip, 66.0);
+    }
+
+    #[test]
+    fn a_column_stacks_slots_and_folds_the_rest() {
+        let slot = |id| single(id, frames(vec![frame(vec![icon(), text("ab")])]), None);
+        let m = model(vec![slot("a"), slot("b"), slot("c")]);
+        // Each slot is 16 + 2 + 16 + 8 = 42 tall.
+        assert_eq!(full_length(&m, Some(48.0), &Fake), 150.0);
+        let l = run_column(&m, 149.0);
+        assert_eq!(l.overflow, ["c"]);
+        assert_eq!((l.items[1].x_dip, l.items[1].width_dip), (54.0, 42.0));
+        let plus = l.overflow_item.as_ref().unwrap();
+        assert_eq!((plus.x_dip, plus.width_dip), (108.0, 24.0));
+        assert_eq!(hit_test(&l, 60.0), Some(Hit::Slot("b".into())));
+        assert!(run_column(&m, 150.0).overflow.is_empty());
+    }
+
+    #[test]
+    fn a_rotating_slot_in_a_column_is_as_tall_as_its_tallest_frame() {
+        let f = |n| frame(vec![icon(); n]);
+        let m = model(vec![single("a", frames(vec![f(1), f(2)]), None)]);
+        // 16 + 2 + 16 + 8, and 6 for the dots.
+        assert_eq!(run_column(&m, 500.0).items[0].width_dip, 48.0);
+        let empty = model(vec![single("a", SlotState::Loading, None)]);
+        assert_eq!(run_column(&empty, 500.0).items[0].width_dip, 24.0);
     }
 
     #[test]
@@ -1185,6 +1398,27 @@ mod tests {
         assert_eq!(g.rows.len(), FLYOUT_MAX_ROWS);
         assert_eq!(FLYOUT_MAX_ROWS, 12);
         assert_eq!(g.rect.bottom - g.rect.top, 16 + 12 * 40 + 11 * 4);
+    }
+
+    #[test]
+    fn flyout_opens_sideways_from_a_vertical_taskbar() {
+        let work = rect(72, 0, 2880, 1800);
+        let anchor = rect(0, 1500, 72, 1536);
+        let g = flyout_geometry(&[100.0], 40.0, 1.5, anchor, work, Edge::Left);
+        // 160 x 56 DIPs, 8 from the taskbar.
+        assert_eq!(g.rect, rect(84, 1452, 324, 1536));
+        let work = rect(0, 0, 2808, 1800);
+        let anchor = rect(2808, 3, 2880, 39);
+        let g = flyout_geometry(&[100.0], 40.0, 1.5, anchor, work, Edge::Right);
+        // Kept below the top of the screen.
+        assert_eq!(g.rect, rect(2556, 0, 2796, 84));
+    }
+
+    #[test]
+    fn taskbar_edge_of_a_vertical_taskbar() {
+        let mon = rect(0, 0, 2880, 1800);
+        assert_eq!(taskbar_edge(rect(0, 0, 72, 1800), mon), Edge::Left);
+        assert_eq!(taskbar_edge(rect(2808, 0, 2880, 1800), mon), Edge::Right);
     }
 
     #[test]

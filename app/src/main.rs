@@ -51,6 +51,9 @@ fn join_for(t: JoinHandle<()>, timeout: Duration) {
 
 fn main() {
     if !first_instance() {
+        // Started again: the user is looking for it, and the strip may be
+        // hidden for lack of room.
+        strip::open_running_settings();
         return;
     }
     if let Err(e) = logger::init(&paths::log_file()) {

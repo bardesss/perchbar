@@ -38,12 +38,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::display::{Block, Color, Output, TextSize};
+use crate::display::{Block, Color, Frame, Output, TextSize};
 use crate::strip::icons;
 use crate::strip::layout::{
-    block_width, px, Measure, Metrics, PlacedSlot, StripLayout, BAR_HEIGHT_DIP, BLOCK_GAP_DIP,
-    FLYOUT_ROW_DIP, ICON_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP,
-    SPARK_HEIGHT_DIP,
+    block_width, lines, lines_height, px, Measure, Metrics, PlacedSlot, StripLayout,
+    BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_DOTS_DIP, COLUMN_PAD_DIP, FLYOUT_ROW_DIP, ICON_DIP,
+    LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP, SPARK_HEIGHT_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
 use crate::strip::theme::{resolve, Palette};
@@ -426,15 +426,20 @@ impl Renderer {
         palette: &Palette,
         hover: Option<&str>,
     ) -> windows::core::Result<Bitmap> {
-        let w = px(layout.width_dip, metrics.scale);
-        let h = px(metrics.height_dip, metrics.scale);
+        let length = px(layout.width_dip, metrics.scale);
+        let thick = px(metrics.height_dip, metrics.scale);
+        let (w, h) = match metrics.column() {
+            Some(_) => (thick, length),
+            None => (length, thick),
+        };
         let paint = Paint {
             pal: palette,
             height: metrics.height_dip,
             scale: metrics.scale,
         };
-        self.draw_bitmap_with(w, h, &paint, |r, ctx| {
-            r.draw_strip(ctx, layout, model, hover)
+        self.draw_bitmap_with(w, h, &paint, |r, ctx| match metrics.column() {
+            Some(width) => r.draw_column(ctx, layout, model, hover, width),
+            None => r.draw_strip(ctx, layout, model, hover),
         })
     }
 
@@ -467,7 +472,8 @@ impl Renderer {
                     ctx.rt
                         .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
                 };
-                let drawn = r.draw_slot(ctx, slot, model, hover == Some(slot.slot_id.as_str()));
+                let hovered = hover == Some(slot.slot_id.as_str());
+                let drawn = r.draw_slot(ctx, slot, model, hovered, false);
                 // SAFETY: matches the push and the transform above.
                 unsafe {
                     ctx.rt.PopAxisAlignedClip();
@@ -576,43 +582,111 @@ impl Renderer {
                 ctx.rt
                     .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
             };
-            let r = self.draw_slot(ctx, slot, model, hover == Some(slot.slot_id.as_str()));
+            let hovered = hover == Some(slot.slot_id.as_str());
+            let r = self.draw_slot(ctx, slot, model, hovered, false);
             // SAFETY: matches the push above.
             unsafe { ctx.rt.PopAxisAlignedClip() };
             r?;
         }
         if let Some(plus) = &layout.overflow_item {
-            let lay = self.text_layout(&plus.text, &self.normal, plus.width_dip, ctx.height)?;
-            // SAFETY: valid layout.
-            unsafe { lay.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
-            let b = ctx.brush(ctx.pal.muted)?;
-            // SAFETY: inside BeginDraw.
-            unsafe {
-                ctx.rt.DrawTextLayout(
-                    v2(plus.x_dip, 0.0),
-                    &lay,
-                    &b,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                )
-            };
+            let size = (plus.width_dip, ctx.height);
+            self.draw_plus(ctx, &plus.text, (plus.x_dip, 0.0), size)?;
         }
         Ok(())
     }
 
+    /// The strip on a vertical taskbar `width` DIPs wide: the slots below
+    /// each other.
+    fn draw_column(
+        &mut self,
+        ctx: &Ctx,
+        layout: &StripLayout,
+        model: &StripModel,
+        hover: Option<&str>,
+        width: f32,
+    ) -> windows::core::Result<()> {
+        for slot in &layout.items {
+            // The slot in its own coordinates, moved into place.
+            let c = Ctx {
+                height: slot.width_dip,
+                ..*ctx
+            };
+            let area = PlacedSlot {
+                x_dip: 0.0,
+                width_dip: width,
+                ..slot.clone()
+            };
+            let moved = Matrix3x2::translation(0.0, slot.x_dip);
+            let clip = rect(0.0, 0.0, width, c.height);
+            // SAFETY: inside BeginDraw; undone below on every path.
+            unsafe {
+                ctx.rt.SetTransform(&moved);
+                ctx.rt
+                    .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            let hovered = hover == Some(slot.slot_id.as_str());
+            let drawn = self.draw_slot(&c, &area, model, hovered, true);
+            // SAFETY: matches the push and the transform above.
+            unsafe {
+                ctx.rt.PopAxisAlignedClip();
+                ctx.rt.SetTransform(&Matrix3x2::identity());
+            }
+            drawn?;
+        }
+        if let Some(plus) = &layout.overflow_item {
+            let size = (width, plus.width_dip);
+            self.draw_plus(ctx, &plus.text, (0.0, plus.x_dip), size)?;
+        }
+        Ok(())
+    }
+
+    /// The "+N" item, centered in its `size` at `at`.
+    fn draw_plus(
+        &self,
+        ctx: &Ctx,
+        text: &str,
+        at: (f32, f32),
+        size: (f32, f32),
+    ) -> windows::core::Result<()> {
+        let lay = self.text_layout(text, &self.normal, size.0, size.1)?;
+        // SAFETY: valid layout.
+        unsafe { lay.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
+        let b = ctx.brush(ctx.pal.muted)?;
+        // SAFETY: inside BeginDraw.
+        unsafe {
+            ctx.rt.DrawTextLayout(
+                v2(at.0, at.1),
+                &lay,
+                &b,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            )
+        };
+        Ok(())
+    }
+
+    /// Draws a slot `ctx.height` tall. In a `column` its blocks are lines
+    /// below each other, otherwise they are next to each other.
     fn draw_slot(
         &mut self,
         ctx: &Ctx,
         slot: &PlacedSlot,
         model: &StripModel,
         hovered: bool,
+        column: bool,
     ) -> windows::core::Result<()> {
         let left = slot.x_dip;
         let right = slot.x_dip + slot.width_dip;
         let cy = ctx.height / 2.0;
         if hovered {
             let b = ctx.brush(ctx.pal.hover_bg)?;
+            let i = HOVER_INSET_DIP;
+            let area = if column {
+                rect(left + i, 0.0, right - i, ctx.height)
+            } else {
+                rect(left, i, right, ctx.height - i)
+            };
             let rr = D2D1_ROUNDED_RECT {
-                rect: rect(left, HOVER_INSET_DIP, right, ctx.height - HOVER_INSET_DIP),
+                rect: area,
                 radiusX: HOVER_RADIUS_DIP,
                 radiusY: HOVER_RADIUS_DIP,
             };
@@ -630,14 +704,18 @@ impl Renderer {
                     opacity: if dim { STALE_OPACITY } else { 1.0 },
                     ..*ctx
                 };
-                let mut x = left + SLOT_PAD_DIP;
-                let max_right = right - SLOT_PAD_DIP;
-                for block in &frame.blocks {
-                    if x >= max_right {
-                        break;
+                if column {
+                    self.draw_lines(&c, slot, frame, &fr.widget_dir)?;
+                } else {
+                    let mut x = left + SLOT_PAD_DIP;
+                    let max_right = right - SLOT_PAD_DIP;
+                    for block in &frame.blocks {
+                        if x >= max_right {
+                            break;
+                        }
+                        self.draw_block(&c, block, x, cy, max_right, &fr.widget_dir)?;
+                        x += block_width(block, self) + BLOCK_GAP_DIP;
                     }
-                    self.draw_block(&c, block, x, cy, max_right, &fr.widget_dir)?;
-                    x += block_width(block, self) + BLOCK_GAP_DIP;
                 }
                 if slot.error.is_some() {
                     let half = BADGE_DIP / 2.0;
@@ -664,6 +742,27 @@ impl Renderer {
                     c.dot(x, y, ROTATE_DOT_DIP, ctx.pal.muted)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A frame's lines, centered in the slot above its rotation dots.
+    fn draw_lines(
+        &mut self,
+        ctx: &Ctx,
+        slot: &PlacedSlot,
+        frame: &Frame,
+        widget_dir: &Path,
+    ) -> windows::core::Result<()> {
+        let lines = lines(frame, slot.width_dip, self);
+        let dots = if slot.rotating { COLUMN_DOTS_DIP } else { 0.0 };
+        let max_right = slot.x_dip + slot.width_dip - COLUMN_PAD_DIP;
+        let mut y = (ctx.height - dots - lines_height(&lines)) / 2.0;
+        for line in &lines {
+            let x = slot.x_dip + (slot.width_dip - line.width) / 2.0;
+            let cy = y + line.height / 2.0;
+            self.draw_block(ctx, &line.block, x, cy, max_right, widget_dir)?;
+            y += line.height + LINE_GAP_DIP;
         }
         Ok(())
     }
@@ -1030,6 +1129,7 @@ mod tests {
         let pal = theme::palette(true, [0, 120, 212, 255]);
         for scale in [1.0_f32, 1.5] {
             let m = Metrics {
+                vertical: false,
                 height_dip: 48.0,
                 scale,
                 available_dip: 500.0,
@@ -1046,6 +1146,53 @@ mod tests {
                 .chunks(4)
                 .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
         }
+    }
+
+    #[test]
+    fn a_vertical_strip_is_as_wide_as_the_taskbar() {
+        let mut r = Renderer::new().expect("renderer");
+        let model = text_model("BTC $67,120");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let m = Metrics {
+            vertical: true,
+            height_dip: 48.0,
+            scale: 1.5,
+            available_dip: 500.0,
+        };
+        let l = layout(&model, &RotationState::default(), &m, &r);
+        let b = r.render(&l, &model, &m, &pal, None).expect("render");
+        assert_eq!((b.width, b.height), (72, px(l.width_dip, 1.5)));
+        // The text is drawn, and stays inside the column's padding.
+        let alpha = |x: i32, y: i32| b.pixels[((y * 72 + x) * 4 + 3) as usize];
+        let drawn = |x: i32| (0..b.height).any(|y| alpha(x, y) > 0);
+        assert!((10..60).any(drawn));
+        assert!(!drawn(0) && !drawn(71));
+    }
+
+    #[test]
+    fn a_vertical_strip_draws_every_slot_and_plus_n_in_its_own_place() {
+        let mut r = Renderer::new().expect("renderer");
+        let mut model = text_model("12:34");
+        for id in ["s2", "s3"] {
+            let mut slot = model.slots[0].clone();
+            slot.id = id.into();
+            model.slots.push(slot);
+        }
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let m = Metrics {
+            vertical: true,
+            height_dip: 48.0,
+            scale: 1.0,
+            available_dip: 96.0,
+        };
+        // Two slots of 24 and "+1" of 24, with gaps of 12.
+        let l = layout(&model, &RotationState::default(), &m, &r);
+        assert_eq!((l.items.len(), l.width_dip), (2, 96.0));
+        let b = r.render(&l, &model, &m, &pal, None).expect("render");
+        let row = |y: usize| &b.pixels[y * 48 * 4..(y + 1) * 48 * 4];
+        let drawn = |from: usize, to: usize| (from..to).any(|y| row(y).iter().any(|&p| p > 0));
+        assert!(drawn(0, 24) && drawn(36, 60) && drawn(72, 96));
+        assert!(!drawn(24, 36) && !drawn(60, 72));
     }
 
     #[test]
@@ -1085,6 +1232,7 @@ mod tests {
     fn empty_layout_renders_empty_bitmap() {
         let mut r = Renderer::new().expect("renderer");
         let m = Metrics {
+            vertical: false,
             height_dip: 48.0,
             scale: 1.0,
             available_dip: 500.0,
