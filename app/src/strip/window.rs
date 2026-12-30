@@ -278,21 +278,10 @@ pub(super) fn run(
     STATE.with(|s| s.borrow_mut().take());
 }
 
-fn setup(
-    rx: Receiver<StripEvent>,
-    sched: SchedulerHandle,
-    on_quit: Box<dyn FnOnce() + Send>,
-    on_open_settings: OpenSettings,
-) -> windows::core::Result<()> {
-    // SAFETY: class registration and window creation with valid arguments.
-    let ctl = unsafe {
-        let icc = INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_WIN95_CLASSES,
-        };
-        if !InitCommonControlsEx(&icc).as_bool() {
-            log::warn!("cannot load common controls; tooltips may not show");
-        }
+/// Registers the classes of our own windows.
+fn register_classes() -> windows::core::Result<()> {
+    // SAFETY: class registration with valid arguments.
+    unsafe {
         let hinst = GetModuleHandleW(None)?.into();
         let cursor = LoadCursorW(None, IDC_ARROW)?;
         for (name, proc_) in [
@@ -313,6 +302,27 @@ fn setup(
             // Fails harmlessly if the class already exists.
             RegisterClassW(&wc);
         }
+    }
+    Ok(())
+}
+
+fn setup(
+    rx: Receiver<StripEvent>,
+    sched: SchedulerHandle,
+    on_quit: Box<dyn FnOnce() + Send>,
+    on_open_settings: OpenSettings,
+) -> windows::core::Result<()> {
+    // SAFETY: class registration and window creation with valid arguments.
+    let ctl = unsafe {
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES,
+        };
+        if !InitCommonControlsEx(&icc).as_bool() {
+            log::warn!("cannot load common controls; tooltips may not show");
+        }
+        let hinst = GetModuleHandleW(None)?.into();
+        register_classes()?;
         TASKBAR_CREATED.store(
             RegisterWindowMessageW(w!("TaskbarCreated")),
             Ordering::Release,
@@ -333,48 +343,17 @@ fn setup(
         )?
     };
     let renderer = Renderer::with_icon_notify(std::sync::Arc::new(|| post_to_ctl(WM_APP_ICONS)))?;
-    let (dark, palette) = theme::current();
-    STATE.with(|s| {
-        *s.borrow_mut() = Some(State {
-            rx,
-            sched: Some(sched),
-            ctl,
-            strip: None,
-            taskbar: None,
-            hooked_pids: Vec::new(),
-            hooks: Vec::new(),
-            renderer,
-            model: StripModel::default(),
-            rot: RotationState::default(),
-            hover: None,
-            tracking_mouse: false,
-            dark,
-            palette,
-            info: None,
-            neighbours: Vec::new(),
-            place: Place::default(),
-            full_length: None,
-            limits: None,
-            layout: StripLayout::default(),
-            length_px: 0,
-            key: None,
-            pos: None,
-            debounce_pending: false,
-            uia: UiaWorker::start(|| post_to_ctl(WM_APP_BUTTONS)),
-            buttons: None,
-            last_create_warn: None,
-            on_quit: Some(on_quit),
-            on_open_settings,
-            quitting: false,
-            updated: HashMap::new(),
-            wheel_acc: 0,
-            left: ButtonLatch::default(),
-            right: ButtonLatch::default(),
-            tooltip: None,
-            tooltip_shown: None,
-            flyout: Flyout::default(),
-        });
-    });
+    let uia = UiaWorker::start(|| post_to_ctl(WM_APP_BUTTONS));
+    let state = State::new(
+        rx,
+        Some(sched),
+        ctl,
+        renderer,
+        uia,
+        on_quit,
+        on_open_settings,
+    );
+    STATE.with(|s| *s.borrow_mut() = Some(state));
     CTL.store(ctl.0 as isize, Ordering::Release);
     // SAFETY: timer on our own window.
     unsafe { SetTimer(Some(ctl), T_FALLBACK, FALLBACK_MS, None) };
@@ -398,6 +377,58 @@ fn message_loop() {
 }
 
 impl State {
+    /// The state before the first tick: no strip and no taskbar yet.
+    fn new(
+        rx: Receiver<StripEvent>,
+        sched: Option<SchedulerHandle>,
+        ctl: HWND,
+        renderer: Renderer,
+        uia: UiaWorker,
+        on_quit: Box<dyn FnOnce() + Send>,
+        on_open_settings: OpenSettings,
+    ) -> Self {
+        let (dark, palette) = theme::current();
+        State {
+            rx,
+            sched,
+            ctl,
+            strip: None,
+            taskbar: None,
+            hooked_pids: Vec::new(),
+            hooks: Vec::new(),
+            renderer,
+            model: StripModel::default(),
+            rot: RotationState::default(),
+            hover: None,
+            tracking_mouse: false,
+            dark,
+            palette,
+            info: None,
+            neighbours: Vec::new(),
+            place: Place::default(),
+            full_length: None,
+            limits: None,
+            layout: StripLayout::default(),
+            length_px: 0,
+            key: None,
+            pos: None,
+            debounce_pending: false,
+            uia,
+            buttons: None,
+            last_create_warn: None,
+            on_quit: Some(on_quit),
+            on_open_settings,
+            quitting: false,
+            updated: HashMap::new(),
+            wheel_acc: 0,
+            left: ButtonLatch::default(),
+            right: ButtonLatch::default(),
+            tooltip: None,
+            tooltip_shown: None,
+            flyout: Flyout::default(),
+        }
+    }
+
     fn drain(&mut self) {
         let mut latest = None;
         let mut place = None;
@@ -505,11 +536,25 @@ impl State {
             Some(i) => placement::neighbours(taskbar, i),
             None => Vec::new(),
         };
+        let explorer = placement::window_pid(taskbar);
+        self.observe(taskbar, explorer, info, neighbours, search);
+    }
+
+    /// Takes over what a tick read from the taskbar: follows other widgets
+    /// and their processes, notices a turned taskbar, asks for the app
+    /// buttons and refreshes. `explorer` is the taskbar's process.
+    fn observe(
+        &mut self,
+        taskbar: HWND,
+        explorer: u32,
+        info: Option<TaskbarInfo>,
+        neighbours: Vec<Neighbour>,
+        search: Search,
+    ) {
         if neighbours != self.neighbours {
             log::debug!("other widgets on the taskbar: {neighbours:?}");
             self.neighbours = neighbours;
         }
-        let explorer = placement::window_pid(taskbar);
         let pids = hook_pids(explorer, self.neighbours.iter().map(|n| n.pid));
         if explorer != 0 && pids != self.hooked_pids {
             self.rehook(pids);
@@ -2139,6 +2184,8 @@ mod tests {
     use crate::display::{Block, Color, Frame, Output, TextSize};
     use crate::strip::layout::{FrameRef, PlacedSlot};
     use crate::strip::model::{Member, Slot, SlotKind, SlotState};
+    use crate::strip::placement::Side;
+    use crate::strip::uia::ButtonResult;
     use chrono::TimeZone;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -2529,5 +2576,348 @@ mod tests {
         assert!(!ev(OBJID_WINDOW.0, 0));
         // No taskbar known yet.
         assert!(!is_taskbar_event(OBJID_WINDOW.0, BRIDGE, 0, is_child));
+    }
+
+    /// The strip state on a hidden window that stands in for the taskbar.
+    /// The real taskbar is never looked up.
+    struct Rig {
+        state: State,
+        events: std::sync::mpsc::Sender<StripEvent>,
+        queries: Receiver<ButtonQuery>,
+        results: Arc<std::sync::Mutex<Option<ButtonResult>>>,
+        taskbar: HWND,
+        ctl: HWND,
+    }
+
+    const EXPLORER: u32 = 0x7FFF_FFF0;
+    const WIDGET: u32 = 0x7FFF_FFF4;
+
+    fn hidden_window() -> HWND {
+        // SAFETY: a system class and constant arguments.
+        unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                1920,
+                48,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a hidden window")
+    }
+
+    impl Rig {
+        /// One widget on the strip, next to the tray of [`bottom`].
+        fn new() -> Self {
+            register_classes().expect("window classes");
+            let (taskbar, ctl) = (hidden_window(), hidden_window());
+            let (events, rx) = std::sync::mpsc::channel();
+            let (uia, queries, results) = UiaWorker::detached();
+            let mut state = State::new(
+                rx,
+                None,
+                ctl,
+                Renderer::new().expect("renderer"),
+                uia,
+                Box::new(|| {}),
+                Box::new(|_| {}),
+            );
+            state.recreate(taskbar);
+            let mut rig = Rig {
+                state,
+                events,
+                queries,
+                results,
+                taskbar,
+                ctl,
+            };
+            rig.send([StripEvent::Model(widget("12:34", 1))]);
+            rig.see(bottom(), &[], Search::Always);
+            rig
+        }
+
+        fn send<const N: usize>(&mut self, events: [StripEvent; N]) {
+            for e in events {
+                self.events.send(e).expect("the strip listens");
+            }
+            self.state.drain();
+        }
+
+        /// A tick that reads this from the taskbar.
+        fn see(&mut self, info: TaskbarInfo, widgets: &[RECT], search: Search) {
+            let widgets = widgets.iter().map(|&rect| Neighbour { pid: WIDGET, rect });
+            self.state.observe(
+                self.taskbar,
+                EXPLORER,
+                Some(info),
+                widgets.collect(),
+                search,
+            );
+        }
+
+        /// Finishes the button search that is running.
+        fn answer(&mut self, buttons: Option<Buttons>) {
+            let query = self.queries.try_recv().expect("a running search");
+            self.finish(query, buttons);
+        }
+
+        fn finish(&mut self, query: ButtonQuery, buttons: Option<Buttons>) {
+            *self.results.lock().unwrap() = Some(ButtonResult { query, buttons });
+            self.state.on_buttons();
+        }
+
+        /// Where the strip window is on the taskbar: (x, y, w, h).
+        fn strip(&self) -> (i32, i32, i32, i32) {
+            let (mut bar, mut r) = (RECT::default(), RECT::default());
+            // SAFETY: our own windows and valid out pointers.
+            unsafe {
+                GetWindowRect(self.taskbar, &mut bar).unwrap();
+                GetWindowRect(self.state.strip.expect("a strip"), &mut r).unwrap();
+            }
+            let at = (
+                r.left - bar.left,
+                r.top - bar.top,
+                r.right - r.left,
+                r.bottom - r.top,
+            );
+            assert_eq!(self.state.pos, Some(at));
+            at
+        }
+
+        /// Where the strip starts and ends on a horizontal taskbar.
+        fn span(&self) -> (i32, i32) {
+            let (x, y, w, h) = self.strip();
+            assert_eq!((y, h), (0, 48));
+            assert!(w > 0);
+            (x, x + w)
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.state.unhook();
+            // SAFETY: our own windows; the strip goes with its parent.
+            unsafe {
+                let _ = DestroyWindow(self.taskbar);
+                let _ = DestroyWindow(self.ctl);
+            }
+        }
+    }
+
+    fn widget(text: &str, generation: u64) -> StripModel {
+        let slot = single("w1", "w1", SlotState::Ok(out(&[(text, None)])));
+        StripModel {
+            generation,
+            ..model(vec![slot])
+        }
+    }
+
+    /// A taskbar at the bottom: Start at 800, apps up to 1100, tray at 1700.
+    fn bottom() -> TaskbarInfo {
+        TaskbarInfo {
+            vertical: false,
+            taskbar: rect(0, 1032, 1920, 1080),
+            tray_left: 1700,
+            buttons_right: 1100,
+            start_left: Some(800),
+            dpi: 96,
+            hidden: false,
+        }
+    }
+
+    /// The same taskbar on the right edge, along it: Start at 400, apps up
+    /// to 600, tray at 900.
+    fn right_edge() -> TaskbarInfo {
+        TaskbarInfo {
+            vertical: true,
+            taskbar: rect(0, 1848, 1080, 1920),
+            tray_left: 900,
+            buttons_right: 600,
+            start_left: Some(400),
+            dpi: 96,
+            hidden: false,
+        }
+    }
+
+    /// Another widget in the row of [`bottom`].
+    fn row(left: i32, right: i32) -> RECT {
+        rect(left, 1032, right, 1080)
+    }
+
+    /// The buttons of [`bottom`], with the weather button at its left edge.
+    fn with_weather() -> Buttons {
+        Buttons {
+            vertical: false,
+            right: 1100,
+            start_left: Some(800),
+            before_start: vec![row(0, 150)],
+        }
+    }
+
+    fn place(side: Side, offset: u32) -> StripEvent {
+        StripEvent::Place(Place { side, offset })
+    }
+
+    #[test]
+    fn strip_follows_another_widget() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.span().1, 1698);
+        // It appears, moves and goes away.
+        rig.see(bottom(), &[row(1500, 1690)], Search::IfRowChanged);
+        assert_eq!(rig.span().1, 1498);
+        rig.see(bottom(), &[row(1400, 1690)], Search::IfRowChanged);
+        assert_eq!(rig.span().1, 1398);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(rig.span().1, 1698);
+    }
+
+    #[test]
+    fn strip_listens_to_the_process_of_another_widget() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.state.hooked_pids, [EXPLORER]);
+        rig.see(bottom(), &[row(1500, 1690)], Search::IfRowChanged);
+        assert_eq!(rig.state.hooked_pids, [EXPLORER, WIDGET]);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(rig.state.hooked_pids, [EXPLORER]);
+    }
+
+    #[test]
+    fn a_new_position_applies_at_once() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 0)]);
+        assert_eq!(rig.span().0, 2);
+        rig.send([place(Side::Left, 100)]);
+        assert_eq!(rig.span().0, 102);
+        rig.send([place(Side::Tray, 50)]);
+        assert_eq!(rig.span().1, 1648);
+    }
+
+    #[test]
+    fn the_last_of_several_positions_wins() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 100), place(Side::Tray, 50)]);
+        assert_eq!(rig.span().1, 1648);
+    }
+
+    #[test]
+    fn a_position_and_a_model_sent_together_both_apply() {
+        let mut rig = Rig::new();
+        let (start, end) = rig.span();
+        rig.send([
+            place(Side::Left, 0),
+            StripEvent::Model(widget("a much longer text than before", 2)),
+        ]);
+        let (x, right) = rig.span();
+        assert_eq!(x, 2);
+        assert!(right - x > end - start);
+    }
+
+    #[test]
+    fn found_buttons_move_the_strip() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 0)]);
+        rig.answer(Some(with_weather()));
+        assert_eq!(rig.span().0, 152);
+    }
+
+    #[test]
+    fn a_found_start_button_makes_room_on_the_left() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 0)]);
+        let unknown = TaskbarInfo {
+            start_left: None,
+            ..bottom()
+        };
+        rig.see(unknown, &[], Search::IfRowChanged);
+        assert_eq!(rig.span().1, 1698);
+        rig.answer(Some(Buttons {
+            before_start: Vec::new(),
+            ..with_weather()
+        }));
+        assert_eq!(rig.span().0, 2);
+    }
+
+    #[test]
+    fn a_failed_search_keeps_the_last_buttons() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 0)]);
+        rig.answer(Some(with_weather()));
+        rig.see(bottom(), &[], Search::Always);
+        rig.answer(None);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(rig.span().0, 152);
+    }
+
+    #[test]
+    fn buttons_of_another_taskbar_are_ignored() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 0)]);
+        let mut query = rig.queries.try_recv().expect("a running search");
+        query.taskbar += 1;
+        rig.finish(query, Some(with_weather()));
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(rig.span().0, 2);
+    }
+
+    #[test]
+    fn strip_turns_with_the_taskbar() {
+        let mut rig = Rig::new();
+        rig.see(right_edge(), &[], Search::IfRowChanged);
+        let (x, y, w, h) = rig.strip();
+        assert_eq!((x, w, y + h), (0, 72, 898));
+        assert!(h > 0);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(rig.span().1, 1698);
+    }
+
+    #[test]
+    fn a_turned_taskbar_is_searched_again() {
+        let mut rig = Rig::new();
+        rig.answer(Some(with_weather()));
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert!(rig.queries.try_recv().is_err(), "nothing changed");
+        rig.see(right_edge(), &[], Search::IfRowChanged);
+        let query = rig.queries.try_recv().expect("a new search");
+        assert!(query.vertical);
+        assert_eq!(query.taskbar, rig.taskbar.0 as isize);
+        assert_eq!(query.taskbar_rect, right_edge().taskbar);
+        assert_eq!(query.tray_left, 900);
+    }
+
+    #[test]
+    fn buttons_from_before_the_turn_are_ignored() {
+        let mut rig = Rig::new();
+        rig.send([place(Side::Left, 0)]);
+        rig.answer(Some(with_weather()));
+        rig.see(right_edge(), &[], Search::IfRowChanged);
+        assert_eq!(rig.strip().1, 2);
+        // A search that started before the turn ends after it.
+        rig.answer(Some(with_weather()));
+        assert_eq!(rig.strip().1, 2);
+        assert_eq!(rig.state.info, Some(right_edge()));
+    }
+
+    #[test]
+    fn a_taskbar_on_another_edge_drops_the_hover() {
+        let top = TaskbarInfo {
+            taskbar: rect(0, 0, 1920, 48),
+            ..bottom()
+        };
+        for moved in [right_edge(), top] {
+            let mut rig = Rig::new();
+            rig.state.set_hover(Some("w1".into()));
+            rig.see(bottom(), &[], Search::IfRowChanged);
+            assert_eq!(rig.state.rot.paused_slot.as_deref(), Some("w1"));
+            rig.see(moved, &[], Search::IfRowChanged);
+            assert_eq!(rig.state.hover, None);
+            assert_eq!(rig.state.rot.paused_slot, None);
+        }
     }
 }

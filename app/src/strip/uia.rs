@@ -135,6 +135,20 @@ impl UiaWorker {
         }
     }
 
+    /// A handle with no worker behind it: the test receives the requests and
+    /// stores the results itself.
+    #[cfg(test)]
+    pub fn detached() -> (Self, Receiver<ButtonQuery>, Arc<Mutex<Option<ButtonResult>>>) {
+        let (tx, rx) = channel();
+        let slot = Arc::new(Mutex::new(None));
+        let worker = UiaWorker {
+            tx: Some(tx),
+            slot: Arc::clone(&slot),
+            queue: Coalescer::default(),
+        };
+        (worker, rx, slot)
+    }
+
     /// Asks for a search; coalesced with any search already running.
     pub fn request(&mut self, q: ButtonQuery) {
         if let Some(q) = self.queue.request(q, Instant::now()) {

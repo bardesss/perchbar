@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { render, screen, waitFor } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, test } from "vitest";
+import type { Side } from "../api";
+import AppSettings from "./AppSettings.svelte";
+
+afterEach(clearMocks);
+
+type Args = Record<string, unknown>;
+
+/**
+ * Mounts the settings on a fake backend that starts with 8 DIPs of extra
+ * space next to the tray. `save` runs before a change is stored; what it
+ * throws is the command's error.
+ */
+async function mount(save: (cmd: string, args: Args) => unknown = () => {}) {
+  const saved = { autostart: true, side: "tray" as Side, edgeOffset: 8, version: "1.2.3" };
+  const calls: [string, Args][] = [];
+  mockIPC(async (cmd, payload) => {
+    const args = payload as Args;
+    calls.push([cmd, args]);
+    await save(cmd, args);
+    if (cmd === "set_side") saved.side = args.side as Side;
+    if (cmd === "set_edge_offset") saved.edgeOffset = args.dip as number;
+  });
+  // Like App.svelte: every change reads the state again.
+  const onchanged = () => view.rerender({ ...saved });
+  const view = await render(AppSettings, { ...saved, onchanged });
+  return {
+    calls,
+    user: userEvent.setup(),
+    offset: screen.getByLabelText<HTMLInputElement>("Extra space at the edge"),
+    side: screen.getByLabelText<HTMLSelectElement>("Position on the taskbar"),
+  };
+}
+
+const refuse = (message: string) => () => {
+  throw { message };
+};
+
+test("shows the saved values", async () => {
+  const { offset, side, calls } = await mount();
+  expect(offset.value).toBe("8");
+  expect(side.value).toBe("tray");
+  expect(calls).toEqual([]);
+});
+
+test("Enter saves the extra space", async () => {
+  const { user, offset, calls } = await mount();
+  await user.clear(offset);
+  await user.type(offset, "024{Enter}");
+  expect(calls).toEqual([["set_edge_offset", { dip: 24 }]]);
+  // The saved number, not the typed text.
+  await waitFor(() => expect(offset.value).toBe("24"));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("leaving the field saves the extra space", async () => {
+  const { user, offset, calls } = await mount();
+  await user.clear(offset);
+  await user.type(offset, "24");
+  expect(calls).toEqual([]);
+  await user.tab();
+  expect(calls).toEqual([["set_edge_offset", { dip: 24 }]]);
+});
+
+test("extra space that is not a number in range shows an error and is not saved", async () => {
+  const { user, offset, calls } = await mount();
+  await user.clear(offset);
+  await user.type(offset, "2001{Enter}");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Use a whole number from 0 to 2000");
+  expect(offset.getAttribute("aria-invalid")).toBe("true");
+  expect(offset.getAttribute("aria-describedby")).toContain(alert.id);
+  expect(offset.value).toBe("2001");
+  expect(calls).toEqual([]);
+});
+
+test("extra space that cannot be saved shows the error and keeps the text", async () => {
+  const { user, offset } = await mount(refuse("Disk full"));
+  await user.clear(offset);
+  await user.type(offset, "24{Enter}");
+  expect((await screen.findByRole("alert")).textContent).toBe("Disk full");
+  expect(offset.value).toBe("24");
+});
+
+test("typing the saved extra space again clears the error without saving", async () => {
+  const { user, offset, calls } = await mount();
+  await user.clear(offset);
+  await user.type(offset, "x{Enter}");
+  await screen.findByRole("alert");
+  await user.clear(offset);
+  await user.type(offset, " 8 {Enter}");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(offset.value).toBe("8");
+  expect(offset.getAttribute("aria-invalid")).toBeNull();
+  expect(calls).toEqual([]);
+});
+
+test("picking a position saves it", async () => {
+  const { user, side, calls } = await mount();
+  await user.selectOptions(side, "left");
+  await waitFor(() => expect(calls).toEqual([["set_side", { side: "left" }]]));
+  expect(side.value).toBe("left");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a position that cannot be saved shows the error and goes back", async () => {
+  const { user, side } = await mount(refuse("Disk full"));
+  await user.selectOptions(side, "left");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Disk full");
+  expect(side.getAttribute("aria-invalid")).toBe("true");
+  expect(side.getAttribute("aria-describedby")).toBe(alert.id);
+  await waitFor(() => expect(side.value).toBe("tray"));
+});
+
+test("the last of two quick picks wins", async () => {
+  const finish: (() => void)[] = [];
+  const { user, side, calls } = await mount(() => new Promise<void>((done) => finish.push(done)));
+  await user.selectOptions(side, "left");
+  await user.selectOptions(side, "tray");
+  // The second save waits for the first, and stays on screen meanwhile.
+  expect(calls).toEqual([["set_side", { side: "left" }]]);
+  finish[0]();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls[1]).toEqual(["set_side", { side: "tray" }]);
+  expect(side.value).toBe("tray");
+  finish[1]();
+  // Let the second save land before looking again.
+  await new Promise((done) => setTimeout(done));
+  expect(side.value).toBe("tray");
+});
