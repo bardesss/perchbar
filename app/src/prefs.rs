@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::strip::placement::{Place, Side};
+
 /// Largest `edge_offset`, in DIPs.
 pub const EDGE_OFFSET_MAX: u32 = 2000;
 
@@ -15,9 +17,36 @@ pub const EDGE_OFFSET_MAX: u32 = 2000;
 #[serde(rename_all = "camelCase")]
 pub struct AppPrefs {
     pub autostart: bool,
-    /// Extra room to leave next to the tray, in DIPs.
+    /// Which end of the taskbar the strip sits at.
+    #[serde(default, deserialize_with = "lenient_side")]
+    pub side: Side,
+    /// Extra room to leave at that end, in DIPs.
     #[serde(default, deserialize_with = "lenient_offset")]
     pub edge_offset: u32,
+}
+
+impl AppPrefs {
+    /// The defaults, with Start with Windows as given.
+    pub fn new(autostart: bool) -> AppPrefs {
+        AppPrefs {
+            autostart,
+            side: Side::default(),
+            edge_offset: 0,
+        }
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            side: self.side,
+            offset: self.edge_offset,
+        }
+    }
+}
+
+/// An unknown side counts as the default, for the same reason as below.
+fn lenient_side<'de, D: Deserializer<'de>>(d: D) -> Result<Side, D::Error> {
+    serde_json::Value::deserialize(d)?;
+    Ok(Side::default())
 }
 
 /// Anything but a whole number counts as 0, so a bad value never makes the
@@ -72,10 +101,7 @@ impl Autostart for NoAutostart {
 pub fn startup(prefs_path: &Path, autostart: &dyn Autostart, exe: &Path) -> AppPrefs {
     match load(prefs_path) {
         None => {
-            let prefs = AppPrefs {
-                autostart: true,
-                edge_offset: 0,
-            };
+            let prefs = AppPrefs::new(true);
             apply_on(autostart, exe);
             if let Err(e) = save(prefs_path, &prefs) {
                 log::warn!("cannot save {}: {e}", prefs_path.display());
@@ -282,9 +308,18 @@ mod tests {
     }
 
     fn prefs(autostart: bool) -> AppPrefs {
-        AppPrefs {
-            autostart,
-            edge_offset: 0,
+        AppPrefs::new(autostart)
+    }
+
+    #[test]
+    fn side_is_read_and_an_unknown_one_is_the_tray() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        for (json, side) in [("\"left\"", Side::Left), ("\"up\"", Side::Tray), ("3", Side::Tray)] {
+            let json = format!(r#"{{"autostart": false, "side": {json}}}"#);
+            std::fs::write(&path, json).unwrap();
+            let got = load(&path).unwrap();
+            assert_eq!((got.autostart, got.side), (false, side));
         }
     }
 

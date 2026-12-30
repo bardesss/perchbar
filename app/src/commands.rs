@@ -27,6 +27,7 @@ use crate::prefs::{self, AppPrefs, Autostart};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
 use crate::strip::model::SlotState;
+use crate::strip::placement::{Place, Side};
 use crate::validate::{self, FieldError};
 
 /// What a failed command tells the page. Never holds a secret value.
@@ -63,8 +64,8 @@ impl std::error::Error for CommandError {}
 
 pub type CommandResult<T> = Result<T, CommandError>;
 
-/// Told about a new tray offset, in DIPs. Must not block.
-pub type OnEdgeOffset = Box<dyn Fn(u32) + Send + Sync>;
+/// Told where the strip goes from now on. Must not block.
+pub type OnPlace = Box<dyn Fn(Place) + Send + Sync>;
 
 /// Shared state behind the commands (Tauri managed state).
 pub struct AppState {
@@ -81,7 +82,7 @@ pub struct AppState {
     registry: Mutex<Registry>,
     /// Held while `app.json` is read, changed and written.
     prefs_lock: Mutex<()>,
-    on_edge_offset: OnEdgeOffset,
+    on_place: OnPlace,
 }
 
 /// What `approvals.json` and `local.json` hold, kept in step with them.
@@ -227,7 +228,9 @@ pub struct StateView {
     pub groups: Vec<Group>,
     pub order: Vec<String>,
     pub autostart: bool,
-    /// Extra room next to the tray, in DIPs.
+    /// Which end of the taskbar the strip sits at.
+    pub side: Side,
+    /// Extra room at that end, in DIPs.
     pub edge_offset: u32,
     pub version: String,
     pub log_folder: String,
@@ -370,7 +373,7 @@ impl AppState {
         logbook: LogBook,
         autostart: Arc<dyn Autostart + Send + Sync>,
         data_dir: PathBuf,
-        on_edge_offset: OnEdgeOffset,
+        on_place: OnPlace,
     ) -> AppState {
         AppState {
             sched,
@@ -396,7 +399,7 @@ impl AppState {
                 }
             }),
             prefs_lock: Mutex::new(()),
-            on_edge_offset,
+            on_place,
             data_dir,
         }
     }
@@ -579,6 +582,7 @@ impl AppState {
             })
             .collect();
 
+        let place = prefs::load(&self.prefs_file()).map_or_else(Place::default, |p| p.place());
         Ok(StateView {
             widgets,
             missing_local,
@@ -586,7 +590,8 @@ impl AppState {
             groups: data.groups,
             order: data.order,
             autostart: self.autostart.enabled(),
-            edge_offset: prefs::load(&self.prefs_file()).map_or(0, |p| p.edge_offset),
+            side: place.side,
+            edge_offset: place.offset,
             version: env!("CARGO_PKG_VERSION").to_string(),
             log_folder: self.log_folder().display().to_string(),
         })
@@ -825,21 +830,30 @@ impl AppState {
         })?;
         let guard = self.lock_prefs();
         let saved = self.edit_prefs(&guard, |p| p.autostart = on);
-        saved.map_err(|_| {
+        saved.map(|_| ()).map_err(|_| {
             CommandError::new("Start with Windows changed, but the choice could not be saved")
         })
     }
 
-    /// Saves the extra room next to the tray and moves the strip.
+    /// Saves the end of the taskbar the strip sits at and moves it there.
+    pub fn set_side(&self, side: Side) -> CommandResult<()> {
+        self.save_place(|p| p.side = side)
+    }
+
+    /// Saves the extra room at the strip's end and moves the strip.
     pub fn set_edge_offset(&self, dip: u32) -> CommandResult<()> {
         if dip > prefs::EDGE_OFFSET_MAX {
             return Err(CommandError::new("Use a whole number from 0 to 2000"));
         }
+        self.save_place(|p| p.edge_offset = dip)
+    }
+
+    fn save_place(&self, change: impl FnOnce(&mut AppPrefs)) -> CommandResult<()> {
         // Held until the strip is told, so it hears the last saved value last.
         let guard = self.lock_prefs();
-        self.edit_prefs(&guard, |p| p.edge_offset = dip)
-            .map_err(|_| CommandError::new("Cannot save the space next to the tray"))?;
-        (self.on_edge_offset)(dip);
+        let saved = self.edit_prefs(&guard, change);
+        let prefs = saved.map_err(|_| CommandError::new("Cannot save the position"))?;
+        (self.on_place)(prefs.place());
         Ok(())
     }
 
@@ -847,20 +861,20 @@ impl AppState {
         self.prefs_lock.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Changes `app.json` and keeps every other preference in it.
+    /// Changes `app.json` and keeps every other preference in it. Returns
+    /// what was saved.
     fn edit_prefs(
         &self,
         _guard: &MutexGuard<'_, ()>,
         change: impl FnOnce(&mut AppPrefs),
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<AppPrefs> {
         let path = self.prefs_file();
-        let mut prefs = prefs::load(&path).unwrap_or_else(|| AppPrefs {
-            autostart: self.autostart.enabled(),
-            edge_offset: 0,
-        });
+        let mut prefs =
+            prefs::load(&path).unwrap_or_else(|| AppPrefs::new(self.autostart.enabled()));
         change(&mut prefs);
         prefs::save(&path, &prefs)
-            .inspect_err(|e| log::warn!("cannot save {}: {e}", path.display()))
+            .inspect_err(|e| log::warn!("cannot save {}: {e}", path.display()))?;
+        Ok(prefs)
     }
 
     /// Reads a folder's `widget.json` and checks it could be installed.
@@ -1270,6 +1284,11 @@ pub mod ipc {
     }
 
     #[tauri::command(async)]
+    pub fn set_side(state: State<'_, AppState>, side: Side) -> CommandResult<()> {
+        state.set_side(side)
+    }
+
+    #[tauri::command(async)]
     pub fn set_edge_offset(state: State<'_, AppState>, dip: u32) -> CommandResult<()> {
         state.set_edge_offset(dip)
     }
@@ -1376,8 +1395,8 @@ mod tests {
     struct Rig {
         state: AppState,
         autostart: Arc<FakeAutostart>,
-        /// Every tray offset the strip was told about.
-        offsets: Arc<Mutex<Vec<u32>>>,
+        /// Every place the strip was told about.
+        places: Arc<Mutex<Vec<Place>>>,
         dir: tempfile::TempDir,
     }
 
@@ -1425,20 +1444,20 @@ mod tests {
             );
             let logbook = sched.logbook();
             let autostart = Arc::new(FakeAutostart::default());
-            let offsets: Arc<Mutex<Vec<u32>>> = Arc::default();
-            let told = offsets.clone();
+            let places: Arc<Mutex<Vec<Place>>> = Arc::default();
+            let told = places.clone();
             let state = AppState::new(
                 sched,
                 secrets,
                 logbook,
                 autostart.clone(),
                 dir.path().to_path_buf(),
-                Box::new(move |dip| told.lock().unwrap().push(dip)),
+                Box::new(move |place| told.lock().unwrap().push(place)),
             );
             Rig {
                 state,
                 autostart,
-                offsets,
+                places,
                 dir,
             }
         }
@@ -1778,8 +1797,26 @@ mod tests {
     async fn edge_offset_is_saved_applied_and_survives_autostart() {
         let rig = Rig::start();
         rig.state.set_edge_offset(120).unwrap();
-        assert_eq!(*rig.offsets.lock().unwrap(), [120]);
+        let place = Place {
+            side: Side::Tray,
+            offset: 120,
+        };
+        assert_eq!(*rig.places.lock().unwrap(), [place]);
         rig.state.set_autostart(false).unwrap();
+        assert_eq!(rig.state.get_state().unwrap().edge_offset, 120);
+    }
+
+    #[tokio::test]
+    async fn side_is_saved_applied_and_keeps_the_offset() {
+        let rig = Rig::start();
+        rig.state.set_edge_offset(120).unwrap();
+        rig.state.set_side(Side::Left).unwrap();
+        let place = Place {
+            side: Side::Left,
+            offset: 120,
+        };
+        assert_eq!(rig.places.lock().unwrap().last(), Some(&place));
+        assert_eq!(rig.state.get_state().unwrap().side, Side::Left);
         assert_eq!(rig.state.get_state().unwrap().edge_offset, 120);
     }
 
@@ -1796,7 +1833,7 @@ mod tests {
     async fn edge_offset_over_the_maximum_is_refused() {
         let rig = Rig::start();
         assert!(rig.state.set_edge_offset(2001).is_err());
-        assert!(rig.offsets.lock().unwrap().is_empty());
+        assert!(rig.places.lock().unwrap().is_empty());
         assert_eq!(rig.state.get_state().unwrap().edge_offset, 0);
     }
 

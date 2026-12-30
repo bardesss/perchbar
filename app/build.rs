@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "refresh_now",
     "get_logs",
     "set_autostart",
+    "set_side",
     "set_edge_offset",
     "open_log_folder",
     "inspect_folder",
