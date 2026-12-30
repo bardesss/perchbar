@@ -1,10 +1,13 @@
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { svelteTesting } from "@testing-library/svelte/vite";
 
 // Built into ui/dist, which the Rust build embeds. Tauri serves it from its
 // own protocol, so asset paths stay relative.
 export default defineConfig({
-  plugins: [svelte()],
+  // svelteTesting only acts under vitest. A test that mounts a component
+  // starts with `// @vitest-environment jsdom`.
+  plugins: [svelte(), svelteTesting()],
   base: "./",
   clearScreen: false,
   build: {
