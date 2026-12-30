@@ -42,7 +42,11 @@ macro_rules! template {
 }
 
 /// The templates shipped with Perchbar, from the repo's `widgets/` folder.
-pub const BUNDLED: &[Template] = &[template!("bitcoin-price"), template!("world-clock")];
+pub const BUNDLED: &[Template] = &[
+    template!("bitcoin-price"),
+    template!("world-clock"),
+    template!("rotating-prices"),
+];
 
 /// Widgets a first run starts with, in strip order.
 const FIRST_RUN: &[&str] = &["bitcoin-price", "world-clock"];
@@ -353,7 +357,10 @@ mod tests {
         std::fs::create_dir_all(widgets.join("world-clock")).unwrap();
         std::fs::write(widgets.join("world-clock").join("widget.js"), "mine").unwrap();
 
-        assert_eq!(install_bundled(&widgets).unwrap(), ["bitcoin-price"]);
+        assert_eq!(
+            install_bundled(&widgets).unwrap(),
+            ["bitcoin-price", "rotating-prices"]
+        );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
         assert_eq!(
             std::fs::read_to_string(widgets.join("world-clock").join("widget.js")).unwrap(),
@@ -378,7 +385,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A file where the partial folder goes: removing it as a folder fails.
         std::fs::write(dir.path().join(".bitcoin-price.partial"), "x").unwrap();
-        assert_eq!(install_bundled(dir.path()).unwrap(), ["world-clock"]);
+        assert_eq!(
+            install_bundled(dir.path()).unwrap(),
+            ["world-clock", "rotating-prices"]
+        );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
         assert!(!dir.path().join("bitcoin-price").exists());
     }
@@ -401,7 +411,7 @@ mod tests {
         .unwrap();
         let mut ids: Vec<String> = load_widgets(dir.path()).into_keys().collect();
         ids.sort();
-        assert_eq!(ids, ["bitcoin-price", "world-clock"]);
+        assert_eq!(ids, ["bitcoin-price", "rotating-prices", "world-clock"]);
     }
 
     #[test]
