@@ -326,6 +326,8 @@ fn summary(rects: &[(RECT, bool)], taskbar: &RECT, tray_left: i32) -> Option<But
                 && r.left >= taskbar.left
                 && r.right <= taskbar.right
                 && r.left < tray_left
+                && r.top < taskbar.bottom
+                && r.bottom > taskbar.top
         })
         .collect();
     let start = buttons.iter().find(|(_, is_start)| *is_start);

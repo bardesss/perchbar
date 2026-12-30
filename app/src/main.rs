@@ -52,8 +52,13 @@ fn join_for(t: JoinHandle<()>, timeout: Duration) {
 fn main() {
     if !first_instance() {
         // Started again: the user is looking for it, and the strip may be
-        // hidden for lack of room.
-        strip::open_running_settings();
+        // hidden for lack of room. The first one may still be starting up.
+        for _ in 0..50 {
+            if strip::open_running_settings() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         return;
     }
     if let Err(e) = logger::init(&paths::log_file()) {

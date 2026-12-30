@@ -92,6 +92,15 @@
     if (draft === typed) draft = null;
   }
 
+  async function quit() {
+    error = null;
+    try {
+      await quitApp();
+    } catch (err) {
+      error = (err as CommandError).message;
+    }
+  }
+
   async function openFolder() {
     error = null;
     try {
@@ -157,9 +166,9 @@
   {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
   <div class="row">
     <span class="muted">{version ? `Version ${version}` : ""}</span>
-    <span>
+    <span class="buttons">
       <button type="button" class="btn subtle" onclick={openFolder}>Open log folder</button>
-      <button type="button" class="btn subtle" onclick={() => void quitApp()}>Quit Perchbar</button>
+      <button type="button" class="btn subtle" onclick={quit}>Quit Perchbar</button>
     </span>
   </div>
 </section>
@@ -188,7 +197,16 @@
   }
 
   .side {
+    flex: 0 1 auto;
     width: auto;
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .offset {

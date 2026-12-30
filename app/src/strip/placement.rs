@@ -277,7 +277,7 @@ pub fn same_row(a: &TaskbarInfo, b: &TaskbarInfo) -> bool {
 /// True when the taskbar went to another edge of the screen between two
 /// readings. Auto-hide moves it by less than its own thickness.
 pub fn changed_edge(a: &TaskbarInfo, b: &TaskbarInfo) -> bool {
-    a.vertical != b.vertical && a.dpi != b.dpi
+    a.vertical != b.vertical || (a.taskbar.top - b.taskbar.top).abs() > a.height()
 }
 
 /// Conservative guess when no UI Automation result is available yet:

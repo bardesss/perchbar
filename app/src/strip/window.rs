@@ -518,6 +518,11 @@ impl State {
             (Some(a), Some(b)) => !placement::same_row(a, b),
             _ => true,
         };
+        if let (Some(a), Some(b)) = (&self.info, &info) {
+            if placement::changed_edge(a, b) {
+                self.forget_pointer();
+            }
+        }
         self.info = info;
         log::debug!("taskbar: {:?}", self.info);
         if let Some(i) = info {
@@ -715,10 +720,7 @@ impl State {
         if self.limits != Some(limits) {
             log::debug!("the strip may use {}..{}", limits.left, limits.right);
             if self.limits.is_some_and(|l| l.side != limits.side) {
-                // The strip leaves from under the pointer.
-                self.hover = None;
-                self.update_pause();
-                self.hide_tooltip();
+                self.forget_pointer();
             }
             self.limits = Some(limits);
         }
@@ -1103,6 +1105,13 @@ impl State {
     fn hit(&self, at: (i32, i32)) -> Option<Hit> {
         let scale = self.info.map_or(1.0, |i| i.scale());
         layout::hit_test(&self.layout, self.along(at) as f32 / scale)
+    }
+
+    /// The strip leaves from under the pointer.
+    fn forget_pointer(&mut self) {
+        self.hover = None;
+        self.update_pause();
+        self.hide_tooltip();
     }
 
     fn set_hover(&mut self, hover: Option<String>) {
@@ -1536,7 +1545,7 @@ fn tooltip_pos(cx: i32, strip: RECT, w: i32, h: i32, gap: i32, work: RECT) -> (i
 fn tooltip_beside(slot: RECT, w: i32, h: i32, gap: i32, work: RECT) -> (i32, i32) {
     let cy = slot.top + (slot.bottom - slot.top) / 2;
     let y = (cy - h / 2).min(work.bottom - h).max(work.top);
-    let x = if slot.left > work.right {
+    let x = if slot.left - work.left < work.right - slot.right {
         slot.right + gap
     } else {
         slot.left - gap - w

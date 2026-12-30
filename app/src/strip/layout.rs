@@ -84,7 +84,7 @@ impl Metrics {
     /// The width of the column the slots are stacked in, on a vertical
     /// taskbar.
     pub fn column(&self) -> Option<f32> {
-        None
+        self.vertical.then_some(self.height_dip)
     }
 }
 
@@ -618,7 +618,7 @@ pub enum Edge {
 
 /// True for a taskbar on the left or right edge of the screen.
 pub fn is_vertical(taskbar: &RECT) -> bool {
-    taskbar.bottom < taskbar.top
+    taskbar.bottom - taskbar.top > taskbar.right - taskbar.left
 }
 
 /// The edge of `monitor` that `taskbar` is closer to.
@@ -682,7 +682,8 @@ pub fn flyout_geometry(
     // left edge wins when the flyout is wider than the work area).
     let left = match taskbar_edge {
         Edge::Top | Edge::Bottom => anchor.right - w,
-        Edge::Left | Edge::Right => anchor.right - w,
+        Edge::Left => anchor.right + gap,
+        Edge::Right => anchor.left - gap - w,
     };
     let left = left.min(work.right - w).max(work.left);
     let top = match taskbar_edge {
