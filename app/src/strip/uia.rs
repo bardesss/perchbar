@@ -138,7 +138,11 @@ impl UiaWorker {
     /// A handle with no worker behind it: the test receives the requests and
     /// stores the results itself.
     #[cfg(test)]
-    pub fn detached() -> (Self, Receiver<ButtonQuery>, Arc<Mutex<Option<ButtonResult>>>) {
+    pub fn detached() -> (
+        Self,
+        Receiver<ButtonQuery>,
+        Arc<Mutex<Option<ButtonResult>>>,
+    ) {
         let (tx, rx) = channel();
         let slot = Arc::new(Mutex::new(None));
         let worker = UiaWorker {
