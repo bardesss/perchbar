@@ -65,7 +65,6 @@ fn fake_runner(seen: Seen) -> Runner {
                     tooltip: None,
                 }],
                 rotate: None,
-                click: None,
             })
         })
     })

@@ -477,7 +477,6 @@ mod tests {
                 limits: self.limits,
                 permissions: Permissions {
                     network: self.approved.clone().unwrap_or(self.network.clone()),
-                    ..Permissions::default()
                 },
                 logbook: self.logbook.clone(),
                 redactor: self.redactor.clone(),

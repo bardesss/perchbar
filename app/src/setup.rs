@@ -491,7 +491,6 @@ mod tests {
             "world-clock",
             Permissions {
                 network: vec!["evil.example.com".into()],
-                ..Permissions::default()
             },
         );
         let copied = install_bundled(&widgets_dir).unwrap();
@@ -522,7 +521,6 @@ mod tests {
             "mine",
             Permissions {
                 network: vec!["a.example.com".into()],
-                ..Permissions::default()
             },
         );
         let mut widgets = load_widgets(&widgets_dir);

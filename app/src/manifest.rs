@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::Path;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 /// Lowest allowed refresh interval in seconds; smaller values are raised.
@@ -59,14 +60,31 @@ pub struct SettingField {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "PermissionsJson")]
 pub struct Permissions {
-    #[serde(default)]
     pub network: Vec<String>,
+}
+
+/// `Permissions` as read from a `widget.json` or `approvals.json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionsJson {
     #[serde(default)]
-    pub files: Vec<String>,
-    #[serde(default)]
-    pub sources: Vec<String>,
+    network: Vec<String>,
+    /// Perchbar 0.4.0 and older knew `files` and `sources`, which never gave
+    /// a widget anything. They are ignored, so old files still load.
+    #[serde(default, rename = "files")]
+    _files: IgnoredAny,
+    #[serde(default, rename = "sources")]
+    _sources: IgnoredAny,
+}
+
+impl From<PermissionsJson> for Permissions {
+    fn from(json: PermissionsJson) -> Permissions {
+        Permissions {
+            network: json.network,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,7 +277,27 @@ mod tests {
         assert_eq!(m.id, "btc");
         assert_eq!(m.refresh, 60);
         assert_eq!(m.permissions.network, vec!["api.coinbase.com"]);
-        assert!(m.permissions.files.is_empty());
+    }
+
+    #[test]
+    fn old_files_and_sources_are_ignored() {
+        let mut j = base();
+        j["permissions"] = json!({
+            "network": ["a.com"], "files": ["C:\\x.txt"], "sources": ["battery"]
+        });
+        let m = load(fixture(j, true).path()).unwrap();
+        assert_eq!(m.permissions.network, ["a.com"]);
+        assert_eq!(
+            serde_json::to_value(&m.permissions).unwrap(),
+            json!({"network": ["a.com"]})
+        );
+        // Any other unknown field is still an error.
+        let mut j = base();
+        j["permissions"] = json!({"netwrok": ["a.com"]});
+        assert!(matches!(
+            load(fixture(j, true).path()),
+            Err(ManifestError::Json(_))
+        ));
     }
 
     #[test]

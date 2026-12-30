@@ -68,7 +68,6 @@ fn out(frames: Vec<Vec<Block>>) -> Output {
             })
             .collect(),
         rotate: None,
-        click: None,
     }
 }
 

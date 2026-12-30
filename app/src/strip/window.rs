@@ -2220,7 +2220,6 @@ mod tests {
                 })
                 .collect(),
             rotate: None,
-            click: None,
         }
     }
 

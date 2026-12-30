@@ -1,5 +1,5 @@
 {
-  "$schema": "https://perchbar.dev/schema/widget.schema.json",
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
   "id": "bitcoin-price",
   "name": "Bitcoin Price",
   "description": "Spot price of a crypto coin from Coinbase, with a short history.",

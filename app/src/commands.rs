@@ -1536,7 +1536,6 @@ mod tests {
                 tooltip: None,
             }],
             rotate: None,
-            click: None,
         }
     }
 
@@ -2250,7 +2249,6 @@ mod tests {
     fn network(hosts: &[&str]) -> Permissions {
         Permissions {
             network: hosts.iter().map(|h| h.to_string()).collect(),
-            ..Permissions::default()
         }
     }
 
@@ -2780,7 +2778,6 @@ mod tests {
                 tooltip: None,
             }],
             rotate: None,
-            click: None,
         };
         let v = StatusView::from_state(&SlotState::Ok(stacked));
         assert_eq!(v.text.as_deref(), Some("50%"));
