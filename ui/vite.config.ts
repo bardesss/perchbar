@@ -11,7 +11,9 @@ export default defineConfig({
   base: "./",
   clearScreen: false,
   // What's new shows the changelog, the one file from outside this folder.
-  server: { fs: { allow: [".", "../CHANGELOG.md"] } },
+  // Vite checks the path with and without `?raw`. Vitest only allows the one
+  // without when it reads the importer from its cache, so both are listed.
+  server: { fs: { allow: [".", "../CHANGELOG.md", "../CHANGELOG.md?raw"] } },
   build: {
     outDir: "dist",
     emptyOutDir: true,
