@@ -3,7 +3,7 @@
 
 use semver::Version;
 
-use crate::update::state::{Installing, UpdateState};
+use crate::update::state::{FailedDownloads, Installing, UpdateState};
 
 pub const DAY: i64 = 86_400;
 /// The wait after a first failed check.
@@ -12,6 +12,9 @@ pub const RETRY: i64 = 3_600;
 pub const IDLE_SECS: u64 = 600;
 /// Automatic tries per version.
 pub const MAX_TRIES: usize = 2;
+/// After this many failed automatic downloads of a version, the user is told
+/// that it is there.
+pub const TELL_AFTER_DOWNLOADS: u32 = 3;
 
 /// By semver precedence. An unreadable version is never newer.
 pub fn is_newer(version: &str, current: &str) -> bool {
@@ -99,9 +102,31 @@ pub fn record_try(s: &mut UpdateState, version: &str, now: i64, by_hand: bool) {
     s.tries.push(now);
 }
 
+/// Notes that `version` could not be downloaded. Only automatic downloads
+/// count.
+pub fn record_failed_download(s: &mut UpdateState, version: &str, now: i64, by_hand: bool) {
+    s.download_failed_at = Some(now);
+    if !by_hand {
+        s.failed_downloads = Some(FailedDownloads {
+            version: version.to_string(),
+            count: failed_downloads(s, version).saturating_add(1),
+        });
+    }
+}
+
+fn failed_downloads(s: &UpdateState, version: &str) -> u32 {
+    let failed = s.failed_downloads.as_ref();
+    failed
+        .filter(|f| f.version == version)
+        .map_or(0, |f| f.count)
+}
+
 /// Each version is announced once, and not at all when it installs by itself.
+/// One that keeps failing to download counts as one that does not.
 pub fn should_announce(s: &UpdateState, version: &str, auto: bool) -> bool {
-    (!auto || out_of_tries(s, version)) && s.announced.as_deref() != Some(version)
+    let installs_by_itself =
+        auto && !out_of_tries(s, version) && failed_downloads(s, version) < TELL_AFTER_DOWNLOADS;
+    !installs_by_itself && s.announced.as_deref() != Some(version)
 }
 
 /// What became of the install that was running at the last exit.
@@ -363,6 +388,30 @@ mod tests {
         record_try(&mut st, "0.5.0", T + DAY, false);
         assert!(should_announce(&st, "0.5.0", true), "no try is left");
         assert!(!should_announce(&st, "0.5.1", true));
+    }
+
+    #[test]
+    fn a_version_that_keeps_failing_to_download_is_announced() {
+        let mut st = s();
+        for _ in 0..2 {
+            record_failed_download(&mut st, "0.5.0", T, false);
+            record_failed_download(&mut st, "0.5.0", T, true);
+        }
+        assert_eq!(st.download_failed_at, Some(T));
+        assert!(
+            !should_announce(&st, "0.5.0", true),
+            "by hand does not count"
+        );
+        record_failed_download(&mut st, "0.5.0", T, false);
+        assert!(should_announce(&st, "0.5.0", true));
+        assert!(may_try(&st, "0.5.0", T), "it goes on trying");
+        assert!(!should_announce(&st, "0.6.0", true));
+        for _ in 0..2 {
+            record_failed_download(&mut st, "0.6.0", T, false);
+        }
+        assert!(!should_announce(&st, "0.6.0", true), "a count of its own");
+        record_failed_download(&mut st, "0.6.0", T, false);
+        assert!(should_announce(&st, "0.6.0", true));
     }
 
     #[test]

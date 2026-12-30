@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -16,7 +16,7 @@ pub struct UpdateState {
     pub failed_checks: u32,
     pub found: Option<String>,
     /// What changed in `found`, as in `CHANGELOG.md`.
-    #[serde(deserialize_with = "lenient_text")]
+    #[serde(deserialize_with = "lenient")]
     pub found_notes: Option<String>,
     pub announced: Option<String>,
     pub tries_version: Option<String>,
@@ -24,7 +24,16 @@ pub struct UpdateState {
     pub tries: Vec<i64>,
     pub installing: Option<Installing>,
     pub download_failed_at: Option<i64>,
+    #[serde(deserialize_with = "lenient")]
+    pub failed_downloads: Option<FailedDownloads>,
     pub last_error: Option<String>,
+}
+
+/// How often `version` could not be downloaded automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedDownloads {
+    pub version: String,
+    pub count: u32,
 }
 
 /// An install that was started and not yet seen to have worked or failed.
@@ -35,11 +44,15 @@ pub struct Installing {
     pub by_hand: bool,
 }
 
-/// Anything but text counts as none, so bad notes do not reset the rest: that
-/// holds the tries, which keep Perchbar from installing again and again.
-fn lenient_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+/// A bad value counts as none, so it does not reset the rest: that holds the
+/// tries, which keep Perchbar from installing again and again.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
     let v = serde_json::Value::deserialize(d)?;
-    Ok(v.as_str().map(str::to_string))
+    Ok(serde_json::from_value(v).ok())
 }
 
 /// Reads `update.json`. A missing or damaged file is an empty state. One that
@@ -97,6 +110,18 @@ mod tests {
             std::fs::write(&path, json).unwrap();
             let got = load(&path).unwrap();
             assert_eq!((got.tries, got.found_notes), (vec![1], None), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_count_of_failed_downloads_does_not_reset_the_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        for bad in ["5", "null", "{}", r#"{"version":"0.5.0","count":-1}"#] {
+            let json = format!(r#"{{"tries":[1],"failedDownloads":{bad}}}"#);
+            std::fs::write(&path, json).unwrap();
+            let got = load(&path).unwrap();
+            assert_eq!((got.tries, got.failed_downloads), (vec![1], None), "{bad}");
         }
     }
 
@@ -159,6 +184,10 @@ mod tests {
                 by_hand: true,
             }),
             download_failed_at: Some(6),
+            failed_downloads: Some(FailedDownloads {
+                version: "0.5.0".into(),
+                count: 2,
+            }),
             last_error: Some("no".into()),
         };
         save(&path, &state).unwrap();

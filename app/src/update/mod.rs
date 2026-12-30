@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -21,6 +22,11 @@ use crate::display::truncate_chars;
 
 /// What the user reads when an install did not get far enough to say more.
 const INSTALL_FAILED: &str = "The update could not be installed";
+
+/// How often, and after which wait, an `update.json` that is in use is read
+/// again.
+const READ_AGAIN: u32 = 5;
+const READ_WAIT: Duration = Duration::from_millis(200);
 
 /// The error is text for the user.
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -244,6 +250,7 @@ impl UpdateService {
     /// launch.
     pub async fn start(&self) {
         let mut memory = self.memory.lock().await;
+        self.read_again(&mut memory).await;
         let outcome = policy::on_start(&mut memory.state, &self.current);
         let gave_up = match &outcome {
             StartOutcome::Failed {
@@ -253,9 +260,6 @@ impl UpdateService {
             } => Some(version.clone()),
             _ => None,
         };
-        if gave_up.is_some() {
-            memory.state.announced = gave_up.clone();
-        }
         // Before anything else: the outcome is reported only once.
         self.save(&mut memory);
         match &outcome {
@@ -275,7 +279,7 @@ impl UpdateService {
             self.env.notify(Notice::Updated(self.current.clone()));
         }
         if let Some(version) = gave_up {
-            self.env.notify(Notice::GaveUp(version));
+            self.announce(&mut memory, version, Notice::GaveUp);
         }
         if matches!(outcome, StartOutcome::Failed { by_hand: true, .. }) {
             self.env.open_settings();
@@ -422,9 +426,14 @@ impl UpdateService {
             match self.backend.download(&progress).await {
                 Ok(bytes) => bytes,
                 Err(message) => {
-                    memory.state.download_failed_at = Some(self.env.now());
+                    let now = self.env.now();
+                    policy::record_failed_download(&mut memory.state, &version, now, by_hand);
                     self.save(memory);
-                    return failed(message);
+                    failed(message);
+                    if !by_hand && policy::should_announce(&memory.state, &version, true) {
+                        self.announce(memory, version.clone(), Notice::Available);
+                    }
+                    return;
                 }
             }
         };
@@ -451,13 +460,10 @@ impl UpdateService {
             memory.state.installing = None;
             memory.state.last_error = Some(message.clone());
             let gave_up = !by_hand && policy::out_of_tries(&memory.state, &version);
-            if gave_up {
-                memory.state.announced = Some(version.clone());
-            }
             self.save(memory);
             failed(message);
             if gave_up {
-                self.env.notify(Notice::GaveUp(version.clone()));
+                self.announce(memory, version.clone(), Notice::GaveUp);
             }
         }
     }
@@ -520,7 +526,7 @@ impl UpdateService {
         if by_hand || found.is_none() || found != s.found {
             s.last_error = None;
         }
-        if by_hand && found.is_some() {
+        if by_hand && found.is_some() && self.env.may_act_alone() {
             s.announced = found.clone();
         }
         s.found = found.clone();
@@ -539,10 +545,38 @@ impl UpdateService {
         let Some(version) = found else { return };
         let auto = self.automatic(memory);
         if policy::should_announce(&memory.state, &version, auto) {
-            memory.state.announced = Some(version.clone());
-            // Saved first, so a crash cannot repeat the notice.
-            self.save(memory);
-            self.env.notify(Notice::Available(version));
+            self.announce(memory, version, Notice::Available);
+        }
+    }
+
+    /// Tells the user about `version`, and remembers that. A Perchbar that may
+    /// not leaves it to the installed one, which has the same `update.json`.
+    fn announce(&self, memory: &mut Memory, version: String, notice: fn(String) -> Notice) {
+        if !self.env.may_act_alone() {
+            return;
+        }
+        memory.state.announced = Some(version.clone());
+        // Saved first, so a crash cannot repeat the notice.
+        self.save(memory);
+        self.env.notify(notice(version));
+    }
+
+    /// Another program, such as a virus scanner, can hold `update.json` for a
+    /// moment.
+    async fn read_again(&self, memory: &mut Memory) {
+        for _ in 0..READ_AGAIN {
+            if memory.readable {
+                return;
+            }
+            tokio::time::sleep(READ_WAIT).await;
+            if let Ok(state) = state::load(&self.state_path) {
+                memory.state = state;
+                memory.readable = true;
+                memory.saved = true;
+            }
+        }
+        if !memory.readable {
+            log::warn!("left {} alone in this run", self.state_path.display());
         }
     }
 
@@ -1391,22 +1425,102 @@ mod tests {
         assert_eq!(rig.checks(), 1);
     }
 
+    /// The daily check finds `version`, and its download fails.
+    async fn failed_day(rig: &Rig, version: &str) {
+        *rig.backend.download_error.lock().unwrap() = Some("The download failed".into());
+        let answers = [found(version), found(version)];
+        rig.backend.answers.lock().unwrap().extend(answers);
+        rig.a_day_later();
+        let before = rig.downloads();
+        rig.service.tick().await;
+        rig.service.tick().await;
+        assert_eq!(rig.downloads(), before + 1);
+    }
+
     #[tokio::test]
-    async fn an_unreadable_state_is_left_alone() {
+    async fn the_third_failed_download_is_told_once() {
+        let rig = automatic([]);
+        failed_day(&rig, "0.5.0").await;
+        failed_day(&rig, "0.5.0").await;
+        assert!(rig.notices().is_empty());
+
+        // The count survives a restart.
+        let saved = rig.saved();
+        let now = rig.env.now.load(Ordering::SeqCst);
+        let rig = automatic_with([], |s| *s = saved);
+        rig.env.now.store(now, Ordering::SeqCst);
+        rig.service.start().await;
+        assert_eq!(rig.downloads(), 0);
+        failed_day(&rig, "0.5.0").await;
+        let told = [Notice::Available("0.5.0".into())];
+        assert_eq!(rig.notices(), told);
+        assert_eq!(rig.saved().announced.as_deref(), Some("0.5.0"));
+        failed_day(&rig, "0.5.0").await;
+        assert_eq!(rig.notices(), told, "but it was tried again");
+        failed_day(&rig, "0.6.0").await;
+        failed_day(&rig, "0.6.0").await;
+        assert_eq!(rig.notices(), told, "another version starts again");
+    }
+
+    #[tokio::test]
+    async fn a_perchbar_that_may_not_notify_leaves_the_notice_to_the_installed_one() {
+        let rig = automatic_with([found("0.5.0"), found("0.5.0")], |s| {
+            tries(&[T - 2 * DAY])(s);
+            policy::record_try(s, "0.5.0", T - DAY, false);
+        });
+        rig.env.acts_alone.store(false, Ordering::SeqCst);
+        rig.service.start().await;
+        rig.a_day_later();
+        rig.service.tick().await;
+        rig.service.check_now().await;
+        assert_eq!(rig.checks(), 2);
+        assert!(rig.notices().is_empty());
+        assert_eq!(rig.saved().announced, None);
+    }
+
+    /// Automatic, with an `update.json` that is in use.
+    fn in_use(before: &UpdateState) -> (Rig, std::fs::File) {
         use std::os::windows::fs::OpenOptionsExt;
-        let mut before = UpdateState::default();
-        tries(&[T - DAY])(&mut before);
         let mut busy = None;
         let answers = [found("0.5.0"), found("0.5.0"), found("0.5.0")];
         let rig = Rig::build(answers, None, |path| {
-            state::save(path, &before).unwrap();
+            state::save(path, before).unwrap();
             let mut open = std::fs::File::options();
             busy = Some(open.read(true).share_mode(0).open(path).unwrap());
         });
         rig.env.auto_update.store(true, Ordering::SeqCst);
-        // Free again before the first save.
-        drop(busy);
+        (rig, busy.unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_state_that_is_in_use_for_a_moment_is_read() {
+        let mut before = UpdateState {
+            found: Some("0.5.0".into()),
+            ..UpdateState::default()
+        };
+        tries(&[T - 60])(&mut before);
+        let (rig, busy) = in_use(&before);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            drop(busy);
+        });
         rig.service.start().await;
+        assert_eq!(rig.service.view().version.as_deref(), Some("0.5.0"));
+        assert_eq!(rig.checks(), 0, "the try counts");
+        // And it is written again.
+        rig.service.tick().await;
+        assert_eq!(rig.saved().last_check, Some(T));
+        assert_eq!(rig.saved().tries, [T - 60]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_state_is_left_alone() {
+        let mut before = UpdateState::default();
+        tries(&[T - DAY])(&mut before);
+        let (rig, busy) = in_use(&before);
+        rig.service.start().await;
+        // Free again, but too late.
+        drop(busy);
         for _ in 0..3 {
             rig.service.tick().await;
         }

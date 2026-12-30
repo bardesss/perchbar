@@ -35,7 +35,7 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 
 - your widgets, their settings and their order, and the settings of Perchbar itself
 - what each widget remembers, such as the last prices
-- when Perchbar last looked for a new version, what it found and the release notes of that version, the version it is installing, when a download last failed and why the last installation failed, and when it tried to install a version automatically, in `update.json`
+- when Perchbar last looked for a new version, what it found and the release notes of that version, the version it is installing, when a download last failed, how often automatic downloads of a version failed, why the last installation failed, and when it tried to install a version automatically, in `update.json`
 - what you approved for each widget, and the location of widget folders you added yourself
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
 - a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
@@ -44,7 +44,7 @@ The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.
 
 When a new version is installed, its installer and a temporary copy of Perchbar are put in your temp folder (`%TEMP%`). Perchbar deletes them when it starts and once more 10 minutes later. It leaves a folder alone if anything else is in it.
 
-Perchbar can show a Windows notification with the version number when the daily check finds a new version that it will not install automatically, after an update, and when it gives up on installing one automatically. Windows keeps notifications in its own list.
+Perchbar can show a Windows notification with the version number when the daily check finds a new version that it will not install automatically, when automatic downloads of a version keep failing, after an update, and when it gives up on installing one automatically. Windows keeps notifications in its own list.
 
 If **Start with Windows** is on, Windows also keeps an entry that starts Perchbar when you sign in.
 
