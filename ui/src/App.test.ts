@@ -222,3 +222,39 @@ test("a version found while What's new is open appears in it", async () => {
   expect(screen.getAllByRole("heading", { level: 3 })[0].textContent).toBe("0.5.0");
   expect(document.activeElement).toBe(button);
 });
+
+test("a widget opened from What's new starts at its top", async () => {
+  const { user } = await openNews();
+  const main = screen.getByRole("main");
+  main.scrollTop = 200;
+  await user.click(await row(/^Clock 2/));
+  await waitFor(() => expect(main.scrollTop).toBe(0));
+});
+
+test("What's new that comes back after a failed read leaves the focus alone", async () => {
+  let fail = false;
+  await mount(() => {
+    if (fail) throw { message: "No state" };
+    return withWidgets(["a"]);
+  });
+  const user = userEvent.setup();
+  await user.click(await row(/^What's new$/));
+  const field = screen.getByLabelText("Extra space at the edge");
+  field.focus();
+  fail = true;
+  await emit("perchbar://state-changed");
+  await screen.findByText("No state");
+  fail = false;
+  await emit("perchbar://state-changed");
+  await waitFor(() => expect(title()).toBeTruthy());
+  expect(document.activeElement).toBe(field);
+});
+
+test("What's new gets the focus each time it is opened", async () => {
+  const { user } = await openNews();
+  await user.click(await row(/^Clock 2/));
+  await user.click(await row(/^What's new$/));
+  expect(document.activeElement).toBe(title());
+  await user.click(await row(/^What's new$/));
+  expect(document.activeElement).toBe(title());
+});

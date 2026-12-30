@@ -16,7 +16,7 @@ The workflow fails if the tag does not match the version in both files.
 A release has these files:
 
 - `Perchbar-<version>-x64-setup.exe` and `Perchbar-<version>-arm64-setup.exe`
-- `latest.json`: the version, and the download link and signature of each installer
+- `latest.json`: the version, the changelog, and the download link and signature of each installer
 - `SHA256SUMS.txt`: the checksums of the installers
 
 The Rust build embeds the settings window from `ui/dist`. The workflow builds it with Node 22 before the Rust steps; for a local build run these first:
@@ -34,7 +34,7 @@ Builds are not code-signed yet, so SmartScreen warns on first run.
 
 ## The update key
 
-The `sign` job of the workflow signs both installers with the update key. Each signature also contains the version of the release. The signatures end up in `latest.json`. The app only uses `latest.json` to see whether there is a new version; it does not download or install one yet, so the signatures are for later. This is separate from code signing and does not affect SmartScreen.
+The `sign` job of the workflow signs both installers with the update key. Each signature also contains the version of the release. The signatures end up in `latest.json`. The app only uses `latest.json` to see whether there is a new version and to show its notes; it does not download or install one yet, so the signatures are for later. This is separate from code signing and does not affect SmartScreen.
 
 - The private key and its password are the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. GitHub does not show them again, so the owner also keeps a backup of both outside GitHub. Never commit them.
 - The public key is `plugins.updater.pubkey` in `app/tauri.conf.json` and is built into the app. The workflow fails if it does not belong to the private key in the secrets.

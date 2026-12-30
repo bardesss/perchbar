@@ -9,15 +9,19 @@
     /** The newer version and its notes, while an update is known. */
     found: string | null;
     notes: string | null;
+    /** Whether the title gets the focus. */
+    takeFocus: () => boolean;
   }
 
-  let { version, found, notes }: Props = $props();
+  let { version, found, notes, takeFocus }: Props = $props();
 
   const releases = $derived(releasesToShow(changelog, version, found, notes));
 
   let title: HTMLElement | undefined = $state();
   // The keyboard and screen readers go on from here.
-  onMount(() => title?.focus());
+  onMount(() => {
+    if (takeFocus()) title?.focus();
+  });
 </script>
 
 <div class="news">
@@ -71,6 +75,7 @@
     font-weight: 600;
     /* It takes the focus, but does nothing. */
     outline: none;
+    box-shadow: none;
   }
 
   header {

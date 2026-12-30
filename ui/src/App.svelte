@@ -33,6 +33,15 @@
    * time it is asked for, so it then starts at the top again.
    */
   let news = $state(0);
+  /** What's new takes the focus when asked for, not after a failed read. */
+  let focusNews = false;
+  let main: HTMLElement | undefined = $state();
+
+  // What takes the place of something else starts at its top.
+  $effect(() => {
+    void [selectedId, news];
+    if (main) main.scrollTop = 0;
+  });
 
   /** Instance ids in strip order, group members in place of their group. */
   const stripInstances = $derived.by(() => {
@@ -84,6 +93,7 @@
 
   function showNews() {
     news++;
+    focusNews = true;
     notice = null;
   }
 
@@ -182,7 +192,7 @@
     {/if}
   </aside>
 
-  <main>
+  <main bind:this={main}>
     {#if notice}<p class="notice field-error" role="alert">{notice}</p>{/if}
     {#if loadError}
       <p class="field-error" role="alert">{loadError}</p>
@@ -194,6 +204,11 @@
           version={view.version}
           found={view.update?.version ?? null}
           notes={view.update?.notes ?? null}
+          takeFocus={() => {
+            const asked = focusNews;
+            focusNews = false;
+            return asked;
+          }}
         />
       {/key}
     {:else if selectedGroup}
