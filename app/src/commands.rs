@@ -28,7 +28,7 @@ use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
 use crate::strip::model::SlotState;
 use crate::strip::placement::{Place, Side};
-use crate::update::{UpdateService, UpdateView};
+use crate::update::{is_installed, UpdateService, UpdateView, Updates};
 use crate::validate::{self, FieldError};
 
 /// What a failed command tells the page. Never holds a secret value.
@@ -1216,6 +1216,32 @@ pub async fn check_for_updates(updates: Option<&UpdateService>) -> CommandResult
     Ok(())
 }
 
+/// Installs the newest version. Returns when nothing was installed; why is in
+/// the state view. Only for a normal run of the installed Perchbar, `exe`: any
+/// other would replace the one the user has.
+pub async fn install_update(
+    how: Updates,
+    exe: Option<&Path>,
+    updates: Option<&UpdateService>,
+) -> CommandResult<()> {
+    let updates = updates.ok_or_else(store_updates)?;
+    match how {
+        Updates::Off => return Err(store_updates()),
+        Updates::OnlyByHand => {
+            return Err(CommandError::new(
+                "Updates cannot be installed in a test run",
+            ))
+        }
+        Updates::Daily if !exe.is_some_and(is_installed) => {
+            return Err(CommandError::new(
+                "Only an installed Perchbar can update itself",
+            ))
+        }
+        Updates::Daily => updates.install_now().await,
+    }
+    Ok(())
+}
+
 fn store_updates() -> CommandError {
     CommandError::new("Updates come from the Microsoft Store")
 }
@@ -1401,6 +1427,13 @@ pub mod ipc {
         app: tauri::AppHandle<R>,
     ) -> CommandResult<()> {
         super::check_for_updates(updates(&app).as_deref()).await
+    }
+
+    #[tauri::command]
+    pub async fn install_update<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CommandResult<()> {
+        let how = app.try_state::<Updates>().map_or(Updates::Off, |s| *s);
+        let exe = std::env::current_exe().ok();
+        super::install_update(how, exe.as_deref(), updates(&app).as_deref()).await
     }
 
     #[tauri::command(async)]
@@ -2071,13 +2104,17 @@ mod tests {
         let message = "Updates come from the Microsoft Store";
         let err = check_for_updates(None).await.unwrap_err();
         assert_eq!(err.message, message);
+        for how in [Updates::Off, Updates::Daily] {
+            let err = install_update(how, None, None).await.unwrap_err();
+            assert_eq!(err.message, message);
+        }
         assert_eq!(open_release_notes(None).unwrap_err().message, message);
     }
 
-    #[tokio::test]
-    async fn release_notes_are_those_of_the_found_version() {
+    /// An update service that finds 0.5.0 and counts its installs.
+    fn update_service(dir: &Path) -> (UpdateService, Arc<AtomicUsize>) {
         use crate::update::{self, Backend, Env, Fut, Notice};
-        struct Found;
+        struct Found(Arc<AtomicUsize>);
         impl Backend for Found {
             fn check(&self) -> Fut<'_, Option<update::Found>> {
                 Box::pin(async {
@@ -2088,9 +2125,10 @@ mod tests {
                 })
             }
             fn download<'a>(&'a self, _: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>> {
-                Box::pin(std::future::pending())
+                Box::pin(async { Ok(Vec::new()) })
             }
             fn install(&self, _: &[u8]) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
         }
@@ -2116,9 +2154,52 @@ mod tests {
             fn open_settings(&self) {}
             fn changed(&self) {}
         }
+        let installs = Arc::new(AtomicUsize::new(0));
+        let updates = UpdateService::new(
+            Arc::new(Found(installs.clone())),
+            Arc::new(Quiet),
+            dir.join("update.json"),
+            "0.4.0",
+        );
+        (updates, installs)
+    }
+
+    #[tokio::test]
+    async fn a_test_run_does_not_install() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("update.json");
-        let updates = UpdateService::new(Arc::new(Found), Arc::new(Quiet), path, "0.4.0");
+        let (updates, installs) = update_service(dir.path());
+        let exe = dir.path().join("perchbar.exe");
+        std::fs::write(dir.path().join("uninstall.exe"), "x").unwrap();
+        let how = Updates::pick(true, false);
+        let install = install_update(how, Some(&exe), Some(&updates));
+        let err = install.await.unwrap_err();
+        assert_eq!(err.message, "Updates cannot be installed in a test run");
+        assert_eq!(installs.load(Ordering::SeqCst), 0);
+
+        let how = Updates::pick(false, false);
+        let install = install_update(how, Some(&exe), Some(&updates));
+        install.await.unwrap();
+        assert_eq!(installs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn only_an_installed_perchbar_updates_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (updates, installs) = update_service(dir.path());
+        let exe = dir.path().join("perchbar.exe");
+        for exe in [Some(exe.as_path()), None] {
+            let install = install_update(Updates::Daily, exe, Some(&updates));
+            let err = install.await.unwrap_err();
+            assert_eq!(err.message, "Only an installed Perchbar can update itself");
+        }
+        assert_eq!(installs.load(Ordering::SeqCst), 0);
+        assert_eq!(updates.view(), UpdateView::default(), "not even a check");
+    }
+
+    #[tokio::test]
+    async fn release_notes_are_those_of_the_found_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let (updates, _) = update_service(dir.path());
         let err = release_notes_url(Some(&updates)).unwrap_err();
         assert_eq!(err.message, "There is no new version");
         check_for_updates(Some(&updates)).await.unwrap();

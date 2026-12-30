@@ -34,7 +34,7 @@ Builds are not code-signed yet, so SmartScreen warns on first run.
 
 ## The update key
 
-The `sign` job of the workflow signs both installers with the update key. Each signature also contains the version of the release. The signatures end up in `latest.json`. The app only uses `latest.json` to see whether there is a new version and to show its notes; it does not download or install one yet, so the signatures are for later. This is separate from code signing and does not affect SmartScreen.
+The `sign` job of the workflow signs both installers with the update key. Each signature also contains the version of the release. The signatures end up in `latest.json`. The app uses `latest.json` to see whether there is a new version and to show its notes, which are not signed. When the user chooses **Install**, it downloads the installer from the link in that file and runs it only if the signature and the version in it are right. This is separate from code signing and does not affect SmartScreen.
 
 - The private key and its password are the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. GitHub does not show them again, so the owner also keeps a backup of both outside GitHub. Never commit them.
 - The public key is `plugins.updater.pubkey` in `app/tauri.conf.json` and is built into the app. The workflow fails if it does not belong to the private key in the secrets.

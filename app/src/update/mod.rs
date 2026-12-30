@@ -1,19 +1,24 @@
 //! Updating Perchbar: when to check and install, and what is remembered.
 
+pub mod helper;
+pub mod leftovers;
 pub mod policy;
 pub mod state;
 pub mod tauri_backend;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
 
 use policy::StartOutcome;
 use state::UpdateState;
+
+/// What the user reads when an install did not get far enough to say more.
+const INSTALL_FAILED: &str = "The update could not be installed";
 
 /// The error is text for the user.
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -36,7 +41,9 @@ pub trait Backend: Send + Sync {
     fn check(&self) -> Fut<'_, Option<Found>>;
     /// Downloads and verifies what `check` found. `progress` gets 0..=100.
     fn download<'a>(&'a self, progress: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>>;
-    /// Ends the process when it works.
+    /// Installs what `download` returned. Ends the process when it works, and
+    /// also when it goes wrong too late to go on. An error means that this
+    /// Perchbar is unharmed. May block.
     fn install(&self, bytes: &[u8]) -> Result<(), String>;
 }
 
@@ -79,6 +86,17 @@ pub struct UpdateView {
     pub percent: Option<u8>,
     /// What went wrong.
     pub message: Option<String>,
+    /// What to try again, in phase `Error`.
+    pub failed: Option<Failed>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Failed {
+    Check,
+    /// Anything after the user or Perchbar chose to install, also the check
+    /// that comes first.
+    Install,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -115,6 +133,12 @@ impl Updates {
     }
 }
 
+/// Whether the installer put `exe` there. Its uninstaller lies next to it.
+/// Installing from any other place would replace the installed Perchbar.
+pub fn is_installed(exe: &Path) -> bool {
+    exe.with_file_name("uninstall.exe").is_file()
+}
+
 /// What is remembered, in memory and in `update.json`.
 struct Memory {
     state: UpdateState,
@@ -125,16 +149,18 @@ struct Memory {
     failure_logged: bool,
 }
 
-/// Checks for new versions and remembers what came of it.
+/// Checks for new versions, installs them and remembers what came of it.
 pub struct UpdateService {
     backend: Arc<dyn Backend>,
     env: Arc<dyn Env>,
     state_path: PathBuf,
     current: String,
-    /// Held across a whole check, so those run one at a time.
+    /// Held across a whole check or install, so those run one at a time.
     memory: tokio::sync::Mutex<Memory>,
     /// How many checks finished. Changes only while `memory` is held.
     finished: AtomicU64,
+    /// An install runs, or waits for `memory`.
+    installing: AtomicBool,
     /// Never held while calling `env` or waiting.
     view: Mutex<UpdateView>,
 }
@@ -158,11 +184,12 @@ impl UpdateService {
             }),
             state_path,
             finished: AtomicU64::new(0),
+            installing: AtomicBool::new(false),
             view: Mutex::default(),
         }
     }
 
-    /// Never waits for a check.
+    /// Never waits for a check or an install.
     pub fn view(&self) -> UpdateView {
         self.lock_view().clone()
     }
@@ -174,7 +201,7 @@ impl UpdateService {
         let outcome = policy::on_start(&mut memory.state, &self.current);
         // Before anything else: the outcome is reported only once.
         self.save(&mut memory);
-        match outcome {
+        match &outcome {
             StartOutcome::Nothing => {}
             StartOutcome::Updated(version) => log::info!("updated to {version}"),
             StartOutcome::Failed { version, .. } => {
@@ -192,9 +219,13 @@ impl UpdateService {
             notes,
             percent: None,
             message: memory.state.last_error.clone(),
+            failed: memory.state.last_error.as_ref().map(|_| Failed::Install),
         });
         if version.is_some() {
             self.env.available(version);
+        }
+        if matches!(outcome, StartOutcome::Failed { by_hand: true, .. }) {
+            self.env.open_settings();
         }
     }
 
@@ -203,22 +234,103 @@ impl UpdateService {
     pub async fn tick(&self) {
         let mut memory = self.memory.lock().await;
         if policy::check_due(&memory.state, self.env.now()) && self.env.check_updates() {
-            self.check(&mut memory, false).await;
+            let _running = Running(self, Failed::Check);
+            self.check(&mut memory, false, Failed::Check).await;
         }
     }
 
     /// Checks now, whatever the preferences say, for a user who sees the
     /// answer: no notice, and an old install error is gone. When a check
-    /// already runs, waits for that one instead.
+    /// already runs, waits for that one instead. During an install it does
+    /// nothing.
     pub async fn check_now(&self) {
+        if self.installing.load(Ordering::SeqCst) {
+            return;
+        }
         let before = self.finished.load(Ordering::SeqCst);
         let mut memory = self.memory.lock().await;
         if self.finished.load(Ordering::SeqCst) == before {
-            self.check(&mut memory, true).await;
+            let _running = Running(self, Failed::Check);
+            self.check(&mut memory, true, Failed::Check).await;
         }
     }
 
-    async fn check(&self, memory: &mut Memory, by_hand: bool) {
+    /// Runs `clean`, which may block, while no check or install runs.
+    pub async fn tidy(&self, clean: impl FnOnce() + Send + 'static) {
+        let _memory = self.memory.lock().await;
+        let _ = tokio::task::spawn_blocking(clean).await;
+    }
+
+    /// Installs the newest version for a user who asked for it. Does nothing
+    /// when an install already runs.
+    pub async fn install_now(&self) {
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _claim = Claim(&self.installing);
+        let mut memory = self.memory.lock().await;
+        self.install(&mut memory, true).await;
+    }
+
+    /// Checks again, because the last answer may be old or from an earlier run,
+    /// then downloads and installs what that finds. Returns only when nothing
+    /// was installed.
+    async fn install(&self, memory: &mut Memory, by_hand: bool) {
+        let _running = Running(self, Failed::Install);
+        let Some(version) = self.check(memory, by_hand, Failed::Install).await else {
+            return;
+        };
+        let (_, notes) = self.known(&memory.state);
+        let stage = |phase, percent| {
+            self.show(UpdateView {
+                phase,
+                version: Some(version.clone()),
+                notes: notes.clone(),
+                percent,
+                ..UpdateView::default()
+            })
+        };
+        let failed = |message| {
+            self.show(UpdateView {
+                phase: Phase::Error,
+                version: Some(version.clone()),
+                notes: notes.clone(),
+                percent: None,
+                message: Some(message),
+                failed: Some(Failed::Install),
+            })
+        };
+
+        stage(Phase::Downloading, None);
+        let progress = |percent| stage(Phase::Downloading, Some(percent));
+        let bytes = match self.backend.download(&progress).await {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                memory.state.download_failed_at = Some(self.env.now());
+                self.save(memory);
+                return failed(message);
+            }
+        };
+
+        stage(Phase::Installing, None);
+        // Before the install, which ends this process.
+        policy::record_try(&mut memory.state, &version, self.env.now(), by_hand);
+        self.save(memory);
+        log::info!("installing {version}");
+        let backend = self.backend.clone();
+        // On a thread of its own, so the page still hears about it.
+        let result = tokio::task::spawn_blocking(move || backend.install(&bytes)).await;
+        if let Err(message) = result.unwrap_or_else(|_| Err(INSTALL_FAILED.to_string())) {
+            memory.state.installing = None;
+            memory.state.last_error = Some(message.clone());
+            self.save(memory);
+            failed(message);
+        }
+    }
+
+    /// Returns the newer version, if there is one. `part_of` is what fails when
+    /// the check does.
+    async fn check(&self, memory: &mut Memory, by_hand: bool, part_of: Failed) -> Option<String> {
         let (version, notes) = self.known(&memory.state);
         self.show(UpdateView {
             phase: Phase::Checking,
@@ -226,10 +338,12 @@ impl UpdateService {
             notes,
             ..UpdateView::default()
         });
-        match self.backend.check().await {
+        let found = match self.backend.check().await {
             Ok(found) => {
                 let found = found.filter(|f| policy::is_newer(&f.version, &self.current));
+                let version = found.as_ref().map(|f| f.version.clone());
                 self.check_succeeded(memory, found, by_hand);
+                version
             }
             Err(message) => {
                 let s = &mut memory.state;
@@ -243,10 +357,13 @@ impl UpdateService {
                     notes,
                     percent: None,
                     message: Some(message),
+                    failed: Some(part_of),
                 });
+                None
             }
-        }
+        };
         self.finished.fetch_add(1, Ordering::SeqCst);
+        found
     }
 
     fn check_succeeded(&self, memory: &mut Memory, found: Option<Found>, by_hand: bool) {
@@ -279,6 +396,8 @@ impl UpdateService {
             version: found.clone(),
             notes,
             percent: None,
+            // Only that of an install is kept.
+            failed: message.as_ref().map(|_| Failed::Install),
             message,
         });
         self.env.available(found.clone());
@@ -331,14 +450,43 @@ fn fits(notes: &str) -> bool {
     fits
 }
 
+/// Marks the install as over, however it ends.
+struct Claim<'a>(&'a AtomicBool);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Shows an error when a check or install stops halfway, as by a panic, so the
+/// page does not wait forever. Drop it before the lock on `memory`.
+struct Running<'a>(&'a UpdateService, Failed);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut view = self.0.view();
+        if matches!(
+            view.phase,
+            Phase::Checking | Phase::Downloading | Phase::Installing
+        ) {
+            view.phase = Phase::Error;
+            view.percent = None;
+            view.message = Some("Something went wrong".to_string());
+            view.failed = Some(self.1);
+            self.0.show(view);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::update::policy::{DAY, IDLE_SECS};
     use crate::update::state::Installing;
     use std::collections::VecDeque;
-    use std::path::Path;
-    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
+    use std::sync::atomic::{AtomicI64, AtomicUsize};
+    use std::sync::{OnceLock, Weak};
     use tokio::sync::Semaphore;
 
     const T: i64 = 1_800_000_000;
@@ -348,9 +496,18 @@ mod tests {
     struct FakeBackend {
         answers: Mutex<VecDeque<Result<Option<Found>, String>>>,
         checks: AtomicUsize,
-        installs: AtomicUsize,
+        /// None is a good download.
+        download_error: Mutex<Option<String>>,
+        downloads: AtomicUsize,
+        install_error: Mutex<Option<String>>,
+        /// What was installed, with what `update.json` had by then.
+        installs: Mutex<Vec<(Vec<u8>, UpdateState)>>,
+        state_path: PathBuf,
         /// When set, a check waits for a permit before it answers.
         gate: Option<Semaphore>,
+        /// The same for a download, after it got to 42%.
+        download_gate: Mutex<Option<Arc<Semaphore>>>,
+        download_panics: AtomicBool,
     }
 
     impl Backend for FakeBackend {
@@ -363,12 +520,27 @@ mod tests {
                 self.answers.lock().unwrap().pop_front().expect("an answer")
             })
         }
-        fn download<'a>(&'a self, _progress: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>> {
-            Box::pin(async { Ok(Vec::new()) })
+        fn download<'a>(&'a self, progress: &'a (dyn Fn(u8) + Send + Sync)) -> Fut<'a, Vec<u8>> {
+            Box::pin(async {
+                self.downloads.fetch_add(1, Ordering::SeqCst);
+                progress(42);
+                let gate = self.download_gate.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.unwrap().forget();
+                }
+                assert!(!self.download_panics.load(Ordering::SeqCst), "a panic");
+                let error = self.download_error.lock().unwrap().clone();
+                error.map_or_else(|| Ok(b"installer".to_vec()), Err)
+            })
         }
-        fn install(&self, _bytes: &[u8]) -> Result<(), String> {
-            self.installs.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+        fn install(&self, bytes: &[u8]) -> Result<(), String> {
+            let saved = state::load(&self.state_path);
+            self.installs.lock().unwrap().push((bytes.to_vec(), saved));
+            self.install_error
+                .lock()
+                .unwrap()
+                .clone()
+                .map_or(Ok(()), Err)
         }
     }
 
@@ -380,7 +552,11 @@ mod tests {
         /// Each notice, with what `update.json` had as announced by then.
         notices: Mutex<Vec<(Notice, Option<String>)>>,
         changes: AtomicUsize,
+        opened: AtomicUsize,
         state_path: PathBuf,
+        /// Each phase the page could have seen.
+        phases: Mutex<Vec<Phase>>,
+        service: OnceLock<Weak<UpdateService>>,
     }
 
     impl Env for FakeEnv {
@@ -406,9 +582,14 @@ mod tests {
             let saved = state::load(&self.state_path).announced;
             self.notices.lock().unwrap().push((notice, saved));
         }
-        fn open_settings(&self) {}
+        fn open_settings(&self) {
+            self.opened.fetch_add(1, Ordering::SeqCst);
+        }
         fn changed(&self) {
             self.changes.fetch_add(1, Ordering::SeqCst);
+            if let Some(service) = self.service.get().and_then(Weak::upgrade) {
+                self.phases.lock().unwrap().push(service.view().phase);
+            }
         }
     }
 
@@ -450,6 +631,7 @@ mod tests {
             let backend = Arc::new(FakeBackend {
                 answers: Mutex::new(answers.into_iter().collect()),
                 gate,
+                state_path: state_path.clone(),
                 ..FakeBackend::default()
             });
             let env = Arc::new(FakeEnv {
@@ -459,11 +641,16 @@ mod tests {
                 available: Mutex::default(),
                 notices: Mutex::default(),
                 changes: AtomicUsize::new(0),
+                opened: AtomicUsize::new(0),
                 state_path: state_path.clone(),
+                phases: Mutex::default(),
+                service: OnceLock::new(),
             });
             let service = UpdateService::new(backend.clone(), env.clone(), state_path, "0.4.0");
+            let service = Arc::new(service);
+            let _ = env.service.set(Arc::downgrade(&service));
             Rig {
-                service: Arc::new(service),
+                service,
                 backend,
                 env,
                 dir,
@@ -476,6 +663,18 @@ mod tests {
 
         fn checks(&self) -> usize {
             self.backend.checks.load(Ordering::SeqCst)
+        }
+
+        fn downloads(&self) -> usize {
+            self.backend.downloads.load(Ordering::SeqCst)
+        }
+
+        fn installs(&self) -> Vec<(Vec<u8>, UpdateState)> {
+            self.backend.installs.lock().unwrap().clone()
+        }
+
+        fn opened(&self) -> usize {
+            self.env.opened.load(Ordering::SeqCst)
         }
 
         fn available(&self) -> Vec<Option<String>> {
@@ -499,6 +698,14 @@ mod tests {
             notes: None,
             percent: None,
             message: message.map(str::to_string),
+            failed: None,
+        }
+    }
+
+    fn failed(what: Failed, version: Option<&str>, message: &str) -> UpdateView {
+        UpdateView {
+            failed: Some(what),
+            ..view(Phase::Error, version, Some(message))
         }
     }
 
@@ -576,7 +783,7 @@ mod tests {
         let rig = Rig::new([Err(OFFLINE.into())]);
         rig.service.tick().await;
         assert!(rig.notices().is_empty());
-        assert_eq!(rig.service.view(), view(Phase::Error, None, Some(OFFLINE)));
+        assert_eq!(rig.service.view(), failed(Failed::Check, None, OFFLINE));
         let saved = rig.saved();
         assert_eq!(saved.failed_checks, 1);
         assert_eq!(saved.last_failed_check, Some(T));
@@ -659,7 +866,7 @@ mod tests {
         rig.service.tick().await;
         assert_eq!(rig.checks(), 2);
         assert!(!rig.available().contains(&None));
-        let expected = view(Phase::Error, Some("0.5.0"), Some(OFFLINE));
+        let expected = failed(Failed::Check, Some("0.5.0"), OFFLINE);
         assert_eq!(rig.service.view(), expected);
         assert_eq!(rig.saved().found.as_deref(), Some("0.5.0"));
     }
@@ -706,7 +913,7 @@ mod tests {
         let rig = Rig::build([], None, failed_install);
         rig.service.start().await;
         let message = "Perchbar 0.5.0 could not be installed";
-        let expected = view(Phase::Error, Some("0.5.0"), Some(message));
+        let expected = failed(Failed::Install, Some("0.5.0"), message);
         assert_eq!(rig.service.view(), expected);
         let saved = rig.saved();
         assert_eq!(saved.installing, None, "reported only once");
@@ -801,9 +1008,255 @@ mod tests {
         assert_eq!(rig.checks(), 1, "the check is still remembered");
         rig.a_day_later();
         rig.service.tick().await;
-        assert_eq!(rig.backend.installs.load(Ordering::SeqCst), 0);
+        assert!(rig.installs().is_empty());
         // It will not install by itself, so the user is told, once.
         assert_eq!(rig.notices(), [Notice::Available("0.5.0".into())]);
+    }
+
+    #[tokio::test]
+    async fn install_now_saves_the_try_before_installing() {
+        let rig = Rig::new([found("0.5.0")]);
+        rig.service.install_now().await;
+        let installs = rig.installs();
+        assert_eq!(installs.len(), 1);
+        let (bytes, saved) = &installs[0];
+        assert_eq!(bytes, b"installer");
+        let by_hand = Installing {
+            version: "0.5.0".into(),
+            by_hand: true,
+        };
+        assert_eq!(saved.installing.as_ref(), Some(&by_hand));
+        assert!(saved.tries.is_empty(), "only automatic tries count");
+        let phases = rig.env.phases.lock().unwrap().clone();
+        let expected = [
+            Phase::Checking,
+            Phase::Available,
+            Phase::Downloading,
+            Phase::Downloading,
+            Phase::Installing,
+        ];
+        assert_eq!(phases[..5], expected);
+        assert!(rig.notices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn install_now_takes_the_newest_version() {
+        let rig = Rig::new([found("0.5.0"), found("0.6.0")]);
+        rig.service.check_now().await;
+        rig.service.install_now().await;
+        assert_eq!(rig.checks(), 2);
+        let installing = rig.installs()[0].1.installing.clone().unwrap();
+        assert_eq!(installing.version, "0.6.0");
+        assert_eq!(rig.available().last(), Some(&Some("0.6.0".into())));
+    }
+
+    #[tokio::test]
+    async fn install_now_without_a_newer_version_installs_nothing() {
+        let rig = Rig::new([found("0.5.0"), Ok(None)]);
+        rig.service.check_now().await;
+        rig.service.install_now().await;
+        assert_eq!(rig.service.view(), view(Phase::Latest, None, None));
+        assert_eq!((rig.downloads(), rig.installs().len()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn install_now_after_a_failed_check_installs_nothing() {
+        let rig = Rig::new([found("0.5.0"), Err(OFFLINE.into())]);
+        rig.service.check_now().await;
+        rig.service.install_now().await;
+        let expected = failed(Failed::Install, Some("0.5.0"), OFFLINE);
+        assert_eq!(rig.service.view(), expected);
+        assert_eq!((rig.downloads(), rig.installs().len()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_installs_nothing() {
+        let rig = Rig::new([found("0.5.0")]);
+        *rig.backend.download_error.lock().unwrap() = Some("The download failed".into());
+        rig.service.install_now().await;
+        let expected = failed(Failed::Install, Some("0.5.0"), "The download failed");
+        assert_eq!(rig.service.view(), expected);
+        let saved = rig.saved();
+        assert_eq!(saved.installing, None);
+        assert_eq!(saved.download_failed_at, Some(T));
+        assert!(rig.installs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_install_that_did_not_start_can_be_tried_again() {
+        let rig = Rig::new([found("0.5.0"), found("0.5.0")]);
+        let message = "Cannot prepare the update";
+        *rig.backend.install_error.lock().unwrap() = Some(message.into());
+        rig.service.install_now().await;
+        let expected = failed(Failed::Install, Some("0.5.0"), message);
+        assert_eq!(rig.service.view(), expected);
+        let saved = rig.saved();
+        assert_eq!(
+            saved.installing, None,
+            "nothing to settle at the next start"
+        );
+        assert_eq!(saved.last_error.as_deref(), Some(message));
+        rig.service.install_now().await;
+        assert_eq!(rig.installs().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_install_by_hand_goes_on_without_a_saved_state() {
+        let rig = Rig::build([found("0.5.0")], None, |path| {
+            std::fs::create_dir(path).unwrap();
+        });
+        rig.service.install_now().await;
+        assert_eq!(rig.installs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn notes_stay_during_an_install_and_after_it_failed() {
+        let rig = Rig::new([found_with("0.5.0", "New.")]);
+        *rig.backend.install_error.lock().unwrap() = Some("no".into());
+        let gate = Arc::new(Semaphore::new(0));
+        *rig.backend.download_gate.lock().unwrap() = Some(gate.clone());
+        let service = rig.service.clone();
+        let install = tokio::spawn(async move { service.install_now().await });
+        while rig.downloads() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.service.view().phase, Phase::Downloading);
+        assert_eq!(rig.service.view().notes.as_deref(), Some("New."));
+        gate.add_permits(1);
+        install.await.unwrap();
+        assert_eq!(rig.installs()[0].1.found_notes.as_deref(), Some("New."));
+        assert_eq!(rig.service.view().phase, Phase::Error);
+        assert_eq!(rig.service.view().notes.as_deref(), Some("New."));
+        assert_eq!(rig.saved().found_notes.as_deref(), Some("New."));
+    }
+
+    #[tokio::test]
+    async fn two_installs_at_once_run_one() {
+        let rig = Rig::new([found("0.5.0")]);
+        let gate = Arc::new(Semaphore::new(0));
+        *rig.backend.download_gate.lock().unwrap() = Some(gate.clone());
+        let service = rig.service.clone();
+        let first = tokio::spawn(async move { service.install_now().await });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.downloads(), 1);
+        // Both return while the first one still downloads.
+        rig.service.install_now().await;
+        rig.service.check_now().await;
+        let downloading = UpdateView {
+            percent: Some(42),
+            ..view(Phase::Downloading, Some("0.5.0"), None)
+        };
+        assert_eq!(rig.service.view(), downloading);
+        gate.add_permits(1);
+        first.await.unwrap();
+        assert_eq!((rig.checks(), rig.downloads()), (1, 1));
+        assert_eq!(rig.installs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn install_now_waits_for_a_running_check() {
+        let answers = [found("0.5.0"), found("0.5.0")];
+        let rig = Rig::build(answers, Some(Semaphore::new(0)), |_| {});
+        let service = rig.service.clone();
+        let check = tokio::spawn(async move { service.check_now().await });
+        while rig.checks() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let service = rig.service.clone();
+        let install = tokio::spawn(async move { service.install_now().await });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rig.checks(), 1);
+        assert!(!install.is_finished());
+        rig.backend.gate.as_ref().unwrap().add_permits(2);
+        check.await.unwrap();
+        install.await.unwrap();
+        assert_eq!((rig.checks(), rig.installs().len()), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_by_hand_opens_settings_after_the_restart() {
+        let rig = Rig::build([], None, failed_install);
+        rig.service.start().await;
+        assert_eq!(rig.opened(), 1);
+        assert!(rig.notices().is_empty());
+        assert_eq!(rig.service.view().phase, Phase::Error);
+        // Settled, so not again at the start after that.
+        rig.service.start().await;
+        assert_eq!(rig.opened(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_automatic_install_does_not_open_settings() {
+        let rig = Rig::build([], None, |path| {
+            let mut saved = UpdateState::default();
+            policy::record_try(&mut saved, "0.5.0", T, false);
+            state::save(path, &saved).unwrap();
+        });
+        rig.service.start().await;
+        assert_eq!(rig.opened(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_panic_does_not_leave_the_page_waiting() {
+        let rig = Rig::new([found("0.5.0"), found("0.5.0")]);
+        rig.backend.download_panics.store(true, Ordering::SeqCst);
+        let service = rig.service.clone();
+        let install = tokio::spawn(async move { service.install_now().await });
+        assert!(install.await.unwrap_err().is_panic());
+        let message = "Something went wrong";
+        let expected = failed(Failed::Install, Some("0.5.0"), message);
+        assert_eq!(rig.service.view(), expected);
+        // And it can be tried again.
+        rig.backend.download_panics.store(false, Ordering::SeqCst);
+        rig.service.install_now().await;
+        assert_eq!(rig.installs().len(), 1);
+
+        // Without an answer the check panics.
+        let service = rig.service.clone();
+        let check = tokio::spawn(async move { service.check_now().await });
+        assert!(check.await.unwrap_err().is_panic());
+        let expected = failed(Failed::Check, Some("0.5.0"), message);
+        assert_eq!(rig.service.view(), expected);
+    }
+
+    #[tokio::test]
+    async fn cleaning_up_waits_for_an_install() {
+        let rig = Rig::new([found("0.5.0")]);
+        let gate = Arc::new(Semaphore::new(0));
+        *rig.backend.download_gate.lock().unwrap() = Some(gate.clone());
+        let service = rig.service.clone();
+        let install = tokio::spawn(async move { service.install_now().await });
+        while rig.downloads() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let (service, done) = (rig.service.clone(), cleaned.clone());
+        let tidy = tokio::spawn(async move {
+            let clean = move || done.store(true, Ordering::SeqCst);
+            service.tidy(clean).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!cleaned.load(Ordering::SeqCst));
+        gate.add_permits(1);
+        install.await.unwrap();
+        tidy.await.unwrap();
+        assert!(cleaned.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_installed_perchbar_has_an_uninstaller() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("perchbar.exe");
+        assert!(!is_installed(&exe));
+        std::fs::create_dir(dir.path().join("uninstall.exe")).unwrap();
+        assert!(!is_installed(&exe));
+        std::fs::remove_dir(dir.path().join("uninstall.exe")).unwrap();
+        std::fs::write(dir.path().join("uninstall.exe"), "x").unwrap();
+        assert!(is_installed(&exe));
     }
 
     #[test]
@@ -819,8 +1272,13 @@ mod tests {
     fn view_as_the_page_gets_it() {
         let json = serde_json::to_value(view(Phase::Latest, None, None)).unwrap();
         let expected = serde_json::json!({
-            "phase": "latest", "version": null, "notes": null, "percent": null, "message": null
+            "phase": "latest", "version": null, "notes": null, "percent": null, "message": null,
+            "failed": null
         });
         assert_eq!(json, expected);
+        let json = serde_json::to_value(failed(Failed::Install, None, "no")).unwrap();
+        assert_eq!(json["failed"], "install");
+        let json = serde_json::to_value(failed(Failed::Check, None, "no")).unwrap();
+        assert_eq!(json["failed"], "check");
     }
 }

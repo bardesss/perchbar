@@ -15,6 +15,7 @@ const AVAILABLE: UpdateView = {
   notes: null,
   percent: null,
   message: null,
+  failed: null,
 };
 
 const scrolled = vi.fn();

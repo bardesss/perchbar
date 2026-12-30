@@ -16,6 +16,7 @@ const IDLE: UpdateView = {
   notes: null,
   percent: null,
   message: null,
+  failed: null,
 };
 
 /**
@@ -331,14 +332,99 @@ test("a check that is refused shows the error", async () => {
   await waitFor(() => expect(checkButton().disabled).toBe(false));
 });
 
-test("a new version offers its release notes and no install yet", async () => {
+const FAILED: UpdateView = { ...AVAILABLE, phase: "error", message: "The download failed", failed: "install" };
+
+const buttonNames = () =>
+  [...screen.getByRole("group", { name: "Updates" }).querySelectorAll("button")].map((b) =>
+    b.textContent?.trim(),
+  );
+
+test("a new version offers to install it and its release notes", async () => {
   const { user, calls } = await mount(undefined, { update: AVAILABLE });
   screen.getByText("Version 0.5.0 is available.");
-  const group = screen.getByRole("group", { name: "Updates" });
-  const buttons = [...group.querySelectorAll("button")].map((b) => b.textContent);
-  expect(buttons).toEqual(["Check for updates", "Release notes"]);
+  expect(buttonNames()).toEqual(["Check for updates", "Install", "Release notes"]);
   await user.click(screen.getByRole("button", { name: "Release notes" }));
-  expect(calls).toEqual([["open_release_notes", {}]]);
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  expect(calls).toEqual([
+    ["open_release_notes", {}],
+    ["install_update", {}],
+  ]);
+});
+
+test("a failed install can be tried again", async () => {
+  const { user, calls } = await mount(undefined, { update: FAILED });
+  screen.getByText("The download failed");
+  expect(buttonNames()).toEqual(["Check for updates", "Try again", "Release notes"]);
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(calls).toEqual([["install_update", {}]]);
+});
+
+test("a known version can still be installed after a failed check", async () => {
+  const update: UpdateView = { ...FAILED, message: "No network", failed: "check" };
+  const { user, calls } = await mount(undefined, { update });
+  expect(screen.getByText("No network").classList.contains("field-error")).toBe(true);
+  expect(buttonNames()).toEqual(["Check for updates", "Install", "Release notes"]);
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  expect(calls).toEqual([["install_update", {}]]);
+});
+
+test("nothing else can start while an install runs", async () => {
+  const { saves, save } = held();
+  const { user, saved, calls, onchanged } = await mount(save, { update: AVAILABLE });
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  // Before Perchbar says anything: it looks for the newest version first.
+  const line = screen.getByText("Checking...");
+  expect(buttonNames()).toEqual(["Check for updates"]);
+  expect(checkButton().disabled).toBe(true);
+
+  saved.update = { ...AVAILABLE, phase: "downloading", percent: 41 };
+  await onchanged();
+  expect(line.textContent?.trim()).toBe("Downloading 0.5.0");
+  // Not read out at every percent.
+  expect(screen.getByText("41%").closest("[aria-live]")).toBeNull();
+  expect(checkButton().disabled).toBe(true);
+
+  saved.update = { ...AVAILABLE, phase: "installing" };
+  await onchanged();
+  screen.getByText("Installing 0.5.0. Perchbar restarts by itself.");
+  expect(screen.queryByText("41%")).toBeNull();
+  expect(checkButton().disabled).toBe(true);
+  expect(calls).toEqual([["install_update", {}]]);
+
+  saved.update = FAILED;
+  saves[0].finish();
+  await screen.findByText("The download failed");
+  expect(checkButton().disabled).toBe(false);
+});
+
+test("the focus is on Try again after a failed install", async () => {
+  const { saves, save } = held();
+  const { user, saved } = await mount(save, { update: AVAILABLE });
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  await screen.findByText("Checking...");
+  expect(document.activeElement).toBe(document.body);
+  saved.update = FAILED;
+  saves[0].finish();
+  const again = await screen.findByRole("button", { name: "Try again" });
+  await waitFor(() => expect(document.activeElement).toBe(again));
+});
+
+test("the focus is on the check when there is nothing left to install", async () => {
+  const { saves, save } = held();
+  const { user, saved } = await mount(save, { update: AVAILABLE });
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  saved.update = LATEST;
+  saves[0].finish();
+  await screen.findByText("You have the latest version.");
+  await waitFor(() => expect(document.activeElement).toBe(checkButton()));
+});
+
+test("an install that is refused shows why", async () => {
+  const message = "Updates cannot be installed in a test run";
+  const { user } = await mount(refuse(message), { update: AVAILABLE });
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  await screen.findByRole("button", { name: "Install" });
 });
 
 const notesFor = (version: string) => `## [${version}] - 2027-01-02\n\n### Added\n\n- New.\n`;

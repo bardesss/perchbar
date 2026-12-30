@@ -74,13 +74,14 @@ pub fn may_install_at_start(s: &UpdateState, current: &str, now: i64) -> bool {
     })
 }
 
-/// Notes that an install of `version` starts. Only automatic ones count as a
-/// try.
+/// Notes that an install of `version` starts, which makes an earlier error old
+/// news. Only automatic ones count as a try.
 pub fn record_try(s: &mut UpdateState, version: &str, now: i64, by_hand: bool) {
     s.installing = Some(Installing {
         version: version.to_string(),
         by_hand,
     });
+    s.last_error = None;
     if by_hand {
         return;
     }
@@ -122,7 +123,9 @@ pub fn on_start(s: &mut UpdateState, current: &str) -> StartOutcome {
         s.last_error = None;
         return StartOutcome::Updated(version);
     }
-    s.last_error = Some(format!("Perchbar {version} could not be installed"));
+    // Already there when the installer did not start.
+    s.last_error
+        .get_or_insert_with(|| format!("Perchbar {version} could not be installed"));
     let gave_up =
         s.tries_version.as_deref() == Some(version.as_str()) && s.tries.len() >= MAX_TRIES;
     StartOutcome::Failed {
@@ -380,6 +383,18 @@ mod tests {
             Some("Perchbar 0.5.0 could not be installed")
         );
         assert_eq!(st.found.as_deref(), Some("0.5.0"));
+    }
+
+    #[test]
+    fn the_reason_an_installer_did_not_start_is_kept() {
+        let mut st = found();
+        st.last_error = Some("old".into());
+        record_try(&mut st, "0.5.0", T, true);
+        assert_eq!(st.last_error, None, "a new try");
+        st.last_error = Some("The installer did not start".into());
+        on_start(&mut st, "0.4.0");
+        let kept = st.last_error.as_deref();
+        assert_eq!(kept, Some("The installer did not start"));
     }
 
     #[test]

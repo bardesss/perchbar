@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "set_check_updates",
     "set_auto_update",
     "check_for_updates",
+    "install_update",
     "open_release_notes",
     "open_log_folder",
     "quit_app",
@@ -37,6 +38,9 @@ const COMMANDS: &[&str] = &[
 fn main() {
     println!("cargo:rerun-if-changed=windows-app-manifest.xml");
     println!("cargo:rerun-if-changed=../ui/dist");
+    // Look for DLLs in System32 only, not next to the exe: the restart helper
+    // runs from the temp folder.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     // The page is embedded from ui/dist; tauri-build's own error for a
     // missing folder does not say how to make it.
     let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/dist");

@@ -61,6 +61,14 @@ pub fn save(path: &Path, s: &UpdateState) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Saves why the install that `update.json` tells about went wrong, for a
+/// process that ends right after.
+pub fn save_error(path: &Path, message: &str) -> io::Result<()> {
+    let mut s = load(path);
+    s.last_error = Some(message.to_string());
+    save(path, &s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +94,30 @@ mod tests {
             let got = load(&path);
             assert_eq!((got.tries, got.found_notes), (vec![1], None), "{json}");
         }
+    }
+
+    #[test]
+    fn saving_an_error_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.json");
+        let before = UpdateState {
+            found: Some("0.5.0".into()),
+            found_notes: Some("## [0.5.0]".into()),
+            tries_version: Some("0.5.0".into()),
+            tries: vec![4],
+            installing: Some(Installing {
+                version: "0.5.0".into(),
+                by_hand: true,
+            }),
+            ..UpdateState::default()
+        };
+        save(&path, &before).unwrap();
+        save_error(&path, "no").unwrap();
+        let expected = UpdateState {
+            last_error: Some("no".into()),
+            ..before
+        };
+        assert_eq!(load(&path), expected);
     }
 
     #[test]

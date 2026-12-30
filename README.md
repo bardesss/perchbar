@@ -92,7 +92,7 @@ Perchbar is in early development. The taskbar strip, the sandbox, the settings w
 
 Download the latest installer from [Releases](https://github.com/bardesss/perchbar/releases). Files with `arm64` in the name are for PCs with an ARM processor, such as Snapdragon laptops; `x64` is for all others. The installer needs no admin rights. Each release lists SHA-256 checksums in `SHA256SUMS.txt`.
 
-Perchbar asks GitHub once a day whether there is a new version. You can turn that off in the settings window.
+Perchbar asks GitHub once a day whether there is a new version. You can turn that off in the settings window. It installs a new version only when you choose **Install** there.
 
 The builds are not code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**.
 
