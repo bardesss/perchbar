@@ -49,6 +49,11 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      # Only the ARM64 runner comes with NSIS.
+      - name: Uninstaller hook
+        if: ${{ !matrix.lint }}
+        shell: pwsh
+        run: ./scripts/test-uninstall-hook.ps1
       - name: Install cargo-deny
         if: matrix.lint
         uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
