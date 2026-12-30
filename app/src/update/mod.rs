@@ -75,6 +75,8 @@ pub trait Env: Send + Sync {
     /// Seconds since the last mouse or keyboard input.
     fn idle_secs(&self) -> u64;
     fn settings_open(&self) -> bool;
+    /// See [`Updates::may_act_alone`].
+    fn may_act_alone(&self) -> bool;
     fn check_updates(&self) -> bool;
     fn auto_update(&self) -> bool;
     /// For the strip menu.
@@ -145,9 +147,10 @@ impl Updates {
         }
     }
 
-    /// Whether Windows notifications may tell about updates. `exe` is the
-    /// running one: without an installation there is nothing to update.
-    pub fn may_notify(self, exe: &Path) -> bool {
+    /// Whether Perchbar may do more than the user asks for: show notifications
+    /// and install by itself. `exe` is the running one: without an installation
+    /// there is nothing to update.
+    pub fn may_act_alone(self, exe: &Path) -> bool {
         self == Updates::Daily && is_installed(exe)
     }
 }
@@ -166,6 +169,20 @@ struct Memory {
     saved: bool,
     /// A failed save is logged once per run.
     failure_logged: bool,
+    /// The version and installer of an automatic install that stopped because
+    /// the user was back.
+    kept: Option<(String, Vec<u8>)>,
+}
+
+/// Why an install runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// The user asked for it.
+    ByHand,
+    /// Nobody uses the PC.
+    Idle,
+    /// Perchbar just started.
+    Start,
 }
 
 /// Checks for new versions, installs them and remembers what came of it.
@@ -200,6 +217,7 @@ impl UpdateService {
                 state: state::load(&state_path),
                 saved: true,
                 failure_logged: false,
+                kept: None,
             }),
             state_path,
             finished: AtomicU64::new(0),
@@ -213,11 +231,23 @@ impl UpdateService {
         self.lock_view().clone()
     }
 
-    /// Settles what the last run left behind. Call it once, right after
+    /// Settles what the last run left behind, then installs a known update if
+    /// the user wants that to happen by itself. Call it once, right after
     /// launch.
     pub async fn start(&self) {
         let mut memory = self.memory.lock().await;
         let outcome = policy::on_start(&mut memory.state, &self.current);
+        let gave_up = match &outcome {
+            StartOutcome::Failed {
+                version,
+                by_hand: false,
+                gave_up: true,
+            } => Some(version.clone()),
+            _ => None,
+        };
+        if gave_up.is_some() {
+            memory.state.announced = gave_up.clone();
+        }
         // Before anything else: the outcome is reported only once.
         self.save(&mut memory);
         match &outcome {
@@ -227,34 +257,46 @@ impl UpdateService {
                 log::warn!("the update to {version} was not installed");
             }
         }
-        let (version, notes) = self.known(&memory.state);
-        self.show(UpdateView {
-            phase: match (&memory.state.last_error, &version) {
-                (Some(_), _) => Phase::Error,
-                (None, Some(_)) => Phase::Available,
-                (None, None) => Phase::Idle,
-            },
-            version: version.clone(),
-            notes,
-            percent: None,
-            message: memory.state.last_error.clone(),
-            failed: memory.state.last_error.as_ref().map(|_| Failed::Install),
-        });
+        let view = self.settled(&memory.state);
+        let version = view.version.clone();
+        self.show(view);
         if version.is_some() {
             self.env.available(version);
         }
+        if matches!(outcome, StartOutcome::Updated(_)) {
+            self.env.notify(Notice::Updated(self.current.clone()));
+        }
+        if let Some(version) = gave_up {
+            self.env.notify(Notice::GaveUp(version));
+        }
         if matches!(outcome, StartOutcome::Failed { by_hand: true, .. }) {
             self.env.open_settings();
+            // The user is about to read what went wrong.
+            return;
+        }
+
+        let s = &memory.state;
+        let failures = (s.last_failed_check, s.failed_checks);
+        self.install_by_itself(&mut memory, Why::Start).await;
+        if memory.state.last_failed_check.is_some() {
+            // Often the network is not there yet right after signing in. That
+            // must not put off the daily check.
+            let s = &mut memory.state;
+            (s.last_failed_check, s.failed_checks) = failures;
+            self.save(&mut memory);
         }
     }
 
-    /// Checks when it is time to. Call it every minute, from 2 minutes after
-    /// launch: it compares with the clock, so sleep does not delay a check.
+    /// Checks when it is time to, and otherwise installs a known update if it
+    /// may by itself. Call it every minute, from 2 minutes after launch: it
+    /// compares with the clock, so sleep does not delay a check.
     pub async fn tick(&self) {
         let mut memory = self.memory.lock().await;
         if policy::check_due(&memory.state, self.env.now()) && self.env.check_updates() {
             let _running = Running(self, Failed::Check);
             self.check(&mut memory, false, Failed::Check).await;
+        } else {
+            self.install_by_itself(&mut memory, Why::Idle).await;
         }
     }
 
@@ -288,17 +330,61 @@ impl UpdateService {
         }
         let _claim = Claim(&self.installing);
         let mut memory = self.memory.lock().await;
-        self.install(&mut memory, true).await;
+        self.install(&mut memory, Why::ByHand).await;
+    }
+
+    async fn install_by_itself(&self, memory: &mut Memory, why: Why) {
+        if !self.may_install(memory, why) || self.installing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _claim = Claim(&self.installing);
+        self.install(memory, why).await;
+    }
+
+    /// Whether Perchbar installs updates without being asked.
+    fn automatic(&self, memory: &Memory) -> bool {
+        self.env.may_act_alone()
+            && memory.saved
+            && self.env.check_updates()
+            && self.env.auto_update()
+    }
+
+    /// Whether an install of the known version may start, or go on, now.
+    fn may_install(&self, memory: &Memory, why: Why) -> bool {
+        let (s, env) = (&memory.state, &self.env);
+        match why {
+            Why::ByHand => true,
+            Why::Idle => {
+                self.automatic(memory)
+                    && policy::may_install_idle(
+                        s,
+                        &self.current,
+                        env.now(),
+                        env.idle_secs(),
+                        env.settings_open(),
+                    )
+            }
+            Why::Start => {
+                self.automatic(memory)
+                    && !env.settings_open()
+                    && policy::may_install_at_start(s, &self.current, env.now())
+            }
+        }
     }
 
     /// Checks again, because the last answer may be old or from an earlier run,
     /// then downloads and installs what that finds. Returns only when nothing
-    /// was installed.
-    async fn install(&self, memory: &mut Memory, by_hand: bool) {
+    /// was installed. An automatic install stops once it may not go on, such as
+    /// when the user is back.
+    async fn install(&self, memory: &mut Memory, why: Why) {
+        let by_hand = why == Why::ByHand;
         let _running = Running(self, Failed::Install);
         let Some(version) = self.check(memory, by_hand, Failed::Install).await else {
             return;
         };
+        if !self.may_install(memory, why) {
+            return;
+        }
         let (_, notes) = self.known(&memory.state);
         let stage = |phase, percent| {
             self.show(UpdateView {
@@ -320,21 +406,35 @@ impl UpdateService {
             })
         };
 
-        stage(Phase::Downloading, None);
-        let progress = |percent| stage(Phase::Downloading, Some(percent));
-        let bytes = match self.backend.download(&progress).await {
-            Ok(bytes) => bytes,
-            Err(message) => {
-                memory.state.download_failed_at = Some(self.env.now());
-                self.save(memory);
-                return failed(message);
+        let bytes = if let Some((_, bytes)) = memory.kept.take() {
+            bytes
+        } else {
+            stage(Phase::Downloading, None);
+            let progress = |percent| stage(Phase::Downloading, Some(percent));
+            match self.backend.download(&progress).await {
+                Ok(bytes) => bytes,
+                Err(message) => {
+                    memory.state.download_failed_at = Some(self.env.now());
+                    self.save(memory);
+                    return failed(message);
+                }
             }
         };
 
-        stage(Phase::Installing, None);
+        if !self.may_install(memory, why) {
+            log::info!("the install of {version} waits: Perchbar or the PC is in use");
+            return self.keep(memory, version, bytes);
+        }
+        let before = memory.state.clone();
         // Before the install, which ends this process.
         policy::record_try(&mut memory.state, &version, self.env.now(), by_hand);
         self.save(memory);
+        if !by_hand && !memory.saved {
+            // Uncounted, it could go on forever.
+            memory.state = before;
+            return self.keep(memory, version, bytes);
+        }
+        stage(Phase::Installing, None);
         log::info!("installing {version}");
         let backend = self.backend.clone();
         // On a thread of its own, so the page still hears about it.
@@ -342,9 +442,22 @@ impl UpdateService {
         if let Err(message) = result.unwrap_or_else(|_| Err(INSTALL_FAILED.to_string())) {
             memory.state.installing = None;
             memory.state.last_error = Some(message.clone());
+            let gave_up = !by_hand && policy::out_of_tries(&memory.state, &version);
+            if gave_up {
+                memory.state.announced = Some(version.clone());
+            }
             self.save(memory);
             failed(message);
+            if gave_up {
+                self.env.notify(Notice::GaveUp(version.clone()));
+            }
         }
+    }
+
+    /// Stops an install before it began, without another download later.
+    fn keep(&self, memory: &mut Memory, version: String, bytes: Vec<u8>) {
+        memory.kept = Some((version, bytes));
+        self.show(self.settled(&memory.state));
     }
 
     /// Returns the newer version, if there is one. `part_of` is what fails when
@@ -403,31 +516,43 @@ impl UpdateService {
             s.announced = found.clone();
         }
         s.found = found.clone();
-        s.found_notes = notes.clone();
-        let message = s.last_error.clone();
+        s.found_notes = notes;
+        if memory.kept.as_ref().map(|(version, _)| version) != found.as_ref() {
+            memory.kept = None;
+        }
         self.save(memory);
-        self.show(UpdateView {
-            phase: match (&message, &found) {
-                (Some(_), _) => Phase::Error,
-                (None, Some(_)) => Phase::Available,
-                (None, None) => Phase::Latest,
-            },
-            version: found.clone(),
-            notes,
-            percent: None,
-            // Only that of an install is kept.
-            failed: message.as_ref().map(|_| Failed::Install),
-            message,
-        });
+        let mut view = self.settled(&memory.state);
+        if view.phase == Phase::Idle {
+            view.phase = Phase::Latest;
+        }
+        self.show(view);
         self.env.available(found.clone());
 
         let Some(version) = found else { return };
-        let auto = memory.saved && self.env.auto_update();
+        let auto = self.automatic(memory);
         if policy::should_announce(&memory.state, &version, auto) {
             memory.state.announced = Some(version.clone());
             // Saved first, so a crash cannot repeat the notice.
             self.save(memory);
             self.env.notify(Notice::Available(version));
+        }
+    }
+
+    /// What there is to see while nothing runs.
+    fn settled(&self, s: &UpdateState) -> UpdateView {
+        let (version, notes) = self.known(s);
+        UpdateView {
+            phase: match (&s.last_error, &version) {
+                (Some(_), _) => Phase::Error,
+                (None, Some(_)) => Phase::Available,
+                (None, None) => Phase::Idle,
+            },
+            version,
+            notes,
+            percent: None,
+            message: s.last_error.clone(),
+            // Only the error of an install is kept.
+            failed: s.last_error.as_ref().map(|_| Failed::Install),
         }
     }
 
@@ -565,6 +690,9 @@ mod tests {
 
     struct FakeEnv {
         now: AtomicI64,
+        idle: AtomicU64,
+        settings_open: AtomicBool,
+        acts_alone: AtomicBool,
         check_updates: AtomicBool,
         auto_update: AtomicBool,
         available: Mutex<Vec<Option<String>>>,
@@ -573,8 +701,8 @@ mod tests {
         changes: AtomicUsize,
         opened: AtomicUsize,
         state_path: PathBuf,
-        /// Each phase the page could have seen.
-        phases: Mutex<Vec<Phase>>,
+        /// Each view the page could have seen.
+        views: Mutex<Vec<UpdateView>>,
         service: OnceLock<Weak<UpdateService>>,
     }
 
@@ -583,10 +711,13 @@ mod tests {
             self.now.load(Ordering::SeqCst)
         }
         fn idle_secs(&self) -> u64 {
-            IDLE_SECS
+            self.idle.load(Ordering::SeqCst)
         }
         fn settings_open(&self) -> bool {
-            false
+            self.settings_open.load(Ordering::SeqCst)
+        }
+        fn may_act_alone(&self) -> bool {
+            self.acts_alone.load(Ordering::SeqCst)
         }
         fn check_updates(&self) -> bool {
             self.check_updates.load(Ordering::SeqCst)
@@ -607,7 +738,7 @@ mod tests {
         fn changed(&self) {
             self.changes.fetch_add(1, Ordering::SeqCst);
             if let Some(service) = self.service.get().and_then(Weak::upgrade) {
-                self.phases.lock().unwrap().push(service.view().phase);
+                self.views.lock().unwrap().push(service.view());
             }
         }
     }
@@ -655,6 +786,9 @@ mod tests {
             });
             let env = Arc::new(FakeEnv {
                 now: AtomicI64::new(T),
+                idle: AtomicU64::new(IDLE_SECS),
+                settings_open: AtomicBool::new(false),
+                acts_alone: AtomicBool::new(true),
                 check_updates: AtomicBool::new(true),
                 auto_update: AtomicBool::new(false),
                 available: Mutex::default(),
@@ -662,7 +796,7 @@ mod tests {
                 changes: AtomicUsize::new(0),
                 opened: AtomicUsize::new(0),
                 state_path: state_path.clone(),
-                phases: Mutex::default(),
+                views: Mutex::default(),
                 service: OnceLock::new(),
             });
             let service = UpdateService::new(backend.clone(), env.clone(), state_path, "0.4.0");
@@ -1032,6 +1166,412 @@ mod tests {
         assert_eq!(rig.notices(), [Notice::Available("0.5.0".into())]);
     }
 
+    /// 0.5.0 was found an hour ago, and the user turned automatic installing on.
+    fn automatic(answers: impl IntoIterator<Item = Result<Option<Found>, String>>) -> Rig {
+        automatic_with(answers, |_| {})
+    }
+
+    fn automatic_with(
+        answers: impl IntoIterator<Item = Result<Option<Found>, String>>,
+        change: impl FnOnce(&mut UpdateState),
+    ) -> Rig {
+        let rig = Rig::build(answers, None, |path| {
+            let mut saved = UpdateState {
+                found: Some("0.5.0".into()),
+                found_notes: Some("New.".into()),
+                last_check: Some(T - 3600),
+                ..UpdateState::default()
+            };
+            change(&mut saved);
+            state::save(path, &saved).unwrap();
+        });
+        rig.env.auto_update.store(true, Ordering::SeqCst);
+        rig
+    }
+
+    fn tries(times: &[i64]) -> impl FnOnce(&mut UpdateState) + '_ {
+        |s| {
+            s.tries_version = Some("0.5.0".into());
+            s.tries = times.to_vec();
+        }
+    }
+
+    impl Rig {
+        fn idle(&self, secs: u64) {
+            self.env.idle.store(secs, Ordering::SeqCst);
+        }
+
+        /// Runs `meanwhile` while the download that `work` starts is halfway.
+        async fn during_download<F>(&self, work: F, meanwhile: impl FnOnce(&Rig))
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            let gate = Arc::new(Semaphore::new(0));
+            *self.backend.download_gate.lock().unwrap() = Some(gate.clone());
+            let before = self.downloads();
+            let work = tokio::spawn(work);
+            for _ in 0..1000 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(self.downloads(), before + 1, "it downloads");
+            meanwhile(self);
+            gate.add_permits(1);
+            work.await.unwrap();
+            *self.backend.download_gate.lock().unwrap() = None;
+        }
+
+        fn tick(&self) -> impl Future<Output = ()> + Send + 'static {
+            let service = self.service.clone();
+            async move { service.tick().await }
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_installs_a_known_update() {
+        let rig = automatic([found("0.5.0")]);
+        rig.idle(IDLE_SECS - 1);
+        rig.service.tick().await;
+        assert_eq!(rig.checks(), 0, "not idle for long enough");
+        rig.idle(IDLE_SECS);
+        rig.service.tick().await;
+        assert_eq!((rig.checks(), rig.downloads()), (1, 1));
+        let installs = rig.installs();
+        assert_eq!(installs.len(), 1);
+        let saved = &installs[0].1;
+        assert_eq!(saved.tries, [T], "saved before the install");
+        let by_itself = Installing {
+            version: "0.5.0".into(),
+            by_hand: false,
+        };
+        assert_eq!(saved.installing.as_ref(), Some(&by_itself));
+        assert!(rig.notices().is_empty());
+        assert_eq!(rig.opened(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_update_found_by_the_daily_check_installs_while_idle() {
+        let rig = Rig::new([found("0.5.0"), found("0.5.0")]);
+        rig.env.auto_update.store(true, Ordering::SeqCst);
+        rig.service.start().await;
+        rig.service.tick().await;
+        rig.service.tick().await;
+        assert_eq!((rig.downloads(), rig.installs().len()), (1, 1));
+        assert!(rig.notices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nothing_installs_by_itself_where_it_may_not() {
+        type TurnOff = fn(&Rig);
+        let turn_off: [(&str, TurnOff); 3] = [
+            ("automatic installing off", |r| {
+                r.env.auto_update.store(false, Ordering::SeqCst)
+            }),
+            ("daily check off", |r| {
+                r.env.check_updates.store(false, Ordering::SeqCst)
+            }),
+            ("Store version, test run or not installed", |r| {
+                r.env.acts_alone.store(false, Ordering::SeqCst)
+            }),
+        ];
+        for (why, turn_off) in turn_off {
+            let rig = automatic([]);
+            turn_off(&rig);
+            rig.service.start().await;
+            rig.service.tick().await;
+            assert_eq!((rig.checks(), rig.downloads()), (0, 0), "{why}");
+        }
+        let rig = automatic([]);
+        // A folder where the temporary file goes makes every save fail.
+        std::fs::create_dir(rig.dir.path().join("update.json.tmp")).unwrap();
+        rig.service.start().await;
+        rig.service.tick().await;
+        assert_eq!((rig.checks(), rig.downloads()), (0, 0), "not saved");
+    }
+
+    #[tokio::test]
+    async fn nothing_installs_by_itself_until_the_user_turns_it_on() {
+        use crate::prefs::{self, AppPrefs};
+        let new = serde_json::to_string(&AppPrefs::new(true)).unwrap();
+        for json in [
+            new.as_str(),
+            r#"{"autostart":true,"checkUpdates":true}"#,
+            // As 0.3.0 wrote it.
+            r#"{"autostart":true,"side":"tray","edgeOffset":0}"#,
+            r#"{"autostart":true,"autoUpdate":"yes"}"#,
+            r#"{"autostart":true,"autoUpdate":1}"#,
+            "{",
+        ] {
+            let rig = automatic([]);
+            let path = rig.dir.path().join("app.json");
+            std::fs::write(&path, json).unwrap();
+            let auto = prefs::is_on(&path, |p| p.auto_update);
+            rig.env.auto_update.store(auto, Ordering::SeqCst);
+            rig.service.start().await;
+            rig.service.tick().await;
+            assert_eq!((rig.checks(), rig.downloads()), (0, 0), "{json}");
+        }
+    }
+
+    #[tokio::test]
+    async fn coming_back_during_the_download_stops_the_install() {
+        let rig = automatic([found("0.5.0"), found("0.5.0")]);
+        rig.during_download(rig.tick(), |rig| rig.idle(0)).await;
+        assert!(rig.installs().is_empty());
+        let saved = rig.saved();
+        assert_eq!((saved.tries, saved.installing), (vec![], None));
+        assert_eq!(rig.service.view().phase, Phase::Available);
+        rig.service.tick().await;
+        assert_eq!(rig.checks(), 1, "the user is still there");
+
+        rig.idle(IDLE_SECS);
+        rig.service.tick().await;
+        assert_eq!(rig.installs().len(), 1);
+        assert_eq!(rig.installs()[0].0, b"installer");
+        assert_eq!((rig.checks(), rig.downloads()), (2, 1), "downloaded once");
+    }
+
+    #[tokio::test]
+    async fn opening_settings_during_the_download_stops_the_install() {
+        let open = |rig: &Rig| rig.env.settings_open.store(true, Ordering::SeqCst);
+        let rig = automatic([found("0.5.0"), found("0.5.0")]);
+        rig.during_download(rig.tick(), open).await;
+        assert!(rig.installs().is_empty());
+        assert!(rig.saved().tries.is_empty());
+        // The user can install it from there, without another download.
+        assert_eq!(rig.service.view().phase, Phase::Available);
+        rig.service.install_now().await;
+        assert_eq!((rig.downloads(), rig.installs().len()), (1, 1));
+
+        let rig = automatic([found("0.5.0")]);
+        let service = rig.service.clone();
+        let start = async move { service.start().await };
+        rig.during_download(start, open).await;
+        assert!(rig.installs().is_empty(), "at the start too");
+    }
+
+    #[tokio::test]
+    async fn turning_it_off_during_the_download_stops_the_install() {
+        let rig = automatic([found("0.5.0")]);
+        let off = |rig: &Rig| rig.env.auto_update.store(false, Ordering::SeqCst);
+        rig.during_download(rig.tick(), off).await;
+        assert!(rig.installs().is_empty());
+        assert!(rig.saved().tries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_kept_download_of_another_version_is_not_installed() {
+        let rig = automatic([found("0.5.0"), found("0.6.0")]);
+        rig.during_download(rig.tick(), |rig| rig.idle(0)).await;
+        rig.idle(IDLE_SECS);
+        rig.service.tick().await;
+        assert_eq!((rig.downloads(), rig.installs().len()), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_try_that_cannot_be_saved_is_not_made() {
+        let rig = automatic([found("0.5.0")]);
+        let block = |rig: &Rig| {
+            std::fs::create_dir(rig.dir.path().join("update.json.tmp")).unwrap();
+        };
+        rig.during_download(rig.tick(), block).await;
+        assert!(rig.installs().is_empty());
+        assert_eq!(rig.service.view().phase, Phase::Available);
+        rig.service.tick().await;
+        assert_eq!(rig.checks(), 1);
+    }
+
+    #[tokio::test]
+    async fn next_start_installs_without_idle() {
+        let rig = automatic([found("0.5.0")]);
+        rig.idle(0);
+        rig.service.start().await;
+        assert_eq!((rig.checks(), rig.downloads()), (1, 1));
+        assert_eq!(rig.installs()[0].1.tries, [T]);
+        assert!(rig.notices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn next_start_without_internet_waits_for_idle() {
+        let rig = automatic([Err(OFFLINE.into()), found("0.5.0")]);
+        rig.idle(0);
+        rig.service.start().await;
+        assert_eq!((rig.checks(), rig.downloads()), (1, 0));
+        let saved = rig.saved();
+        assert!(saved.tries.is_empty());
+        // The network is often not there yet. The next check is not put off.
+        assert_eq!((saved.failed_checks, saved.last_failed_check), (0, None));
+        rig.service.tick().await;
+        assert_eq!(rig.checks(), 1);
+        rig.idle(IDLE_SECS);
+        rig.service.tick().await;
+        assert_eq!(rig.installs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn idle_without_internet_does_not_check_every_minute() {
+        let rig = automatic([Err(OFFLINE.into())]);
+        for _ in 0..10 {
+            rig.service.tick().await;
+        }
+        assert_eq!((rig.checks(), rig.downloads()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_failed_idle_install_is_not_repeated_at_the_next_start() {
+        let rig = automatic_with([], |s| {
+            tries(&[T - 60])(s);
+            s.installing = Some(Installing {
+                version: "0.5.0".into(),
+                by_hand: false,
+            });
+        });
+        rig.service.start().await;
+        rig.service.tick().await;
+        assert_eq!((rig.checks(), rig.downloads()), (0, 0));
+        assert!(rig.notices().is_empty(), "the first failure is quiet");
+        assert_eq!(rig.opened(), 0);
+        let view = rig.service.view();
+        assert_eq!(
+            (view.phase, view.failed),
+            (Phase::Error, Some(Failed::Install))
+        );
+        assert_eq!(view.notes.as_deref(), Some("New."));
+    }
+
+    #[tokio::test]
+    async fn nothing_installs_by_itself_right_after_a_failure_by_hand() {
+        let rig = automatic_with([], |s| policy::record_try(s, "0.5.0", T, true));
+        rig.service.start().await;
+        assert_eq!((rig.opened(), rig.checks()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn gives_up_after_two_and_says_so_once() {
+        let rig = automatic_with([found("0.5.0")], |s| {
+            tries(&[T - 2 * DAY])(s);
+            policy::record_try(s, "0.5.0", T - DAY, false);
+        });
+        rig.service.start().await;
+        assert_eq!(rig.notices(), [Notice::GaveUp("0.5.0".into())]);
+        assert_eq!((rig.checks(), rig.opened()), (0, 0));
+        rig.service.start().await;
+        // Nor does a check that finds it again announce it.
+        rig.a_day_later();
+        rig.service.tick().await;
+        rig.service.tick().await;
+        assert_eq!((rig.checks(), rig.downloads()), (1, 0));
+        assert_eq!(rig.notices().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_second_installer_does_not_start() {
+        let rig = automatic_with([found("0.5.0")], tries(&[T - DAY]));
+        *rig.backend.install_error.lock().unwrap() = Some("no".into());
+        rig.service.tick().await;
+        assert_eq!(rig.notices(), [Notice::GaveUp("0.5.0".into())]);
+        assert_eq!(rig.saved().announced.as_deref(), Some("0.5.0"));
+        assert_eq!(rig.opened(), 0);
+        rig.service.start().await;
+        assert_eq!(rig.notices().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failure_by_hand_after_giving_up_is_not_giving_up_again() {
+        let rig = automatic_with([], |s| {
+            tries(&[T - 3 * DAY, T - 2 * DAY])(s);
+            policy::record_try(s, "0.5.0", T, true);
+        });
+        rig.service.start().await;
+        assert!(rig.notices().is_empty());
+        assert_eq!(rig.opened(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_good_update_says_so_once() {
+        for by_hand in [false, true] {
+            let rig = Rig::build([], None, |path| {
+                let mut saved = UpdateState::default();
+                policy::record_try(&mut saved, "0.4.0", T, by_hand);
+                state::save(path, &saved).unwrap();
+            });
+            rig.service.start().await;
+            rig.service.start().await;
+            assert_eq!(rig.notices(), [Notice::Updated("0.4.0".into())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_waits_for_the_next_check() {
+        let rig = automatic([found("0.5.0"), found("0.5.0"), found("0.5.0")]);
+        *rig.backend.download_error.lock().unwrap() = Some("The download failed".into());
+        for _ in 0..10 {
+            rig.service.tick().await;
+        }
+        assert_eq!(rig.downloads(), 1);
+        assert!(rig.saved().tries.is_empty());
+        let view = rig.service.view();
+        assert_eq!(view.message.as_deref(), Some("The download failed"));
+        assert_eq!((view.failed, rig.opened()), (Some(Failed::Install), 0));
+
+        *rig.backend.download_error.lock().unwrap() = None;
+        rig.a_day_later();
+        rig.service.tick().await;
+        rig.service.tick().await;
+        assert_eq!((rig.downloads(), rig.installs().len()), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn an_older_version_after_a_withdrawn_one_is_announced() {
+        // The check inside the install is the one that finds it.
+        for ticks in [1, 5] {
+            let rig = automatic_with([found("0.4.5")], tries(&[T - 2 * DAY]));
+            for _ in 0..ticks {
+                rig.service.tick().await;
+            }
+            assert_eq!((rig.checks(), rig.downloads()), (1, 0));
+            assert_eq!(rig.notices(), [Notice::Available("0.4.5".into())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn version_and_notes_switch_together_during_an_install() {
+        let rig = automatic([found_with("0.6.0", "Newer.")]);
+        rig.service.tick().await;
+        let views = rig.env.views.lock().unwrap();
+        let of = |phase| views.iter().filter(move |v| v.phase == phase);
+        assert_eq!(of(Phase::Checking).count(), 1);
+        for (phase, version, notes) in [
+            (Phase::Checking, "0.5.0", "New."),
+            (Phase::Downloading, "0.6.0", "Newer."),
+            (Phase::Installing, "0.6.0", "Newer."),
+        ] {
+            assert!(of(phase).count() > 0, "{phase:?}");
+            for view in of(phase) {
+                assert_eq!(view.version.as_deref(), Some(version), "{phase:?}");
+                assert_eq!(view.notes.as_deref(), Some(notes), "{phase:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_automatic_install_does_not_hold_up_the_page() {
+        let rig = automatic([found("0.5.0")]);
+        let service = rig.service.clone();
+        let clicks = move |_: &Rig| {
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            assert_eq!(service.view().phase, Phase::Downloading);
+            for mut click in [
+                Box::pin(service.check_now()) as Pin<Box<dyn Future<Output = ()>>>,
+                Box::pin(service.install_now()),
+            ] {
+                assert!(click.as_mut().poll(&mut cx).is_ready());
+            }
+        };
+        rig.during_download(rig.tick(), clicks).await;
+        assert_eq!((rig.checks(), rig.installs().len()), (1, 1));
+    }
+
     #[tokio::test]
     async fn install_now_saves_the_try_before_installing() {
         let rig = Rig::new([found("0.5.0")]);
@@ -1046,7 +1586,8 @@ mod tests {
         };
         assert_eq!(saved.installing.as_ref(), Some(&by_hand));
         assert!(saved.tries.is_empty(), "only automatic tries count");
-        let phases = rig.env.phases.lock().unwrap().clone();
+        let views = rig.env.views.lock().unwrap();
+        let phases: Vec<Phase> = views.iter().map(|v| v.phase).collect();
         let expected = [
             Phase::Checking,
             Phase::Available,
@@ -1288,15 +1829,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_installed_github_version_shows_notifications() {
+    fn only_the_installed_github_version_acts_alone() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("perchbar.exe");
-        assert!(!Updates::Daily.may_notify(&exe), "not installed");
+        assert!(!Updates::Daily.may_act_alone(&exe), "not installed");
 
         std::fs::write(dir.path().join("uninstall.exe"), "").unwrap();
-        assert!(Updates::Daily.may_notify(&exe));
-        assert!(!Updates::OnlyByHand.may_notify(&exe));
-        assert!(!Updates::Off.may_notify(&exe));
+        assert!(Updates::Daily.may_act_alone(&exe));
+        assert!(!Updates::OnlyByHand.may_act_alone(&exe));
+        assert!(!Updates::Off.may_act_alone(&exe));
     }
 
     #[test]

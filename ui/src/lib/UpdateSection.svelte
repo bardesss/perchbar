@@ -5,6 +5,7 @@
     checkForUpdates,
     installUpdate,
     openReleaseNotes,
+    setAutoUpdate,
     setCheckUpdates,
     type CommandError,
     type UpdateView,
@@ -14,15 +15,17 @@
 
   interface Props {
     checkUpdates: boolean;
+    autoUpdate: boolean;
     update: UpdateView;
     onchanged: () => Promise<void>;
     onwhatsnew: () => void;
   }
 
-  let { checkUpdates, update, onchanged, onwhatsnew }: Props = $props();
+  let { checkUpdates, autoUpdate, update, onchanged, onwhatsnew }: Props = $props();
 
   let error: string | null = $state(null);
-  let saving = $state(false);
+  // The switch that is being saved.
+  let saving: "check" | "auto" | null = $state(null);
   // What the user asked for here, until its answer is in `update`.
   let asking = $state(false);
   const running = $derived(["checking", "downloading", "installing"].includes(update.phase));
@@ -66,24 +69,24 @@
     else button?.focus();
   }
 
-  async function toggle(e: Event) {
+  async function toggle(which: "check" | "auto", e: Event) {
     const box = e.currentTarget as HTMLInputElement;
     // Not disabled while saving: that would drop keyboard focus.
     if (saving) {
       box.checked = !box.checked;
       return;
     }
-    saving = true;
+    saving = which;
     error = null;
     try {
-      await setCheckUpdates(box.checked);
+      await (which === "check" ? setCheckUpdates : setAutoUpdate)(box.checked);
     } catch (err) {
       error = (err as CommandError).message;
     }
     // Show what is saved now, whichever way it went.
     await onchanged();
-    box.checked = checkUpdates;
-    saving = false;
+    box.checked = which === "check" ? checkUpdates : autoUpdate;
+    saving = null;
   }
 
   async function ask(command: () => Promise<void>) {
@@ -123,10 +126,27 @@
       type="checkbox"
       role="switch"
       checked={checkUpdates}
-      aria-busy={saving}
-      onchange={toggle}
+      aria-busy={saving === "check"}
+      onchange={(e) => toggle("check", e)}
     />
   </div>
+  <div class="row">
+    <label for="auto-update">Install updates automatically</label>
+    <input
+      id="auto-update"
+      class="switch"
+      type="checkbox"
+      role="switch"
+      checked={autoUpdate}
+      disabled={!checkUpdates}
+      aria-describedby={checkUpdates ? undefined : "auto-update-note"}
+      aria-busy={saving === "auto"}
+      onchange={(e) => toggle("auto", e)}
+    />
+  </div>
+  {#if !checkUpdates}
+    <p id="auto-update-note" class="muted">Turn on the daily check to use this.</p>
+  {/if}
   <div class="buttons">
     <button
       type="button"

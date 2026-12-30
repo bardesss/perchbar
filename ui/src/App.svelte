@@ -184,6 +184,7 @@
         side={view.side}
         edgeOffset={view.edgeOffset}
         checkUpdates={view.checkUpdates}
+        autoUpdate={view.autoUpdate}
         update={view.update}
         version={view.version}
         onchanged={refresh}

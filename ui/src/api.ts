@@ -219,7 +219,9 @@ export const getLogs = (id: string) => call<LogLine[]>("get_logs", { id });
 export const setAutostart = (on: boolean) => call<void>("set_autostart", { on });
 export const setSide = (side: Side) => call<void>("set_side", { side });
 export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { dip });
+/** Off turns automatic installing off as well. */
 export const setCheckUpdates = (on: boolean) => call<void>("set_check_updates", { on });
+export const setAutoUpdate = (on: boolean) => call<void>("set_auto_update", { on });
 /** Resolves when the check is done; its answer is in the state. */
 export const checkForUpdates = () => call<void>("check_for_updates");
 /** Looks for the newest version, downloads and installs it. Perchbar restarts. */

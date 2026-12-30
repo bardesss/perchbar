@@ -38,18 +38,20 @@ pub fn check_due(s: &UpdateState, now: i64) -> bool {
     }
 }
 
+/// Whether `version` will never be installed automatically again.
+pub fn out_of_tries(s: &UpdateState, version: &str) -> bool {
+    s.tries_version.as_deref().is_some_and(|tried| {
+        // Only one version's tries are kept, so an older one, offered again
+        // when a release is withdrawn, gets none.
+        is_newer(tried, version) || (tried == version && s.tries.len() >= MAX_TRIES)
+    })
+}
+
 /// Whether `version` may be installed automatically once more.
 pub fn may_try(s: &UpdateState, version: &str, now: i64) -> bool {
-    // Only one version's tries are kept, so an older one, offered again when a
-    // release is withdrawn, gets none.
-    if s.tries_version
-        .as_deref()
-        .is_some_and(|t| is_newer(t, version))
-    {
-        return false;
-    }
-    s.tries_version.as_deref() != Some(version)
-        || (s.tries.len() < MAX_TRIES && s.tries.iter().all(|&t| waited(t, DAY, now)))
+    !out_of_tries(s, version)
+        && (s.tries_version.as_deref() != Some(version)
+            || s.tries.iter().all(|&t| waited(t, DAY, now)))
 }
 
 /// A failed download waits for the next successful check.
@@ -65,7 +67,12 @@ pub fn may_install_idle(
     idle: u64,
     settings_open: bool,
 ) -> bool {
-    idle >= IDLE_SECS && !settings_open && may_install_at_start(s, current, now)
+    // An install starts with a check. After a failed one, that waits for the
+    // next daily check instead of being repeated every minute.
+    idle >= IDLE_SECS
+        && !settings_open
+        && s.last_failed_check.is_none()
+        && may_install_at_start(s, current, now)
 }
 
 pub fn may_install_at_start(s: &UpdateState, current: &str, now: i64) -> bool {
@@ -94,7 +101,7 @@ pub fn record_try(s: &mut UpdateState, version: &str, now: i64, by_hand: bool) {
 
 /// Each version is announced once, and not at all when it installs by itself.
 pub fn should_announce(s: &UpdateState, version: &str, auto: bool) -> bool {
-    !auto && s.announced.as_deref() != Some(version)
+    (!auto || out_of_tries(s, version)) && s.announced.as_deref() != Some(version)
 }
 
 /// What became of the install that was running at the last exit.
@@ -345,6 +352,28 @@ mod tests {
         };
         assert!(!should_announce(&told, "0.5.0", false));
         assert!(should_announce(&told, "0.5.1", false));
+    }
+
+    #[test]
+    fn a_version_that_never_installs_by_itself_is_announced() {
+        let mut st = s();
+        record_try(&mut st, "0.5.0", T, false);
+        assert!(!should_announce(&st, "0.5.0", true), "one try is left");
+        assert!(should_announce(&st, "0.4.5", true), "0.5.0 was withdrawn");
+        record_try(&mut st, "0.5.0", T + DAY, false);
+        assert!(should_announce(&st, "0.5.0", true), "no try is left");
+        assert!(!should_announce(&st, "0.5.1", true));
+    }
+
+    #[test]
+    fn idle_install_waits_after_a_failed_check() {
+        let st = UpdateState {
+            last_failed_check: Some(T),
+            failed_checks: 1,
+            ..found()
+        };
+        assert!(!may_install_idle(&st, "0.4.0", T + 60, 600, false));
+        assert!(may_install_at_start(&st, "0.4.0", T + 60));
     }
 
     #[test]
