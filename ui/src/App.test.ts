@@ -109,7 +109,7 @@ test("a request for the update does nothing in the Store version", async () => {
   expect(document.activeElement).toBe(document.body);
 });
 
-const nothing = { network: [], files: [], sources: [] };
+const nothing = { network: [] };
 
 function withWidgets(ids: string[], update: UpdateView | null = null): StateView {
   const widget: WidgetView = {

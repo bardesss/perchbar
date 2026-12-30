@@ -91,12 +91,6 @@ pub enum TextSize {
     Small,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ClickAction {
-    Settings,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Block {
@@ -154,23 +148,25 @@ pub struct Output {
     pub frames: Vec<Frame>,
     #[serde(default)]
     pub rotate: Option<u32>,
-    #[serde(default)]
-    pub click: Option<ClickAction>,
 }
 
 /// Parse and validate a widget's returned value. Accepts a full `Output`
 /// (has `frames`) or a single `Frame` (shorthand).
-pub fn parse(v: serde_json::Value) -> Result<Output, DisplayError> {
+pub fn parse(mut v: serde_json::Value) -> Result<Output, DisplayError> {
     let invalid = |e: serde_json::Error| DisplayError::Invalid(e.to_string());
     let is_output = v.as_object().is_some_and(|o| o.contains_key("frames"));
     let mut out = if is_output {
+        // Perchbar 0.4.0 and older accepted `click` here and did nothing with
+        // it. It is ignored, so those widgets keep working.
+        if let Some(o) = v.as_object_mut() {
+            o.remove("click");
+        }
         serde_json::from_value::<Output>(v).map_err(invalid)?
     } else {
         let frame = serde_json::from_value::<Frame>(v).map_err(invalid)?;
         Output {
             frames: vec![frame],
             rotate: None,
-            click: None,
         }
     };
     validate(&mut out)?;
@@ -334,11 +330,17 @@ mod tests {
 
     #[test]
     fn full_output_with_rotate() {
-        let o = parse(json!({"frames":[text_frame(), text_frame()],"rotate":5,"click":"settings"}))
-            .unwrap();
+        let o = parse(json!({"frames":[text_frame(), text_frame()],"rotate":5})).unwrap();
         assert_eq!(o.frames.len(), 2);
         assert_eq!(o.rotate, Some(5));
-        assert_eq!(o.click, Some(ClickAction::Settings));
+    }
+
+    #[test]
+    fn old_click_is_ignored() {
+        let with = parse(json!({"frames":[text_frame()],"click":"settings"})).unwrap();
+        assert_eq!(with, parse(json!({"frames":[text_frame()]})).unwrap());
+        // Any other unknown field is still an error.
+        assert!(parse(json!({"frames":[text_frame()],"clik":"settings"})).is_err());
     }
 
     #[test]
@@ -365,7 +367,6 @@ mod tests {
                 tooltip: None,
             }],
             rotate: None,
-            click: None,
         };
         assert!(validate(&mut o).is_err());
     }
