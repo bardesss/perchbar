@@ -8,10 +8,16 @@
    git push origin v0.2.0
    ```
 
-3. The **Release** workflow tests, builds the installer and the portable exe, writes `SHA256SUMS.txt` and creates a **draft** release with generated notes.
-4. Open the draft on the Releases page, put the changelog section above the generated notes, check the files, then publish it as the latest release.
+3. The **Release** workflow tests, builds and signs the installers, writes `latest.json` and `SHA256SUMS.txt` and creates a **draft** release with generated notes.
+4. Open the draft on the Releases page, put the changelog section above the generated notes, check the files (see below), then publish it as the latest release.
 
 The workflow fails if the tag does not match the version in both files.
+
+A release has these files:
+
+- `Perchbar-<version>-x64-setup.exe` and `Perchbar-<version>-arm64-setup.exe`
+- `latest.json`: the version, and the download link and signature of each installer
+- `SHA256SUMS.txt`: the checksums of the installers
 
 The Rust build embeds the settings window from `ui/dist`. The workflow builds it with Node 22 before the Rust steps; for a local build run these first:
 
@@ -22,9 +28,26 @@ npm --prefix ui run build
 
 `cargo tauri build` (run in `app/`) also runs both through `beforeBuildCommand`.
 
-To build without releasing, run the **Release** workflow by hand from the Actions tab. The files are attached to the run as an artifact.
+To build without releasing, run the **Release** workflow by hand from the Actions tab. The files are attached to the run as artifacts. A manual run signs the installers too, so it needs both secrets (see below).
 
 Builds are not code-signed yet, so SmartScreen warns on first run.
+
+## The update key
+
+The `sign` job of the workflow signs both installers with the update key. Each signature also contains the version of the release. The signatures end up in `latest.json`. They are for the updater, which is not in the app yet. This is separate from code signing and does not affect SmartScreen.
+
+- The private key and its password are the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. GitHub does not show them again, so the owner also keeps a backup of both outside GitHub. Never commit them.
+- The public key is `plugins.updater.pubkey` in `app/tauri.conf.json` and is built into the app. The workflow fails if it does not belong to the private key in the secrets.
+- An installed copy with the updater accepts only installers signed with the key it was built with. If the key or its password is lost, those copies cannot update any more. Make a new key, replace both secrets and the public key, and release. Everyone has to run that installer by hand once.
+- If the key leaks, someone who can also publish a release in this repository can get their own installer accepted by those copies. Replace the key in the same way at once, and tell people in the release notes to run the new installer by hand.
+
+Make a key with:
+
+```bash
+npx @tauri-apps/cli@2.13.1 signer generate -w "$HOME/perchbar-updater.key"
+```
+
+Builds do not sign, so a local `tauri build` needs no key.
 
 ## Microsoft Store
 
