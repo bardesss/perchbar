@@ -117,19 +117,45 @@ test("a position that cannot be saved shows the error and goes back", async () =
   await waitFor(() => expect(side.value).toBe("tray"));
 });
 
+/** A backend whose saves wait until the test ends them, in order. */
+function held() {
+  const saves: { finish: () => void; fail: (message: string) => void }[] = [];
+  const save = () =>
+    new Promise<void>((finish, reject) => {
+      saves.push({ finish, fail: (message) => reject({ message }) });
+    });
+  return { saves, save };
+}
+
+/** Lets everything that is ready to run finish. */
+const settle = () => new Promise((done) => setTimeout(done));
+
 test("the last of two quick picks wins", async () => {
-  const finish: (() => void)[] = [];
-  const { user, side, calls } = await mount(() => new Promise<void>((done) => finish.push(done)));
+  const { saves, save } = held();
+  const { user, side, calls } = await mount(save);
   await user.selectOptions(side, "left");
   await user.selectOptions(side, "tray");
-  // The second save waits for the first, and stays on screen meanwhile.
+  // The second save waits for the first.
   expect(calls).toEqual([["set_side", { side: "left" }]]);
-  finish[0]();
+  saves[0].finish();
   await waitFor(() => expect(calls).toHaveLength(2));
   expect(calls[1]).toEqual(["set_side", { side: "tray" }]);
+  saves[1].finish();
+  await settle();
   expect(side.value).toBe("tray");
-  finish[1]();
-  // Let the second save land before looking again.
-  await new Promise((done) => setTimeout(done));
+});
+
+test("the error of a pick is not shown while a newer one is waiting", async () => {
+  const { saves, save } = held();
+  const { user, side, calls } = await mount(save);
+  await user.selectOptions(side, "left");
+  await user.selectOptions(side, "tray");
+  saves[0].fail("Disk full");
+  await waitFor(() => expect(calls).toHaveLength(2));
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
+  saves[1].finish();
+  await settle();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(side.value).toBe("tray");
 });
