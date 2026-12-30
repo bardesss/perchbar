@@ -51,6 +51,14 @@ fn join_for(t: JoinHandle<()>, timeout: Duration) {
 
 fn main() {
     if !first_instance() {
+        // Started again: the user is looking for it, and the strip may be
+        // hidden for lack of room. The first one may still be starting up.
+        for _ in 0..50 {
+            if strip::open_running_settings() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         return;
     }
     if let Err(e) = logger::init(&paths::log_file()) {
@@ -87,10 +95,11 @@ fn main() {
     } = setup::boot(&paths::data_dir());
 
     let (tx, rx) = mpsc::channel();
-    let tray_offset = prefs::load(&paths::prefs_file()).map_or(0, |p| p.tray_offset);
-    // The strip reads it before it first shows.
-    let _ = tx.send(StripEvent::TrayOffset(tray_offset));
-    let offset_tx = tx.clone();
+    if let Some(p) = prefs::load(&paths::prefs_file()) {
+        // The strip reads it before it first shows.
+        let _ = tx.send(StripEvent::Place(p.place()));
+    }
+    let place_tx = tx.clone();
     let publish_tx = tx.clone();
     let (bridge, bridge_rx) = StateBridge::new();
     // The same store, shared with the settings commands.
@@ -117,8 +126,8 @@ fn main() {
         sched.logbook(),
         autostart,
         paths::data_dir(),
-        Box::new(move |dip| {
-            let _ = offset_tx.send(StripEvent::TrayOffset(dip));
+        Box::new(move |place| {
+            let _ = place_tx.send(StripEvent::Place(place));
             strip::wake();
         }),
     );

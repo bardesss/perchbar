@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::webview::PageLoadEvent;
-use tauri::window::{Effect, EffectsBuilder};
+use tauri::window::{Color, Effect, EffectsBuilder};
 use tauri::{
     AppHandle, Emitter, Listener, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
@@ -144,6 +144,9 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
         .resizable(true)
         // Mica shows through a transparent window and page.
         .transparent(true)
+        // Tauri 2.13 no longer clears a transparent window by itself: without
+        // this the window stays white behind the page.
+        .background_color(Color(0, 0, 0, 0))
         .effects(EffectsBuilder::new().effect(Effect::Mica).build())
         // Shown once centered, so it does not jump.
         .visible(false)
@@ -249,8 +252,10 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         ipc::refresh_now,
         ipc::get_logs,
         ipc::set_autostart,
-        ipc::set_tray_offset,
+        ipc::set_side,
+        ipc::set_edge_offset,
         ipc::open_log_folder,
+        ipc::quit_app,
         ipc::inspect_folder,
         ipc::install_local,
         ipc::reload_widget,

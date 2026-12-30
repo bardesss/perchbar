@@ -133,7 +133,8 @@
     {#if view}
       <AppSettings
         autostart={view.autostart}
-        trayOffset={view.trayOffset}
+        side={view.side}
+        edgeOffset={view.edgeOffset}
         version={view.version}
         onchanged={refresh}
       />
@@ -204,6 +205,7 @@
 
   aside {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr auto auto;
     min-height: 0;
   }
