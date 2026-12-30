@@ -1,6 +1,6 @@
 # Releasing
 
-1. Set the same version in `app/Cargo.toml` and `app/tauri.conf.json` (for example `0.2.0`). In `CHANGELOG.md`, add a section `## [0.2.0] - YYYY-MM-DD` with what changed for users, under `Added`, `Changed`, `Fixed` or `Removed`, and its link at the bottom. The app shows that section, also to people who have not updated yet, so it has to be right before you tag. The tests fail when the current version has no section or the app cannot read a line. Merge that to `main`.
+1. Set the same version in `app/Cargo.toml` and `app/tauri.conf.json` (for example `0.2.0`), and run `cargo check` so that `Cargo.lock` gets it too. Commit all three. In `CHANGELOG.md`, add a section `## [0.2.0] - YYYY-MM-DD` with what changed for users, under `Added`, `Changed`, `Fixed` or `Removed`, and its link at the bottom. The app shows that section, also to people who have not updated yet, so it has to be right before you tag. The tests fail when the current version has no section or the app cannot read a line. Merge that to `main`.
 2. Tag the merge commit and push the tag:
 
    ```bash
@@ -9,7 +9,7 @@
    ```
 
 3. The **Release** workflow tests, builds and signs the installers, writes `latest.json` and `SHA256SUMS.txt` and creates a **draft** release with generated notes.
-4. Open the draft on the Releases page, put the changelog section above the generated notes, check the files (see below), then publish it as the latest release.
+4. Open the draft on the Releases page, put the changelog section above the generated notes, check the files (see below), then publish it as the latest release. For 0.4.0, put the line about the portable exe from the changelog at the very top of the text.
 
 The workflow fails if the tag does not match the version in both files.
 
@@ -38,8 +38,8 @@ The `sign` job of the workflow signs both installers with the update key. Each s
 
 - The private key and its password are the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. GitHub does not show them again, so the owner also keeps a backup of both outside GitHub. Never commit them.
 - The public key is `plugins.updater.pubkey` in `app/tauri.conf.json` and is built into the app. The workflow fails if it does not belong to the private key in the secrets.
-- An installed copy with the updater accepts only installers signed with the key it was built with. If the key or its password is lost, those copies cannot update any more. Make a new key, replace both secrets and the public key, and release. Everyone has to run that installer by hand once.
-- If the key leaks, someone who can also publish a release in this repository can get their own installer accepted by those copies. Replace the key in the same way at once, and tell people in the release notes to run the new installer by hand.
+- An installed copy with the updater accepts only installers signed with the key it was built with. If the key or its password is lost, those copies cannot update any more. Make a new key, replace both secrets and the public key, and release. Everyone has to run that installer by hand once. Say so in the section of that version in `CHANGELOG.md`: the app shows that section, not the text of the GitHub release.
+- If the key leaks, someone who can also publish a release in this repository can get their own installer accepted by those copies. Replace the key in the same way at once, and tell people in the same place, the section in `CHANGELOG.md`, to run the new installer by hand.
 
 Make a key with:
 

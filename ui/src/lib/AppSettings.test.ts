@@ -507,6 +507,24 @@ test("release notes open GitHub when the notes miss that version", async () => {
   expect(calls).toEqual([["open_release_notes", {}]]);
 });
 
+test("release notes open GitHub, where the installer is, after a failed install", async () => {
+  const { user, calls, onwhatsnew } = await mount(undefined, {
+    update: { ...FAILED, notes: notesFor("0.5.0") },
+  });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(onwhatsnew).not.toHaveBeenCalled();
+  expect(calls).toEqual([["open_release_notes", {}]]);
+});
+
+test("release notes open What's new after a failed check", async () => {
+  const { user, calls, onwhatsnew } = await mount(undefined, {
+    update: { ...FAILED, failed: "check", notes: notesFor("0.5.0") },
+  });
+  await user.click(screen.getByRole("button", { name: "Release notes" }));
+  expect(onwhatsnew).toHaveBeenCalledOnce();
+  expect(calls).toEqual([]);
+});
+
 test("the Store version has What's new as well", async () => {
   const { user, onwhatsnew } = await mount(undefined, { update: null });
   await user.click(screen.getByRole("button", { name: "What's new" }));

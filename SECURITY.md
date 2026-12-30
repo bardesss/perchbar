@@ -21,3 +21,4 @@ In scope:
 - Sandbox escapes
 - Permission bypasses (network, files, sources)
 - Secret leaks
+- Installing an update that is not signed with Perchbar's key

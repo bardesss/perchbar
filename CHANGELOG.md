@@ -20,7 +20,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Removed
 
-- The portable exe. Run the installer once; your widgets and settings stay.
+- The portable exe. Quit Perchbar, run the installer once and delete the portable exe. Your widgets and settings stay.
 
 ### Fixed
 

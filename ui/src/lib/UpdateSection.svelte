@@ -102,10 +102,14 @@
     asking = false;
   }
 
-  /** In What's new, or on GitHub when the update came without its notes. */
+  /**
+   * In What's new, or on GitHub when the update came without its notes or could
+   * not be installed: the installer can be downloaded there.
+   */
   async function openNotes() {
     error = null;
-    if (update.version && covers(update.notes, update.version)) {
+    const failed = update.failed === "install";
+    if (!failed && update.version && covers(update.notes, update.version)) {
       onwhatsnew();
       return;
     }
