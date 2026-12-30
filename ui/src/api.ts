@@ -26,8 +26,6 @@ export interface SettingField {
 
 export interface Permissions {
   network: string[];
-  files: string[];
-  sources: string[];
 }
 
 export interface WidgetView {

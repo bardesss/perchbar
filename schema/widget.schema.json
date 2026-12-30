@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://perchbar.dev/schema/widget.schema.json",
+  "$id": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
   "title": "Perchbar widget manifest (widget.json)",
   "type": "object",
   "required": ["id", "name", "formatVersion"],
@@ -29,9 +29,7 @@
       "additionalProperties": false,
       "default": {},
       "properties": {
-        "network": { "type": "array", "default": [], "items": { "$ref": "#/$defs/hostname" } },
-        "files": { "type": "array", "default": [], "items": { "type": "string" } },
-        "sources": { "type": "array", "default": [], "items": { "type": "string" } }
+        "network": { "type": "array", "default": [], "items": { "$ref": "#/$defs/hostname" } }
       }
     }
   },

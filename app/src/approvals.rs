@@ -26,27 +26,21 @@ fn host_in(host: &str, list: &[String]) -> bool {
     list.iter().any(|h| h.eq_ignore_ascii_case(host))
 }
 
-fn exact_in(item: &str, list: &[String]) -> bool {
-    list.iter().any(|x| x == item)
-}
-
-/// Whether every host, file and source in `asked` is in `approved`. Hosts
-/// compare ASCII case-insensitively, files and sources exactly.
+/// Whether every host in `asked` is in `approved`, compared ASCII
+/// case-insensitively.
 pub fn is_within(asked: &Permissions, approved: &Permissions) -> bool {
     asked.network.iter().all(|h| host_in(h, &approved.network))
-        && asked.files.iter().all(|f| exact_in(f, &approved.files))
-        && asked.sources.iter().all(|s| exact_in(s, &approved.sources))
 }
 
 /// What `asked` has that `approved` does not.
 pub fn added(asked: &Permissions, approved: &Permissions) -> Permissions {
-    let keep = |list: &[String], f: &dyn Fn(&str) -> bool| -> Vec<String> {
-        list.iter().filter(|x| !f(x)).cloned().collect()
-    };
     Permissions {
-        network: keep(&asked.network, &|h| host_in(h, &approved.network)),
-        files: keep(&asked.files, &|f| exact_in(f, &approved.files)),
-        sources: keep(&asked.sources, &|s| exact_in(s, &approved.sources)),
+        network: asked
+            .network
+            .iter()
+            .filter(|h| !host_in(h, &approved.network))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -200,28 +194,19 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn perms(network: &[&str], files: &[&str], sources: &[&str]) -> Permissions {
-        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect();
+    fn perms(network: &[&str]) -> Permissions {
         Permissions {
-            network: v(network),
-            files: v(files),
-            sources: v(sources),
+            network: network.iter().map(|x| x.to_string()).collect(),
         }
     }
 
     #[test]
     fn within_when_subset() {
-        let ab = perms(&["a.com", "b.com"], &[], &[]);
-        assert!(is_within(&perms(&["a.com"], &[], &[]), &ab));
-        assert!(!is_within(&perms(&["c.com"], &[], &[]), &ab));
-        assert!(is_within(&perms(&["A.COM"], &[], &[]), &ab));
+        let ab = perms(&["a.com", "b.com"]);
+        assert!(is_within(&perms(&["a.com"]), &ab));
+        assert!(!is_within(&perms(&["c.com"]), &ab));
+        assert!(is_within(&perms(&["A.COM"]), &ab));
         assert!(is_within(&Permissions::default(), &Permissions::default()));
-        // Files and sources count too, compared exactly.
-        assert!(!is_within(&perms(&[], &["x.txt"], &[]), &ab));
-        assert!(!is_within(&perms(&[], &[], &["cpu"]), &ab));
-        let all = perms(&["a.com"], &["x.txt"], &["cpu"]);
-        assert!(is_within(&perms(&[], &["x.txt"], &["cpu"]), &all));
-        assert!(!is_within(&perms(&[], &["X.txt"], &[]), &all));
     }
 
     #[test]
@@ -261,9 +246,9 @@ mod tests {
 
     #[test]
     fn added_lists_only_what_is_new() {
-        let asked = perms(&["a.com", "B.com", "c.com"], &["f"], &["cpu"]);
-        let approved = perms(&["A.com", "b.com"], &["f"], &[]);
-        assert_eq!(added(&asked, &approved), perms(&["c.com"], &[], &["cpu"]));
+        let asked = perms(&["a.com", "B.com", "c.com"]);
+        let approved = perms(&["A.com", "b.com"]);
+        assert_eq!(added(&asked, &approved), perms(&["c.com"]));
     }
 
     #[test]
@@ -272,10 +257,10 @@ mod tests {
         let path = dir.path().join("sub").join("approvals.json");
         let mut a = Approvals::load(&path);
         assert_eq!(a.get("x"), None);
-        a.set("x", perms(&["a.com"], &[], &[]));
+        a.set("x", perms(&["a.com"]));
         a.save(&path).unwrap();
         let back = Approvals::load(&path);
-        assert_eq!(back.get("x"), Some(perms(&["a.com"], &[], &[])));
+        assert_eq!(back.get("x"), Some(perms(&["a.com"])));
 
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Approvals::load(&path).get("x"), None);
@@ -289,6 +274,51 @@ mod tests {
                     .starts_with("approvals.json.bak-")
             });
         assert!(kept);
+    }
+
+    #[test]
+    fn approvals_from_0_4_0_keep_their_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("approvals.json");
+        let json = serde_json::json!({
+            "empty": {"network": ["a.com"], "files": [], "sources": []},
+            "filled": {"network": ["b.com"], "files": ["x.txt"], "sources": ["cpu"]},
+        });
+        std::fs::write(&path, json.to_string()).unwrap();
+        let a = Approvals::load(&path);
+        assert_eq!(a.get("empty"), Some(perms(&["a.com"])));
+        assert_eq!(a.get("filled"), Some(perms(&["b.com"])));
+        // Not taken for a corrupt file and moved aside.
+        assert!(path.is_file());
+        a.save(&path).unwrap();
+        assert_eq!(Approvals::load(&path), a);
+    }
+
+    #[test]
+    fn old_files_and_sources_give_and_block_nothing() {
+        let asks = |network: &[&str]| -> Arc<Manifest> {
+            let json = serde_json::json!({
+                "id": "x", "name": "X", "formatVersion": 1,
+                "permissions": {"network": network, "files": ["x.txt"], "sources": ["cpu"]}
+            });
+            Arc::new(serde_json::from_value(json).unwrap())
+        };
+        // 0.4.0 waited for a review of the files; now only hosts count.
+        let e = entry(
+            asks(&["a.com"]),
+            PathBuf::from("x"),
+            Some(&perms(&["a.com"])),
+        );
+        assert_eq!(e.blocked, None);
+        assert_eq!(e.approved, perms(&["a.com"]));
+        // A host that was not approved still waits for review.
+        let e = entry(
+            asks(&["a.com", "b.com"]),
+            PathBuf::from("x"),
+            Some(&perms(&["a.com"])),
+        );
+        assert_eq!(e.blocked.as_deref(), Some(REVIEW_REASON));
+        assert_eq!(e.approved, perms(&["a.com"]));
     }
 
     #[test]

@@ -1106,7 +1106,6 @@ mod tests {
                 tooltip: None,
             }],
             rotate: None,
-            click: None,
         };
         StripModel {
             slots: vec![Slot {

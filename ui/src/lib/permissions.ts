@@ -8,13 +8,10 @@ export interface PermissionLine {
   items: string[];
 }
 
-/** One line per kind of access asked for, or one line saying there is none. */
+/** The websites asked for, or one line saying there is no access. */
 export function permissionLines(p: Permissions): PermissionLine[] {
-  const lines: PermissionLine[] = [];
-  if (p.network.length > 0) lines.push({ lead: "This widget will contact:", items: p.network });
-  if (p.files.length > 0) lines.push({ lead: "It will read:", items: p.files });
-  if (p.sources.length > 0) lines.push({ lead: "It uses:", items: p.sources });
-  return lines.length > 0 ? lines : [{ lead: "No network, file or data access", items: [] }];
+  if (p.network.length > 0) return [{ lead: "This widget will contact:", items: p.network }];
+  return [{ lead: "No network, file or data access", items: [] }];
 }
 
 /**
