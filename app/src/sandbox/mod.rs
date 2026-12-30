@@ -2,6 +2,7 @@
 //! memory limits and a minimal host API (fetch, storage, log, time, format).
 
 mod host;
+pub(crate) use host::describe;
 pub use host::ReqwestClient;
 mod permissions;
 

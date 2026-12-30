@@ -23,6 +23,8 @@ const COMMANDS: &[&str] = &[
     "set_edge_offset",
     "set_check_updates",
     "set_auto_update",
+    "check_for_updates",
+    "open_release_notes",
     "open_log_folder",
     "quit_app",
     "inspect_folder",

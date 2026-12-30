@@ -104,6 +104,7 @@ impl App {
             autostart.clone(),
             data_dir.to_path_buf(),
             Box::new(|_| {}),
+            Box::new(|| None),
         );
         App { state, sched, seen }
     }

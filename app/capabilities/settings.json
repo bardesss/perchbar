@@ -27,6 +27,8 @@
     "allow-set-edge-offset",
     "allow-set-check-updates",
     "allow-set-auto-update",
+    "allow-check-for-updates",
+    "allow-open-release-notes",
     "allow-open-log-folder",
     "allow-quit-app",
     "allow-inspect-folder",

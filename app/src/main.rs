@@ -6,6 +6,8 @@ use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use tauri::Manager;
+
 use perchbar::commands::AppState;
 use perchbar::prefs::{self, Autostart, NoAutostart, Registration, RegistryAutostart};
 use perchbar::sandbox::ReqwestClient;
@@ -13,6 +15,8 @@ use perchbar::scheduler::Scheduler;
 use perchbar::settings_window::{self, ExitDecision, StateBridge};
 use perchbar::startup_task::StoreAutostart;
 use perchbar::strip::{self, StripEvent};
+use perchbar::update::tauri_backend::{AppEnv, TauriBackend};
+use perchbar::update::{UpdateService, Updates};
 use perchbar::{logger, package, paths, setup};
 
 /// Takes the session-wide `Local\Perchbar` mutex. Returns false when another
@@ -48,6 +52,20 @@ fn join_for(t: JoinHandle<()>, timeout: Duration) {
         std::thread::sleep(Duration::from_millis(10));
     }
     let _ = t.join();
+}
+
+/// How long after launch the first daily check may run.
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(2 * 60);
+const CHECK_TICK: Duration = Duration::from_secs(60);
+
+/// Settles the last update, then looks at the clock every minute.
+async fn keep_checking(updates: Arc<UpdateService>) {
+    updates.start().await;
+    tokio::time::sleep(FIRST_CHECK_AFTER).await;
+    loop {
+        updates.tick().await;
+        tokio::time::sleep(CHECK_TICK).await;
+    }
 }
 
 fn main() {
@@ -108,6 +126,8 @@ fn main() {
     let place_tx = tx.clone();
     let publish_tx = tx.clone();
     let (bridge, bridge_rx) = StateBridge::new();
+    let bridge = Arc::new(bridge);
+    let sched_bridge = bridge.clone();
     // The same store, shared with the settings commands.
     let sched_secrets = secret_store.clone();
     // The scheduler spawns onto the runtime it starts in, and its runner needs
@@ -122,11 +142,36 @@ fn main() {
                 // Runs on scheduler threads under the publish lock: never block.
                 let _ = publish_tx.send(StripEvent::Model(model));
                 strip::wake();
-                bridge.notify();
+                sched_bridge.notify();
             },
         )
     });
-    let state = AppState::new(
+    let how = Updates::pick(dev_mode, package::full_name().is_some());
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(settings_window::invoke_handler());
+    if how != Updates::Off {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("failed to build Perchbar");
+
+    let updates = (how != Updates::Off).then(|| {
+        Arc::new(UpdateService::new(
+            Arc::new(TauriBackend::new(app.handle().clone())),
+            Arc::new(AppEnv {
+                app: app.handle().clone(),
+                prefs_path: paths::prefs_file(),
+                bridge,
+            }),
+            paths::update_file(),
+            env!("CARGO_PKG_VERSION"),
+        ))
+    });
+    let asked = updates.clone();
+    // Managed before `run`, so before a settings window can open and ask.
+    app.manage(AppState::new(
         sched.clone(),
         secret_store,
         sched.logbook(),
@@ -136,13 +181,14 @@ fn main() {
             let _ = place_tx.send(StripEvent::Place(place));
             strip::wake();
         }),
-    );
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(state)
-        .invoke_handler(settings_window::invoke_handler())
-        .build(tauri::generate_context!())
-        .expect("failed to build Perchbar");
+        Box::new(move || asked.as_ref().map(|u| u.view())),
+    ));
+    if let Some(updates) = updates {
+        app.manage(updates.clone());
+        if how == Updates::Daily {
+            tauri::async_runtime::spawn(keep_checking(updates));
+        }
+    }
     settings_window::spawn_state_bridge(app.handle(), bridge_rx);
     let quit_handle = app.handle().clone();
     let open_handle = app.handle().clone();
