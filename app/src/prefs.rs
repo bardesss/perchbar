@@ -89,9 +89,31 @@ pub trait Autostart {
     /// turned it off.
     fn enabled(&self) -> bool;
     fn set(&self, on: bool) -> io::Result<()>;
-    /// None when Perchbar decides.
-    fn note(&self) -> Option<AutostartNote> {
-        None
+    /// `enabled`, and why the user cannot change it, if so. One question, so
+    /// the two always belong together.
+    fn state(&self) -> (bool, Option<AutostartNote>) {
+        (self.enabled(), None)
+    }
+}
+
+/// How this copy of Perchbar starts with Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    /// Not at all: dev and test runs.
+    None,
+    /// The `Run` key: the GitHub version.
+    RunKey,
+    /// The startup task in the package: the Store version.
+    StartupTask,
+}
+
+impl Registration {
+    pub fn pick(dev_mode: bool, packaged: bool) -> Registration {
+        match (dev_mode, packaged) {
+            (true, _) => Registration::None,
+            (false, true) => Registration::StartupTask,
+            (false, false) => Registration::RunKey,
+        }
     }
 }
 
@@ -392,6 +414,14 @@ mod tests {
         let got = startup(&path, &fake, &exe());
         assert!(!got.autostart);
         assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn only_a_package_uses_the_startup_task() {
+        assert_eq!(Registration::pick(false, false), Registration::RunKey);
+        assert_eq!(Registration::pick(false, true), Registration::StartupTask);
+        assert_eq!(Registration::pick(true, false), Registration::None);
+        assert_eq!(Registration::pick(true, true), Registration::None);
     }
 
     #[test]

@@ -62,13 +62,23 @@ fn current() -> (bool, Option<AutostartNote>) {
     }
 }
 
+/// Whether the task ended up as asked. Windows does not report a refusal as
+/// an error.
+fn changed(on: bool, state: StartupTaskState) -> io::Result<()> {
+    if read(state).0 == on {
+        return Ok(());
+    }
+    let e = format!("Windows left the startup task in state {}", state.0);
+    Err(io::Error::other(e))
+}
+
 impl Autostart for StoreAutostart {
     fn enabled(&self) -> bool {
         current().0
     }
 
-    fn note(&self) -> Option<AutostartNote> {
-        current().1
+    fn state(&self) -> (bool, Option<AutostartNote>) {
+        current()
     }
 
     fn set(&self, on: bool) -> io::Result<()> {
@@ -80,15 +90,7 @@ impl Autostart for StoreAutostart {
             task.Disable()?;
             Ok(task.State()?)
         })?;
-        // Windows does not count a refusal as an error.
-        if read(state).0 == on {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!(
-                "Windows left the startup task in state {}",
-                state.0
-            )))
-        }
+        changed(on, state)
     }
 }
 
@@ -118,6 +120,15 @@ mod tests {
         ] {
             assert_eq!(read(state), want, "{state:?}");
         }
+    }
+
+    #[test]
+    fn a_change_windows_refuses_is_an_error() {
+        assert!(changed(true, StartupTaskState::Enabled).is_ok());
+        assert!(changed(true, StartupTaskState::DisabledByUser).is_err());
+        assert!(changed(true, StartupTaskState::DisabledByPolicy).is_err());
+        assert!(changed(false, StartupTaskState::Disabled).is_ok());
+        assert!(changed(false, StartupTaskState::EnabledByPolicy).is_err());
     }
 
     #[test]

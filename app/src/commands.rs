@@ -586,14 +586,15 @@ impl AppState {
 
         let prefs = prefs::load(&self.prefs_file());
         let place = prefs.map(|p| p.place()).unwrap_or_default();
+        let (autostart, autostart_note) = self.autostart.state();
         Ok(StateView {
             widgets,
             missing_local,
             instances,
             groups: data.groups,
             order: data.order,
-            autostart: self.autostart.enabled(),
-            autostart_note: self.autostart.note(),
+            autostart,
+            autostart_note,
             side: place.side,
             edge_offset: place.offset,
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1352,7 +1353,7 @@ mod tests {
     use crate::sandbox::{HttpClient, HttpFuture, HttpRequest, RunError};
     use crate::scheduler::{Runner, Scheduler};
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct NoHttp;
     impl HttpClient for NoHttp {
@@ -1365,13 +1366,15 @@ mod tests {
     struct FakeAutostart {
         on: AtomicBool,
         note: Mutex<Option<AutostartNote>>,
+        asked: AtomicUsize,
     }
     impl Autostart for FakeAutostart {
         fn enabled(&self) -> bool {
-            self.on.load(Ordering::SeqCst)
+            self.state().0
         }
-        fn note(&self) -> Option<AutostartNote> {
-            *self.note.lock().unwrap()
+        fn state(&self) -> (bool, Option<AutostartNote>) {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            (self.on.load(Ordering::SeqCst), *self.note.lock().unwrap())
         }
         fn set(&self, on: bool) -> std::io::Result<()> {
             self.on.store(on, Ordering::SeqCst);
@@ -1820,6 +1823,8 @@ mod tests {
         assert_eq!(note(), "offInWindows");
         *rig.autostart.note.lock().unwrap() = Some(AutostartNote::Managed);
         assert_eq!(note(), "managed");
+        // Once per read: Windows can be slow, and two answers can differ.
+        assert_eq!(rig.autostart.asked.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

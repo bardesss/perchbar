@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use perchbar::commands::AppState;
-use perchbar::prefs::{self, Autostart, NoAutostart, RegistryAutostart};
+use perchbar::prefs::{self, Autostart, NoAutostart, Registration, RegistryAutostart};
 use perchbar::sandbox::ReqwestClient;
 use perchbar::scheduler::Scheduler;
 use perchbar::settings_window::{self, ExitDecision, StateBridge};
@@ -78,11 +78,11 @@ fn main() {
     // to start with Windows.
     let dev_mode = std::env::var_os(paths::DATA_DIR_ENV).is_some_and(|v| !v.is_empty());
     let exe = std::env::current_exe();
-    let autostart: Arc<dyn Autostart + Send + Sync> = match &exe {
-        _ if dev_mode => Arc::new(NoAutostart),
-        _ if package::full_name().is_some() => Arc::new(StoreAutostart),
-        Ok(exe) => Arc::new(RegistryAutostart { exe: exe.clone() }),
-        Err(_) => Arc::new(NoAutostart),
+    let registration = Registration::pick(dev_mode, package::full_name().is_some());
+    let autostart: Arc<dyn Autostart + Send + Sync> = match (registration, &exe) {
+        (Registration::StartupTask, _) => Arc::new(StoreAutostart),
+        (Registration::RunKey, Ok(exe)) => Arc::new(RegistryAutostart { exe: exe.clone() }),
+        _ => Arc::new(NoAutostart),
     };
     match &exe {
         Ok(exe) => {
