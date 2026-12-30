@@ -108,7 +108,7 @@ cargo run -p perchbar --release
 
 The settings window is built from `ui/` into `ui/dist`, which the Rust build embeds. Run the two npm commands again after changing anything in `ui/`.
 
-On first start you get a Bitcoin price and a world clock, and Perchbar turns on Start with Windows (switch it off in the settings window). Everything Perchbar stores lives in `%APPDATA%\Perchbar`: the widget list in `instances.json`, encrypted secrets in `secrets\` and the log in `perchbar.log`. Set `PERCHBAR_DATA_DIR` to use another folder while you test; such runs never register themselves to start with Windows.
+On first start you get a Bitcoin price and a world clock, and Perchbar turns on Start with Windows (switch it off in the settings window). Perchbar keeps its files in `%APPDATA%\Perchbar`: the widget list in `instances.json`, encrypted secrets in `secrets\` and the log in `perchbar.log`. Set `PERCHBAR_DATA_DIR` to use another folder while you test; such runs never register themselves to start with Windows.
 
 ## Security
 
