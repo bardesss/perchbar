@@ -114,6 +114,10 @@ On first start you get a Bitcoin price and a world clock, and Perchbar turns on 
 
 Widgets are sandboxed: HTTPS only, to the exact hosts listed in their manifest, with limits on time, memory, output size and downloads. Found a hole? Please report it privately; see [SECURITY.md](SECURITY.md).
 
+## Privacy
+
+Perchbar collects nothing about you and has no account or tracking. Widgets contact the websites they list. See [PRIVACY.md](PRIVACY.md).
+
 ## License
 
 [MIT](LICENSE)
