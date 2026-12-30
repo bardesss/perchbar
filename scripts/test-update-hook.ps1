@@ -163,7 +163,7 @@ try {
     Check "a first installation does not wait" ($r.Denied -and $r.Waited -lt 2000)
     $r = Install "short" "/UPDATE"
     Check "an update waits, but not forever" ($r.Denied -and $r.Waited -ge 2000 -and $r.Waited -lt 20000)
-    $r = Install "real" "/UPDATE" 1500
+    $r = Install "real" "/UPDATE" 5000
     Check "an update goes on when the file is free" (-not $r.Used -and $r.Waited -ge 500 -and $r.Waited -lt 10000)
     Stop-User
 

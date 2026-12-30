@@ -16,8 +16,9 @@ if (-not $Hooks) { $Hooks = Join-Path $app $conf.bundle.windows.nsis.installerHo
 $Hooks = (Resolve-Path $Hooks).Path
 # Only the define, which the test replaces, may name a real folder. Otherwise
 # this test would delete the data of whoever runs it.
-# RmRegisterResources only asks who uses a file.
-$paths = @(Get-Content $Hooks | Where-Object { $_ -notmatch '^\s*(;|System::Call ''rstrtmgr::RmRegisterResources\()' -and $_ -match '\$(LOCAL)?APPDATA\\|\$PROFILE|\$INSTDIR' })
+# This line of the update hook only asks who uses a file.
+$asks = 'System::Call ''rstrtmgr::RmRegisterResources(i r1, i 1, *w s, i 0, p 0, i 0, p 0)'' "$INSTDIR\${MAINBINARYNAME}.exe"'
+$paths = @(Get-Content $Hooks | Where-Object { $_ -notmatch '^\s*;' -and $_.Trim() -ne $asks -and $_ -match '\$(LOCAL)?APPDATA\b(?! != "")|\$PROFILE|\$INSTDIR' })
 if ($paths.Count -ne 1 -or $paths[0].Trim() -ne '!define PERCHBAR_DATA "$APPDATA\Perchbar"') {
     throw "Not run: the hook must name the data folder once, in PERCHBAR_DATA"
 }
