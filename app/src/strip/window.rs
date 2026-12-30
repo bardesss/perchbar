@@ -69,7 +69,7 @@ use crate::strip::layout::{
     FLYOUT_SPACING_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
-use crate::strip::placement::{self, TaskbarInfo};
+use crate::strip::placement::{self, Limits, TaskbarInfo};
 use crate::strip::render::{Bitmap, Renderer};
 use crate::strip::theme::{self, Palette};
 use crate::strip::uia::{ButtonQuery, UiaWorker};
@@ -615,6 +615,11 @@ impl State {
         self.explorer_pid = pid;
     }
 
+    /// The room the strip has on the taskbar now.
+    fn limits(&self, info: &TaskbarInfo) -> Limits {
+        placement::limits(info, &[], 0)
+    }
+
     fn render_key(&self, info: &TaskbarInfo) -> RenderKey {
         RenderKey {
             generation: self.model.generation,
@@ -624,7 +629,7 @@ impl State {
             dark: self.dark,
             dpi: info.dpi,
             height: info.height(),
-            available: placement::available_px(info),
+            available: placement::available_px(info, &self.limits(info)),
         }
     }
 
@@ -669,7 +674,7 @@ impl State {
         // SAFETY: window calls on our own strip and the live taskbar handle.
         unsafe {
             let visible = IsWindowVisible(strip).as_bool();
-            match placement::compute(&info, self.width_px) {
+            match placement::compute(&info, &self.limits(&info), self.width_px) {
                 Some(pos) if self.width_px > 0 => {
                     let on_top = GetWindow(taskbar, GW_CHILD).ok() == Some(strip);
                     if self.pos != Some(pos) || !on_top || !visible {

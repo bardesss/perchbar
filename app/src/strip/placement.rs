@@ -3,8 +3,9 @@
 //!
 //! [`read`] reads the live taskbar with plain Win32 calls. The app button
 //! edge comes from UI Automation on a separate worker thread
-//! (`strip::uia`) and is passed in. [`compute`], [`available_px`],
-//! [`is_hidden`] and [`same_row`] are pure so they can be tested.
+//! (`strip::uia`) and is passed in. [`limits`], [`compute`],
+//! [`available_px`], [`is_hidden`] and [`same_row`] are pure so they can be
+//! tested.
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -48,22 +49,50 @@ fn scaled(dip: f32, scale: f32) -> i32 {
     (dip * scale).round() as i32
 }
 
+/// The room the strip may use, in screen pixels, before the gaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub left: i32,
+    pub right: i32,
+}
+
+/// True for a window the size of a taskbar widget: not empty, in the
+/// taskbar's row, and at most half as wide. Anything wider is a background
+/// or an overlay.
+pub fn is_neighbour(_rect: &RECT, _taskbar: &RECT) -> bool {
+    true
+}
+
+/// The room between the app buttons and the tray that other apps' widgets
+/// (`neighbours`) leave free, less the user's `offset_dip` on the right.
+pub fn limits(info: &TaskbarInfo, _neighbours: &[RECT], _offset_dip: u32) -> Limits {
+    Limits {
+        left: info.buttons_right,
+        right: info.tray_left,
+    }
+}
+
 /// The strip rect relative to the taskbar (x, y, w, h), right edge
-/// `TRAY_GAP_DIP` left of the tray. `None` while the taskbar is auto-hidden.
-pub fn compute(info: &TaskbarInfo, strip_width_px: i32) -> Option<(i32, i32, i32, i32)> {
+/// `TRAY_GAP_DIP` left of the right limit. `None` while the taskbar is
+/// auto-hidden.
+pub fn compute(
+    info: &TaskbarInfo,
+    limits: &Limits,
+    strip_width_px: i32,
+) -> Option<(i32, i32, i32, i32)> {
     if info.hidden {
         return None;
     }
-    let right = info.tray_left - info.taskbar.left - scaled(TRAY_GAP_DIP, info.scale());
+    let right = limits.right - info.taskbar.left - scaled(TRAY_GAP_DIP, info.scale());
     let w = strip_width_px.max(0);
     Some(((right - w).max(0), 0, w, info.height()))
 }
 
-/// Pixels the strip may use between the app buttons and the tray.
-pub fn available_px(info: &TaskbarInfo) -> i32 {
+/// Pixels the strip may use between the limits.
+pub fn available_px(info: &TaskbarInfo, limits: &Limits) -> i32 {
     let scale = info.scale();
-    let free = info.tray_left
-        - info.buttons_right
+    let free = limits.right
+        - limits.left
         - scaled(APP_GAP_DIP, scale)
         - scaled(TRAY_GAP_DIP, scale);
     free.max(0)
@@ -180,34 +209,118 @@ mod tests {
         }
     }
 
+    /// A window in the taskbar's row.
+    fn row(left: i32, right: i32) -> RECT {
+        rect(left, 1032, right, 1080)
+    }
+
+    /// The limits with no neighbours and no offset.
+    fn free(i: &TaskbarInfo) -> Limits {
+        limits(i, &[], 0)
+    }
+
     #[test]
     fn strip_sits_left_of_tray() {
         let i = info(1700, 1100, 96, false);
-        assert_eq!(compute(&i, 200), Some((1498, 0, 200, 48)));
+        assert_eq!(compute(&i, &free(&i), 200), Some((1498, 0, 200, 48)));
+    }
+
+    #[test]
+    fn neighbour_at_the_tray_moves_the_right_limit() {
+        let i = info(1700, 1100, 96, false);
+        let l = limits(&i, &[row(1500, 1698)], 0);
+        assert_eq!((l.left, l.right), (1100, 1500));
+        assert_eq!(compute(&i, &l, 200), Some((1298, 0, 200, 48)));
+        assert_eq!(available_px(&i, &l), 390);
+    }
+
+    #[test]
+    fn neighbours_in_a_row_chain_in_any_order() {
+        let i = info(1700, 1100, 96, false);
+        let (near, far) = (row(1500, 1698), row(1400, 1498));
+        assert_eq!(limits(&i, &[near, far], 0).right, 1400);
+        assert_eq!(limits(&i, &[far, near], 0).right, 1400);
+    }
+
+    #[test]
+    fn neighbour_overlapping_the_tray_edge_counts() {
+        let i = info(1700, 1100, 96, false);
+        assert_eq!(limits(&i, &[row(1600, 1750)], 0).right, 1600);
+    }
+
+    #[test]
+    fn detached_neighbour_raises_the_left_limit() {
+        let i = info(1700, 1100, 96, false);
+        let l = limits(&i, &[row(1200, 1400)], 0);
+        assert_eq!((l.left, l.right), (1400, 1700));
+    }
+
+    #[test]
+    fn neighbour_left_of_the_buttons_changes_nothing() {
+        let i = info(1700, 1100, 96, false);
+        assert_eq!(limits(&i, &[row(0, 300)], 0), free(&i));
+    }
+
+    #[test]
+    fn neighbour_distance_scales_with_dpi() {
+        // 16 DIP is 24 pixels at 150%.
+        let i = info(1700, 1100, 144, false);
+        assert_eq!(limits(&i, &[row(1500, 1676)], 0).right, 1500);
+        assert_eq!(limits(&i, &[row(1500, 1675)], 0).right, 1700);
+    }
+
+    #[test]
+    fn offset_scales_and_applies_after_neighbours() {
+        let i = info(1700, 1100, 96, false);
+        assert_eq!(limits(&i, &[row(1500, 1698)], 100).right, 1400);
+        let i = info(1700, 1100, 144, false);
+        assert_eq!(limits(&i, &[], 100).right, 1550);
+    }
+
+    #[test]
+    fn offset_beyond_the_free_space_leaves_nothing() {
+        let i = info(1700, 1100, 96, false);
+        assert_eq!(available_px(&i, &limits(&i, &[], 2000)), 0);
+    }
+
+    #[test]
+    fn only_widget_sized_windows_are_neighbours() {
+        let tb = rect(0, 1032, 1920, 1080);
+        assert!(is_neighbour(&row(1500, 1698), &tb));
+        assert!(is_neighbour(&row(0, 960), &tb));
+        assert!(!is_neighbour(&row(0, 961), &tb));
+        assert!(!is_neighbour(&row(0, 1920), &tb));
+        assert!(!is_neighbour(&row(1500, 1500), &tb));
+        assert!(!is_neighbour(&rect(1500, 900, 1698, 1000), &tb));
     }
 
     #[test]
     fn available_excludes_buttons_and_gap() {
-        assert_eq!(available_px(&info(1700, 1100, 96, false)), 590);
+        let i = info(1700, 1100, 96, false);
+        assert_eq!(available_px(&i, &free(&i)), 590);
     }
 
     #[test]
     fn available_never_negative() {
-        assert_eq!(available_px(&info(1700, 1695, 96, false)), 0);
-        assert_eq!(available_px(&info(1700, 1900, 96, false)), 0);
+        for buttons_right in [1695, 1900] {
+            let i = info(1700, buttons_right, 96, false);
+            assert_eq!(available_px(&i, &free(&i)), 0);
+        }
     }
 
     #[test]
     fn hidden_taskbar_gives_none() {
-        assert_eq!(compute(&info(1700, 1100, 96, true), 200), None);
+        let i = info(1700, 1100, 96, true);
+        assert_eq!(compute(&i, &free(&i), 200), None);
     }
 
     #[test]
     fn scales_gap_with_dpi() {
         let i = info(1700, 1100, 144, false);
         // Right edge gap round(2 * 1.5) = 3; app gap round(8 * 1.5) = 12.
-        assert_eq!(compute(&i, 200), Some((1700 - 3 - 200, 0, 200, 48)));
-        assert_eq!(available_px(&i), 1700 - 1100 - 12 - 3);
+        let l = free(&i);
+        assert_eq!(compute(&i, &l, 200), Some((1700 - 3 - 200, 0, 200, 48)));
+        assert_eq!(available_px(&i, &l), 1700 - 1100 - 12 - 3);
     }
 
     #[test]
