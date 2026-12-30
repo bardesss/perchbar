@@ -19,6 +19,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const CHECK_FAILED: &str = "Cannot reach GitHub to check for updates";
+const UNUSABLE_ANSWER: &str = "GitHub gave no usable answer. Try again later";
 const DOWNLOAD_FAILED: &str = "The download failed";
 const BAD_SIGNATURE: &str = "The update is not signed by Perchbar and was not installed";
 
@@ -52,8 +53,9 @@ impl Backend for TauriBackend {
     fn check(&self) -> Fut<'_, Option<String>> {
         Box::pin(async {
             let update = self.ask().await.map_err(|e| {
+                let text = check_error(&e);
                 log::warn!("cannot check for updates: {}", cause(e));
-                CHECK_FAILED.to_string()
+                text.to_string()
             })?;
             let version = update.as_ref().map(|u| u.version.clone());
             *self.lock_found() = update;
@@ -96,6 +98,24 @@ fn percent(done: u64, total: u64) -> u8 {
     (done.saturating_mul(100) / total.max(1)).min(100) as u8
 }
 
+/// What the user reads about a failed check.
+fn check_error(e: &Error) -> &'static str {
+    match e {
+        Error::ReleaseNotFound
+        | Error::Serialization(_)
+        | Error::TargetNotFound(_)
+        | Error::TargetsNotFound(_) => UNUSABLE_ANSWER,
+        Error::Reqwest(e) if from_json(e) => UNUSABLE_ANSWER,
+        _ => CHECK_FAILED,
+    }
+}
+
+/// Whether bad JSON is behind `e`. reqwest's `is_decode` does not tell: it is
+/// also true for a connection lost halfway through the answer.
+fn from_json(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| e.is::<serde_json::Error>())
+}
+
 /// What the user reads about a failed download.
 fn download_error(e: &Error) -> &'static str {
     match e {
@@ -113,6 +133,8 @@ fn download_error(e: &Error) -> &'static str {
 fn cause(e: Error) -> String {
     match e {
         Error::Reqwest(e) => describe(&e.without_url()),
+        // The plugin keeps the status to itself.
+        Error::ReleaseNotFound => "GitHub answered with an error status".to_string(),
         e => describe(&e),
     }
 }
@@ -198,16 +220,19 @@ fn idle_secs() -> u64 {
     if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
         return 0;
     }
-    // Asked after the input time, so it is never the earlier of the two.
     // SAFETY: takes nothing and cannot fail.
     let now = unsafe { GetTickCount() };
     idle_between(info.dwTime, now)
 }
 
 /// Both in milliseconds since Windows started, starting over at 0 every 49.7
-/// days.
+/// days. The input can be slightly ahead of the clock; that is not idle.
 fn idle_between(last_input: u32, now: u32) -> u64 {
-    u64::from(now.wrapping_sub(last_input) / 1000)
+    let ms = now.wrapping_sub(last_input);
+    if ms > i32::MAX as u32 {
+        return 0;
+    }
+    u64::from(ms / 1000)
 }
 
 #[cfg(test)]
@@ -218,6 +243,51 @@ mod tests {
     fn idle_time_survives_the_counter_starting_over() {
         assert_eq!(idle_between(5_000, 605_999), 600);
         assert_eq!(idle_between(u32::MAX - 999, 1_000), 2);
+    }
+
+    #[test]
+    fn input_just_after_the_clock_was_read_is_not_idle() {
+        assert_eq!(idle_between(1_016, 1_000), 0);
+        assert_eq!(idle_between(5, u32::MAX), 0);
+    }
+
+    /// Wraps an error the way reqwest does.
+    #[derive(Debug, thiserror::Error)]
+    #[error("error decoding response body")]
+    struct Decoding<E: std::error::Error + 'static>(#[source] E);
+
+    fn bad_json() -> serde_json::Error {
+        serde_json::from_str::<u8>("<html>").unwrap_err()
+    }
+
+    #[test]
+    fn an_unusable_answer_is_not_a_failed_connection() {
+        for e in [
+            // What the plugin makes of a status such as 404.
+            Error::ReleaseNotFound,
+            Error::Serialization(bad_json()),
+            Error::TargetNotFound("windows-aarch64".into()),
+            Error::TargetsNotFound(vec!["windows-aarch64".into()]),
+        ] {
+            assert_eq!(check_error(&e), UNUSABLE_ANSWER, "{e}");
+        }
+        let offline = Error::Io(std::io::ErrorKind::TimedOut.into());
+        assert_eq!(check_error(&offline), CHECK_FAILED);
+    }
+
+    #[test]
+    fn bad_json_is_told_from_a_lost_connection() {
+        assert!(from_json(&Decoding(bad_json())));
+        // reqwest calls a connection lost halfway a decoding error as well.
+        let lost = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(!from_json(&Decoding(lost)));
+    }
+
+    #[test]
+    fn the_log_says_what_a_missing_release_means() {
+        assert!(cause(Error::ReleaseNotFound).contains("status"));
+        let e = Error::Network("Download request failed with status: 404 Not Found".into());
+        assert!(cause(e).contains("404"));
     }
 
     #[test]
@@ -240,6 +310,8 @@ mod tests {
             mismatch,
             Error::MissingSignedVersion,
             Error::SignatureUtf8("x".into()),
+            Error::Minisign(minisign_verify::Error::InvalidSignature),
+            Error::Base64(base64::DecodeError::InvalidLength(1)),
         ] {
             assert_eq!(download_error(&e), BAD_SIGNATURE, "{e}");
         }

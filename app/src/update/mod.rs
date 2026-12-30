@@ -188,21 +188,22 @@ impl UpdateService {
     pub async fn tick(&self) {
         let mut memory = self.memory.lock().await;
         if policy::check_due(&memory.state, self.env.now()) && self.env.check_updates() {
-            self.check(&mut memory).await;
+            self.check(&mut memory, false).await;
         }
     }
 
-    /// Checks now, whatever the preferences say. When a check already runs,
-    /// waits for that one instead.
+    /// Checks now, whatever the preferences say, for a user who sees the
+    /// answer: no notice, and an old install error is gone. When a check
+    /// already runs, waits for that one instead.
     pub async fn check_now(&self) {
         let before = self.finished.load(Ordering::SeqCst);
         let mut memory = self.memory.lock().await;
         if self.finished.load(Ordering::SeqCst) == before {
-            self.check(&mut memory).await;
+            self.check(&mut memory, true).await;
         }
     }
 
-    async fn check(&self, memory: &mut Memory) {
+    async fn check(&self, memory: &mut Memory, by_hand: bool) {
         self.show(UpdateView {
             phase: Phase::Checking,
             version: self.known(&memory.state),
@@ -211,7 +212,7 @@ impl UpdateService {
         match self.backend.check().await {
             Ok(found) => {
                 let found = found.filter(|v| policy::is_newer(v, &self.current));
-                self.check_succeeded(memory, found);
+                self.check_succeeded(memory, found, by_hand);
             }
             Err(message) => {
                 let s = &mut memory.state;
@@ -229,24 +230,31 @@ impl UpdateService {
         self.finished.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn check_succeeded(&self, memory: &mut Memory, found: Option<String>) {
+    fn check_succeeded(&self, memory: &mut Memory, found: Option<String>, by_hand: bool) {
         let s = &mut memory.state;
         s.last_check = Some(self.env.now());
         s.last_failed_check = None;
         s.failed_checks = 0;
-        if found.is_none() || found != s.found {
-            // It was about the version that is no longer offered.
+        // The error of a failed install stays while a background check finds
+        // that same version.
+        if by_hand || found.is_none() || found != s.found {
             s.last_error = None;
         }
+        if by_hand && found.is_some() {
+            s.announced = found.clone();
+        }
         s.found = found.clone();
+        let message = s.last_error.clone();
         self.save(memory);
         self.show(UpdateView {
-            phase: match found {
-                Some(_) => Phase::Available,
-                None => Phase::Latest,
+            phase: match (&message, &found) {
+                (Some(_), _) => Phase::Error,
+                (None, Some(_)) => Phase::Available,
+                (None, None) => Phase::Latest,
             },
             version: found.clone(),
-            ..UpdateView::default()
+            percent: None,
+            message,
         });
         self.env.available(found.clone());
 
@@ -591,18 +599,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_background_check_keeps_an_install_error() {
+        let rig = Rig::build([found("0.5.0")], None, failed_install);
+        rig.service.start().await;
+        let before = rig.service.view();
+        assert_eq!(before.phase, Phase::Error);
+        rig.service.tick().await;
+        assert_eq!(rig.checks(), 1);
+        assert_eq!(rig.service.view(), before);
+        assert_eq!(rig.saved().last_error, before.message);
+    }
+
+    #[tokio::test]
+    async fn a_check_by_hand_clears_an_install_error() {
+        let rig = Rig::build([found("0.5.0")], None, failed_install);
+        rig.service.start().await;
+        rig.service.check_now().await;
+        let expected = view(Phase::Available, Some("0.5.0"), None);
+        assert_eq!(rig.service.view(), expected);
+        assert_eq!(rig.saved().last_error, None);
+    }
+
+    #[tokio::test]
+    async fn a_version_found_by_hand_is_not_announced() {
+        let rig = Rig::new([found("0.5.0"), found("0.5.0")]);
+        rig.service.check_now().await;
+        assert_eq!(rig.saved().announced.as_deref(), Some("0.5.0"));
+        rig.a_day_later();
+        rig.service.tick().await;
+        assert_eq!(rig.checks(), 2);
+        assert!(rig.notices().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_install_error_goes_when_its_version_does() {
         for answer in [Ok(None), found("0.6.0")] {
             let rig = Rig::build([answer], None, failed_install);
             rig.service.start().await;
-            rig.service.check_now().await;
+            rig.service.tick().await;
             assert_eq!(rig.saved().last_error, None);
         }
     }
 
     #[tokio::test]
     async fn check_now_waits_for_a_running_check() {
-        let rig = Rig::build([Ok(None)], Some(Semaphore::new(0)), |_| {});
+        let rig = Rig::build([found("0.5.0")], Some(Semaphore::new(0)), |_| {});
         let service = rig.service.clone();
         let first = tokio::spawn(async move { service.tick().await });
         while rig.checks() == 0 {
@@ -620,7 +661,9 @@ mod tests {
         first.await.unwrap();
         second.await.unwrap();
         assert_eq!(rig.checks(), 1);
-        assert_eq!(rig.service.view().phase, Phase::Latest);
+        assert_eq!(rig.service.view().phase, Phase::Available);
+        // The background check decides.
+        assert_eq!(rig.notices(), [Notice::Available("0.5.0".into())]);
     }
 
     #[tokio::test]
