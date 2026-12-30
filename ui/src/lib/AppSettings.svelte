@@ -56,12 +56,14 @@
   }
 
   let sideError: string | null = $state(null);
+  // The pick being saved; null shows the saved position.
+  let picking: Side | null = $state(null);
   // Saves run one after another, so the last pick wins.
   let sideSaves: Promise<void> = Promise.resolve();
 
   function pickSide(e: Event) {
-    const select = e.currentTarget as HTMLSelectElement;
-    const picked = select.value as Side;
+    const picked = (e.currentTarget as HTMLSelectElement).value as Side;
+    picking = picked;
     const save = (sideSaves = sideSaves.then(async () => {
       let failed: string | null = null;
       try {
@@ -73,7 +75,7 @@
       // A newer pick is still waiting: leave it on screen.
       if (save !== sideSaves) return;
       sideError = failed;
-      select.value = side;
+      picking = null;
     }));
   }
 
@@ -148,7 +150,7 @@
     <select
       id="side"
       class="input"
-      value={side}
+      value={picking ?? side}
       aria-invalid={sideError ? "true" : undefined}
       aria-describedby={sideError ? "side-error" : undefined}
       onchange={pickSide}

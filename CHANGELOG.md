@@ -11,6 +11,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 ### Fixed
 
 - The uninstaller now deletes your widgets, settings and secrets when you tick **Delete the application data**. Before, it left them behind.
+- **Position on the taskbar** no longer jumps back for a moment when you pick twice quickly.
 
 ## [0.3.0] - 2026-12-30
 
