@@ -192,21 +192,43 @@ async fn execute(
     let redactor = ctx.redactor.clone();
     let seen = violation.clone();
     let settings = Value::Object(ctx.settings.clone()).to_string();
-    js.async_with(async move |ctx| {
-        let result: rquickjs::Result<Option<String>> = async {
-            install_fetch(&ctx, http, allowed, seen, redactor.clone())?;
-            host::install(&ctx, storage, instance_id, logbook, redactor.clone())?;
-            let invoke: Function = ctx.eval(PRELUDE)?;
-            let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
-            loaded.into_future::<()>().await?;
-            let update: rquickjs::Value = module.get("default")?;
-            let pending: Promise = invoke.call((update, settings))?;
-            pending.into_future::<Option<String>>().await
-        }
+    let job_interrupted = interrupted.clone();
+    let job_violation = violation.clone();
+    let job_redactor = redactor.clone();
+    let outcome = js
+        .async_with(async move |ctx| {
+            let result: rquickjs::Result<Option<String>> = async {
+                install_fetch(&ctx, http, allowed, seen, redactor.clone())?;
+                host::install(&ctx, storage, instance_id, logbook, redactor.clone())?;
+                let invoke: Function = ctx.eval(PRELUDE)?;
+                let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
+                loaded.into_future::<()>().await?;
+                let update: rquickjs::Value = module.get("default")?;
+                let pending: Promise = invoke.call((update, settings))?;
+                pending.into_future::<Option<String>>().await
+            }
+            .await;
+            result.map_err(|e| classify(&ctx, e, &interrupted, &violation, &redactor))
+        })
         .await;
-        result.map_err(|e| classify(&ctx, e, &interrupted, &violation, &redactor))
-    })
-    .await
+    match outcome {
+        Ok(result) => result,
+        // A queued job threw outside any promise, or was stopped by the
+        // interrupt handler. The engine cancelled the run and kept the
+        // exception; classify it like any other.
+        Err(job) => {
+            let err = js
+                .with(move |ctx| {
+                    let err = match job.into_value(&ctx) {
+                        Ok(value) => ctx.throw(value),
+                        Err(e) => e,
+                    };
+                    classify(&ctx, err, &job_interrupted, &job_violation, &job_redactor)
+                })
+                .await;
+            Err(err)
+        }
+    }
 }
 
 /// Maps an engine error to a `RunError`, telling limits apart from script bugs.
@@ -529,6 +551,44 @@ mod tests {
         f.limits.timeout = Duration::from_millis(200);
         let res = f.run().await;
         assert!(matches!(res, Err(RunError::Timeout)), "{res:?}");
+    }
+
+    #[tokio::test]
+    async fn endless_loop_after_await_is_timeout() {
+        let mut f =
+            Fixture::new("export default async function update() { await null; while (true) {} }");
+        f.limits.timeout = Duration::from_millis(200);
+        let start = Instant::now();
+        let res = f.run().await;
+        assert!(matches!(res, Err(RunError::Timeout)), "{res:?}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn endless_loop_in_microtask_is_timeout() {
+        let mut f = Fixture::new(
+            r#"export default async function update() {
+                queueMicrotask(() => { while (true) {} });
+                await new Promise(() => {});
+            }"#,
+        );
+        f.limits.timeout = Duration::from_millis(200);
+        let res = f.run().await;
+        assert!(matches!(res, Err(RunError::Timeout)), "{res:?}");
+    }
+
+    #[tokio::test]
+    async fn throwing_microtask_reports_message() {
+        let f = Fixture::new(
+            r#"export default async function update() {
+                queueMicrotask(() => { throw new Error("late boom"); });
+                await new Promise(() => {});
+            }"#,
+        );
+        match f.run().await {
+            Err(RunError::Script(m)) => assert!(m.contains("late boom"), "{m}"),
+            other => panic!("expected Script error, got {other:?}"),
+        }
     }
 
     #[tokio::test]
