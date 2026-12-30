@@ -44,13 +44,13 @@ use windows::Win32::UI::Input::Touch::{CloseGestureInfoHandle, HGESTUREINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindow, GetWindowRect,
-    GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenuEx, TranslateMessage,
-    CW_USEDEFAULT, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
-    GW_CHILD, HWND_TOP, IDC_ARROW, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, OBJID_CLIENT,
-    OBJID_WINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+    IsChild, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, TrackPopupMenuEx, TranslateMessage, CW_USEDEFAULT,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, GW_CHILD, HWND_TOP,
+    IDC_ARROW, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, OBJID_CLIENT, OBJID_WINDOW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WM_APPCOMMAND, WM_CHANGEUISTATE, WM_CHAR, WM_COMMAND,
     WM_CONTEXTMENU, WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT, WM_GESTURE, WM_HELP, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
@@ -69,7 +69,7 @@ use crate::strip::layout::{
     FLYOUT_SPACING_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
-use crate::strip::placement::{self, Limits, TaskbarInfo};
+use crate::strip::placement::{self, Limits, Neighbour, TaskbarInfo};
 use crate::strip::render::{Bitmap, Renderer};
 use crate::strip::theme::{self, Palette};
 use crate::strip::uia::{ButtonQuery, UiaWorker};
@@ -148,7 +148,8 @@ struct State {
     ctl: HWND,
     strip: Option<HWND>,
     taskbar: Option<HWND>,
-    explorer_pid: u32,
+    /// The processes `hooks` listen to (see [`hook_pids`]).
+    hooked_pids: Vec<u32>,
     hooks: Vec<HWINEVENTHOOK>,
     renderer: Renderer,
     model: StripModel,
@@ -158,6 +159,10 @@ struct State {
     dark: bool,
     palette: Palette,
     info: Option<TaskbarInfo>,
+    /// Other apps' widgets on the taskbar, as of the last tick.
+    neighbours: Vec<Neighbour>,
+    /// Extra room to leave next to the tray, in DIPs.
+    tray_offset: u32,
     layout: StripLayout,
     width_px: i32,
     key: Option<RenderKey>,
@@ -315,7 +320,7 @@ fn setup(
             ctl,
             strip: None,
             taskbar: None,
-            explorer_pid: 0,
+            hooked_pids: Vec::new(),
             hooks: Vec::new(),
             renderer,
             model: StripModel::default(),
@@ -325,6 +330,8 @@ fn setup(
             dark,
             palette,
             info: None,
+            neighbours: Vec::new(),
+            tray_offset: 0,
             layout: StripLayout::default(),
             width_px: 0,
             key: None,
@@ -463,13 +470,20 @@ impl State {
             search = Search::Always;
         }
         TASKBAR.store(taskbar.0 as isize, Ordering::Release);
-        let mut pid = 0;
-        // SAFETY: valid out pointer.
-        unsafe { GetWindowThreadProcessId(taskbar, Some(&mut pid)) };
-        if pid != 0 && pid != self.explorer_pid {
-            self.rehook(pid);
-        }
         let info = placement::read(taskbar, self.buttons_right);
+        let neighbours = match &info {
+            Some(i) => placement::neighbours(taskbar, &i.taskbar),
+            None => Vec::new(),
+        };
+        if neighbours != self.neighbours {
+            log::debug!("other widgets on the taskbar: {neighbours:?}");
+            self.neighbours = neighbours;
+        }
+        let explorer = placement::window_pid(taskbar);
+        let pids = hook_pids(explorer, self.neighbours.iter().map(|n| n.pid));
+        if explorer != 0 && pids != self.hooked_pids {
+            self.rehook(pids);
+        }
         let row_changed = match (&self.info, &info) {
             (Some(a), Some(b)) => !placement::same_row(a, b),
             _ => true,
@@ -588,8 +602,16 @@ impl State {
         }
     }
 
-    fn rehook(&mut self, pid: u32) {
+    /// Listens for window events of these processes only.
+    fn rehook(&mut self, pids: Vec<u32>) {
         self.unhook();
+        for &pid in &pids {
+            self.hook(pid);
+        }
+        self.hooked_pids = pids;
+    }
+
+    fn hook(&mut self, pid: u32) {
         for (min, max) in [
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
@@ -612,12 +634,12 @@ impl State {
                 self.hooks.push(h);
             }
         }
-        self.explorer_pid = pid;
     }
 
     /// The room the strip has on the taskbar now.
     fn limits(&self, info: &TaskbarInfo) -> Limits {
-        placement::limits(info, &[], 0)
+        let rects: Vec<RECT> = self.neighbours.iter().map(|n| n.rect).collect();
+        placement::limits(info, &rects, self.tray_offset)
     }
 
     fn render_key(&self, info: &TaskbarInfo) -> RenderKey {
@@ -1667,6 +1689,17 @@ unsafe extern "system" fn win_event(
     post_to_ctl(WM_APP_TICK);
 }
 
+/// The processes to take window events from: Explorer first, then the other
+/// widgets' owners, sorted and without duplicates.
+fn hook_pids(explorer: u32, neighbours: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut others: Vec<u32> = neighbours.collect();
+    others.sort_unstable();
+    others.dedup();
+    let mut pids = vec![explorer];
+    pids.append(&mut others);
+    pids
+}
+
 /// Keeps only window-level events on the taskbar or one of its descendants.
 /// Explorer also hosts File Explorer windows and the desktop, whose moves
 /// say nothing about the taskbar; the cursor and caret are not windows.
@@ -2078,6 +2111,12 @@ mod tests {
 
     fn at(h: u32, m: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 11, 12, h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn hook_pids_are_stable_and_unique() {
+        assert_eq!(hook_pids(20, [].into_iter()), [20]);
+        assert_eq!(hook_pids(20, [40, 30, 40].into_iter()), [20, 30, 40]);
     }
 
     #[test]

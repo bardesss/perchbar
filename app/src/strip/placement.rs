@@ -7,13 +7,15 @@
 //! [`available_px`], [`is_hidden`] and [`same_row`] are pure so they can be
 //! tested.
 
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+};
 
 /// Gap between the strip's right edge and the tray, in DIPs.
 pub const TRAY_GAP_DIP: f32 = 2.0;
@@ -163,6 +165,67 @@ pub fn tray_hwnd(taskbar: HWND) -> Option<HWND> {
         .filter(|h| !h.is_invalid())
 }
 
+/// The process that owns a window; 0 when the window is gone.
+pub fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: valid out pointer; a stale handle leaves `pid` at 0.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+/// Visible direct children of the taskbar with their process ids. Local
+/// calls only: never waits on the owners.
+pub fn visible_children(taskbar: HWND) -> Vec<(HWND, u32)> {
+    let mut out = Vec::new();
+    let mut after: Option<HWND> = None;
+    // SAFETY: plain window enumeration; a handle that goes stale only makes
+    // the later calls fail.
+    unsafe {
+        while let Ok(child) = FindWindowExW(Some(taskbar), after, PCWSTR::null(), PCWSTR::null()) {
+            if child.is_invalid() {
+                break;
+            }
+            after = Some(child);
+            if IsWindowVisible(child).as_bool() {
+                out.push((child, window_pid(child)));
+            }
+        }
+    }
+    out
+}
+
+/// Another app's widget on the taskbar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Neighbour {
+    pub pid: u32,
+    /// In screen pixels.
+    pub rect: RECT,
+}
+
+/// True for a process that is neither Perchbar nor Explorer.
+pub fn is_foreign(pid: u32, own_pid: u32, explorer_pid: u32) -> bool {
+    pid != 0 && pid != own_pid && pid != explorer_pid
+}
+
+/// Other apps' widgets on the taskbar now.
+pub fn neighbours(taskbar: HWND, taskbar_rect: &RECT) -> Vec<Neighbour> {
+    let own = std::process::id();
+    let explorer = window_pid(taskbar);
+    if explorer == 0 {
+        return Vec::new();
+    }
+    visible_children(taskbar)
+        .into_iter()
+        .filter(|&(_, pid)| is_foreign(pid, own, explorer))
+        .filter_map(|(child, pid)| {
+            let mut rect = RECT::default();
+            // SAFETY: valid out pointer; a vanished window gives an error.
+            unsafe { GetWindowRect(child, &mut rect) }.ok()?;
+            is_neighbour(&rect, taskbar_rect).then_some(Neighbour { pid, rect })
+        })
+        .collect()
+}
+
 /// Reads the live taskbar with Win32 calls only (no cross-process COM).
 /// `buttons_right` is the last UI Automation result for this taskbar, or
 /// `None` to use [`fallback_buttons_right`]. It is capped at the tray edge.
@@ -305,6 +368,14 @@ mod tests {
     fn offset_beyond_the_free_space_leaves_nothing() {
         let i = info(1700, 1100, 96, false);
         assert_eq!(available_px(&i, &limits(&i, &[], 2000)), 0);
+    }
+
+    #[test]
+    fn foreign_means_neither_ours_nor_explorers() {
+        assert!(is_foreign(30, 10, 20));
+        assert!(!is_foreign(10, 10, 20));
+        assert!(!is_foreign(20, 10, 20));
+        assert!(!is_foreign(0, 10, 20));
     }
 
     #[test]
