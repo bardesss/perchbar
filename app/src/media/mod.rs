@@ -10,7 +10,7 @@ mod windows;
 
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub use changes::Changes;
 pub use windows::WindowsMedia;
@@ -74,6 +74,9 @@ pub enum Command {
 }
 
 pub type Done = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// How long a player may take to answer a command.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What is playing. The scheduler and the sandbox only know this trait.
 pub trait Media: Send + Sync {

@@ -3,6 +3,7 @@
 
 mod heap;
 mod host;
+mod media;
 pub(crate) use host::describe;
 pub use host::ReqwestClient;
 mod permissions;
@@ -285,6 +286,7 @@ async fn execute(
     let seen = violation.clone();
     let settings = Value::Object(ctx.settings.clone()).to_string();
     let action = ctx.action.clone();
+    let media = ctx.media.clone();
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
     let job_refused = refused.clone();
@@ -294,6 +296,9 @@ async fn execute(
             let result: rquickjs::Result<Option<String>> = async {
                 install_fetch(&ctx, http, allowed, seen, redactor.clone(), traffic)?;
                 host::install(&ctx, storage, instance_id, logbook, redactor.clone())?;
+                if let Some(media) = media {
+                    media::install(&ctx, media, action.is_some())?;
+                }
                 let invoke: Function = ctx.eval(PRELUDE)?;
                 let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
                 loaded.into_future::<()>().await?;

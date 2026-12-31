@@ -27,7 +27,7 @@ use windows::Media::Control::{
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 
-use super::{Changes, Command, Done, Media, Session, Status};
+use super::{Changes, Command, Done, Media, Session, Status, COMMAND_TIMEOUT};
 use crate::strip::covers::{Com, Covers, MAX_COVER_BYTES};
 
 /// How long any call to Windows or a player may take.
@@ -123,7 +123,7 @@ impl Media for WindowsMedia {
 
     fn send(&self, id: &str, command: Command) -> Done {
         let (reply, answer) = oneshot::channel();
-        let until = Instant::now() + TIMEOUT;
+        let until = Instant::now() + COMMAND_TIMEOUT;
         self.tell(Msg::Send(id.to_string(), command, until, reply));
         Box::pin(async move {
             let answer = tokio::time::timeout_at(until.into(), answer).await;
