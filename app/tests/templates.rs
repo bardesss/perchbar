@@ -97,6 +97,7 @@ impl Installed {
             permissions: self.manifest(id).permissions,
             logbook: LogBook::default(),
             redactor: Default::default(),
+            action: None,
         })
         .await
     }

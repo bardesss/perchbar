@@ -85,6 +85,8 @@ fn is_link(meta: &Metadata) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
     #[test]
     fn helper_folders_by_name() {
@@ -181,6 +183,7 @@ mod tests {
             let made = std::process::Command::new("cmd.exe")
                 .args(["/d", "/c", "mklink", "/J"])
                 .args([at(link), at(to)])
+                .creation_flags(CREATE_NO_WINDOW.0)
                 .output()
                 .unwrap();
             assert!(made.status.success(), "{made:?}");

@@ -15,6 +15,8 @@ const MAX_BAR_WIDTH_DIP: u32 = 200;
 const MIN_TEXT_WIDTH_DIP: u32 = 20;
 const MAX_TEXT_WIDTH_DIP: u32 = 300;
 const MAX_KEY_CHARS: usize = 300;
+const MAX_ACTION_CHARS: usize = 64;
+const MAX_LABEL_CHARS: usize = 120;
 
 /// Cuts `s` to at most `max` characters, the last one an ellipsis.
 pub(crate) fn truncate_chars(s: &mut String, max: usize) {
@@ -109,6 +111,15 @@ pub enum Block {
         /// Text that does not fit in `width` slides to its end once.
         #[serde(default)]
         scroll: bool,
+        /// A click on the block runs the widget with this name.
+        #[serde(default)]
+        action: Option<String>,
+        /// What the button does, shown as its tooltip.
+        #[serde(default)]
+        label: Option<String>,
+        /// A button that cannot be used now.
+        #[serde(default)]
+        disabled: bool,
     },
     Icon {
         #[serde(default)]
@@ -119,6 +130,12 @@ pub enum Block {
         tint: bool,
         #[serde(default)]
         color: Color,
+        #[serde(default)]
+        action: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        disabled: bool,
     },
     Bar {
         value: f64,
@@ -134,6 +151,12 @@ pub enum Block {
     Image {
         #[serde(default)]
         src: Option<String>,
+        #[serde(default)]
+        action: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        disabled: bool,
     },
     Ring {
         value: f64,
@@ -149,6 +172,45 @@ pub enum Block {
         top: Box<Block>,
         bottom: Box<Block>,
     },
+}
+
+/// A block that can be clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Button<'a> {
+    pub action: &'a str,
+    pub label: &'a str,
+    pub disabled: bool,
+}
+
+impl Block {
+    pub fn button(&self) -> Option<Button<'_>> {
+        let (Block::Text {
+            action,
+            label,
+            disabled,
+            ..
+        }
+        | Block::Icon {
+            action,
+            label,
+            disabled,
+            ..
+        }
+        | Block::Image {
+            action,
+            label,
+            disabled,
+            ..
+        }) = self
+        else {
+            return None;
+        };
+        Some(Button {
+            action: action.as_deref()?,
+            label: label.as_deref().unwrap_or_default(),
+            disabled: *disabled,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,7 +322,60 @@ fn clamp_unit(v: f64, what: &str) -> Result<f64, DisplayError> {
     }
 }
 
+/// Checks the fields that make a block a button, and cuts a long label.
+fn validate_button(
+    action: Option<&str>,
+    label: Option<&mut String>,
+    disabled: bool,
+    in_stack: bool,
+) -> Result<(), DisplayError> {
+    let invalid = |why: &str| Err(DisplayError::Invalid(why.into()));
+    let Some(action) = action else {
+        return match label {
+            Some(_) => invalid("label needs an action"),
+            None if disabled => invalid("disabled needs an action"),
+            None => Ok(()),
+        };
+    };
+    if in_stack {
+        return invalid("a button cannot be in a stack");
+    }
+    if !(1..=MAX_ACTION_CHARS).contains(&action.chars().count()) {
+        return Err(DisplayError::Invalid(format!(
+            "action must be 1 to {MAX_ACTION_CHARS} characters"
+        )));
+    }
+    match label {
+        Some(l) if !l.trim().is_empty() => {
+            truncate_chars(l, MAX_LABEL_CHARS);
+            Ok(())
+        }
+        _ => invalid("action needs a label"),
+    }
+}
+
 fn validate_block(block: &mut Block, in_stack: bool) -> Result<(), DisplayError> {
+    if let Block::Text {
+        action,
+        label,
+        disabled,
+        ..
+    }
+    | Block::Icon {
+        action,
+        label,
+        disabled,
+        ..
+    }
+    | Block::Image {
+        action,
+        label,
+        disabled,
+        ..
+    } = block
+    {
+        validate_button(action.as_deref(), label.as_mut(), *disabled, in_stack)?;
+    }
     match block {
         Block::Text {
             value,
@@ -318,7 +433,7 @@ fn validate_block(block: &mut Block, in_stack: bool) -> Result<(), DisplayError>
         Block::Image { .. } if in_stack => {
             return Err(DisplayError::Invalid("image cannot be in a stack".into()))
         }
-        Block::Image { src } => {
+        Block::Image { src, .. } => {
             if src
                 .as_ref()
                 .is_some_and(|s| s.chars().count() > MAX_ICON_REF_CHARS)
@@ -668,7 +783,7 @@ mod tests {
         ] {
             let o = one_block(b).unwrap();
             assert!(
-                matches!(&o.frames[0].blocks[0], Block::Image { src } if src.as_deref() == want)
+                matches!(&o.frames[0].blocks[0], Block::Image { src, .. } if src.as_deref() == want)
             );
         }
         assert!(one_block(json!({"type":"image","src":"a".repeat(128)})).is_ok());
@@ -699,6 +814,103 @@ mod tests {
         let key = long.key.unwrap();
         assert_eq!(key.chars().count(), 300);
         assert!(key.ends_with('…'));
+    }
+
+    fn error_of(b: serde_json::Value) -> String {
+        one_block(b).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn text_icon_and_image_can_be_buttons() {
+        for mut b in [
+            json!({"type":"text","value":"Skip"}),
+            json!({"type":"icon","name":"next"}),
+            json!({"type":"image"}),
+        ] {
+            b["action"] = json!("next");
+            b["label"] = json!("Next song");
+            for disabled in [false, true] {
+                if disabled {
+                    b["disabled"] = json!(true);
+                }
+                let o = one_block(b.clone()).unwrap();
+                let want = Button {
+                    action: "next",
+                    label: "Next song",
+                    disabled,
+                };
+                assert_eq!(o.frames[0].blocks[0].button(), Some(want), "{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_without_an_action_is_no_button() {
+        for b in [
+            json!({"type":"text","value":"a"}),
+            json!({"type":"icon","name":"next"}),
+            json!({"type":"image"}),
+            json!({"type":"ring","value":0.5}),
+        ] {
+            assert_eq!(one_block(b).unwrap().frames[0].blocks[0].button(), None);
+        }
+    }
+
+    #[test]
+    fn an_action_needs_a_label() {
+        for b in [
+            json!({"type":"icon","name":"next","action":"next"}),
+            json!({"type":"icon","name":"next","action":"next","label":" "}),
+        ] {
+            let err = error_of(b);
+            assert!(err.contains("action needs a label"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_label_needs_an_action() {
+        for b in [
+            json!({"type":"icon","name":"next","label":"Next song"}),
+            json!({"type":"icon","name":"next","disabled":true}),
+        ] {
+            let err = error_of(b);
+            assert!(err.contains("needs an action"), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_action_is_1_to_64_characters() {
+        let button = |a: &str| json!({"type":"text","value":"a","action":a,"label":"b"});
+        assert!(one_block(button("")).is_err());
+        assert!(one_block(button(&"é".repeat(64))).is_ok());
+        assert!(one_block(button(&"a".repeat(65))).is_err());
+    }
+
+    #[test]
+    fn a_long_label_is_cut() {
+        let long = "é".repeat(200);
+        let o = one_block(json!({"type":"text","value":"a","action":"a","label":long})).unwrap();
+        let label = o.frames[0].blocks[0].button().unwrap().label;
+        assert_eq!(label.chars().count(), 120);
+        assert!(label.ends_with('…'));
+    }
+
+    #[test]
+    fn a_button_cannot_be_in_a_stack() {
+        let t = json!({"type":"text","value":"a"});
+        let button = json!({"type":"text","value":"a","action":"a","label":"b"});
+        for stack in [
+            json!({"type":"stack","top":button,"bottom":t}),
+            json!({"type":"stack","top":t,"bottom":button}),
+        ] {
+            let err = error_of(stack);
+            assert!(err.contains("button cannot be in a stack"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_bar_cannot_be_a_button() {
+        assert!(one_block(json!({"type":"bar","value":0.5,"action":"a","label":"b"})).is_err());
     }
 
     #[test]

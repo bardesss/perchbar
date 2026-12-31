@@ -20,8 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::strip::layout::{Edge, FlyoutGeometry, FLYOUT_MAX_ROWS};
+use crate::strip::layout::{ButtonMark, Edge, FlyoutGeometry, FLYOUT_MAX_ROWS};
 use crate::strip::theme::Palette;
+use crate::strip::window::Press;
 
 pub(super) const FLYOUT_CLASS: PCWSTR = w!("PerchbarFlyout");
 
@@ -42,6 +43,8 @@ pub(super) struct FlyoutKey {
     /// The hidden slot ids, in row order.
     pub rows: Vec<String>,
     pub hover: Option<String>,
+    /// The button under the pointer, unless it is disabled.
+    pub button: Option<ButtonMark>,
     pub scroll: usize,
     pub palette: Palette,
     pub dpi: u32,
@@ -78,10 +81,13 @@ pub(super) struct Flyout {
     pub open: bool,
     /// The hidden slot id under the pointer.
     pub hover: Option<String>,
+    /// The pointer in client pixels, while it is over the flyout.
+    pub pointer_at: Option<(i32, i32)>,
     /// The first row shown.
     pub scroll: usize,
     pub tracking_mouse: bool,
-    pub left: ButtonLatch,
+    /// Where the left button went down, until it comes up.
+    pub left: Option<Press>,
     pub right: ButtonLatch,
     /// Wheel movement not yet worth a whole step.
     pub wheel_acc: i32,
@@ -145,9 +151,10 @@ impl Flyout {
             }
         }
         self.hover = None;
+        self.pointer_at = None;
         self.scroll = 0;
         self.tracking_mouse = false;
-        self.left.clear();
+        self.left = None;
         self.right.clear();
         self.wheel_acc = 0;
         self.key = None;
@@ -181,11 +188,26 @@ impl Flyout {
         self.rows.get(self.scroll + i).cloned()
     }
 
-    /// The screen rect of the row showing `slot_id`, when it is visible.
-    pub fn row_screen_rect(&self, slot_id: &str) -> Option<RECT> {
+    /// The rect of the row showing `slot_id` in client pixels, when it is
+    /// visible.
+    pub fn row_rect(&self, slot_id: &str) -> Option<RECT> {
         let geo = self.geometry.as_ref()?;
         let i = self.rows.iter().position(|r| r == slot_id)?;
-        let r = geo.rows.get(i.checked_sub(self.scroll)?)?;
+        geo.rows.get(i.checked_sub(self.scroll)?).copied()
+    }
+
+    /// Where the pointer is in the client pixels of the flyout once that is
+    /// at `to` on the screen.
+    pub fn pointer_when_at(&self, to: &RECT) -> Option<(i32, i32)> {
+        let (x, y) = self.pointer_at?;
+        let from = self.geometry.as_ref().map_or(*to, |g| g.rect);
+        Some((x + from.left - to.left, y + from.top - to.top))
+    }
+
+    /// [`Flyout::row_rect`] on the screen.
+    pub fn row_screen_rect(&self, slot_id: &str) -> Option<RECT> {
+        let geo = self.geometry.as_ref()?;
+        let r = self.row_rect(slot_id)?;
         Some(RECT {
             left: geo.rect.left + r.left,
             top: geo.rect.top + r.top,

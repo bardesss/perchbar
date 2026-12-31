@@ -871,6 +871,7 @@ mod tests {
             limits: Default::default(),
             logbook: LogBook::default(),
             redactor: Default::default(),
+            action: None,
         });
         output.await.unwrap().frames.remove(0).blocks
     }

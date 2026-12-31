@@ -43,10 +43,10 @@ use crate::display::{Block, Color, Frame, Output, TextSize};
 use crate::strip::covers::Covers;
 use crate::strip::icons;
 use crate::strip::layout::{
-    block_width, lines, lines_height, px, FrameRef, Measure, Metrics, PlacedSlot, StripLayout,
-    BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_DOTS_DIP, COLUMN_PAD_DIP, FLYOUT_ROW_DIP, ICON_DIP,
-    IMAGE_DIP, LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP,
-    SPARK_HEIGHT_DIP,
+    block_width, button_areas, content_inset, lines, lines_top, px, FrameRef, Measure, Metrics,
+    PlacedSlot, Pointer, StripLayout, BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_PAD_DIP,
+    FLYOUT_ROW_DIP, HOVER_INSET_DIP, ICON_DIP, IMAGE_DIP, LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP,
+    SLOT_PAD_DIP, SMALL_TEXT_DIP, SPARK_HEIGHT_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
 use crate::strip::motion::{overflow, Moment, TEXT_SLACK_DIP};
@@ -67,12 +67,14 @@ const COVER_MARGIN_DIP: f32 = 4.0;
 const COVER_RADIUS_DIP: f32 = 4.0;
 /// Opacity of stale output and of the last output behind an error.
 const STALE_OPACITY: f32 = 0.6;
+/// The faintest color there is: nobody sees it, but it catches the mouse.
+const NEARLY_CLEAR: [u8; 4] = [0, 0, 0, 1];
+/// Opacity of a button that cannot be used now.
+const DISABLED_OPACITY: f32 = 0.4;
 /// Stack line centers as fractions of the strip height.
 const STACK_TOP: f32 = 0.30;
 const STACK_BOTTOM: f32 = 0.72;
 const HOVER_RADIUS_DIP: f32 = 4.0;
-/// Vertical inset of the hover background, like taskbar buttons.
-const HOVER_INSET_DIP: f32 = 4.0;
 const DOT_DIP: f32 = 4.0;
 const ROTATE_DOT_DIP: f32 = 2.0;
 const ROTATE_DOT_STEP_DIP: f32 = 5.0;
@@ -273,6 +275,19 @@ impl Ctx<'_> {
         }
     }
 
+    /// Fills `area` with round corners, for what the pointer is on.
+    fn highlight(&self, area: D2D_RECT_F, color: [u8; 4]) -> windows::core::Result<()> {
+        let b = self.brush(color)?;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: area,
+            radiusX: HOVER_RADIUS_DIP,
+            radiusY: HOVER_RADIUS_DIP,
+        };
+        // SAFETY: as above.
+        unsafe { self.rt.FillRoundedRectangle(&rr, &b) };
+        Ok(())
+    }
+
     fn dot(&self, cx: f32, cy: f32, d: f32, c: [u8; 4]) -> windows::core::Result<()> {
         let b = self.brush(c)?;
         let e = D2D1_ELLIPSE {
@@ -442,7 +457,7 @@ impl Renderer {
         model: &StripModel,
         metrics: &Metrics,
         palette: &Palette,
-        hover: Option<&str>,
+        pointer: Pointer,
         moment: &Moment,
     ) -> windows::core::Result<Bitmap> {
         let length = px(layout.width_dip, metrics.scale);
@@ -458,8 +473,8 @@ impl Renderer {
             moment,
         };
         self.draw_bitmap_with(w, h, &paint, |r, ctx| match metrics.column() {
-            Some(width) => r.draw_column(ctx, layout, model, hover, width),
-            None => r.draw_strip(ctx, layout, model, hover),
+            Some(width) => r.draw_column(ctx, layout, model, pointer, width),
+            None => r.draw_strip(ctx, layout, model, pointer),
         })
     }
 
@@ -474,7 +489,7 @@ impl Renderer {
         rows: &[(PlacedSlot, f32)],
         model: &StripModel,
         palette: &Palette,
-        hover: Option<&str>,
+        pointer: Pointer,
         moment: &Moment,
     ) -> windows::core::Result<Bitmap> {
         let paint = Paint {
@@ -495,8 +510,7 @@ impl Renderer {
                     ctx.rt
                         .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
                 };
-                let hovered = hover == Some(slot.slot_id.as_str());
-                let drawn = r.draw_slot(ctx, slot, model, hovered, false);
+                let drawn = r.draw_slot(ctx, slot, model, pointer, false);
                 // SAFETY: matches the push and the transform above.
                 unsafe {
                     ctx.rt.PopAxisAlignedClip();
@@ -597,7 +611,7 @@ impl Renderer {
         ctx: &Ctx,
         layout: &StripLayout,
         model: &StripModel,
-        hover: Option<&str>,
+        pointer: Pointer,
     ) -> windows::core::Result<()> {
         for slot in &layout.items {
             let clip = rect(slot.x_dip, 0.0, slot.x_dip + slot.width_dip, ctx.height);
@@ -606,8 +620,7 @@ impl Renderer {
                 ctx.rt
                     .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
             };
-            let hovered = hover == Some(slot.slot_id.as_str());
-            let r = self.draw_slot(ctx, slot, model, hovered, false);
+            let r = self.draw_slot(ctx, slot, model, pointer, false);
             // SAFETY: matches the push above.
             unsafe { ctx.rt.PopAxisAlignedClip() };
             r?;
@@ -626,7 +639,7 @@ impl Renderer {
         ctx: &Ctx,
         layout: &StripLayout,
         model: &StripModel,
-        hover: Option<&str>,
+        pointer: Pointer,
         width: f32,
     ) -> windows::core::Result<()> {
         for slot in &layout.items {
@@ -648,8 +661,7 @@ impl Renderer {
                 ctx.rt
                     .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             }
-            let hovered = hover == Some(slot.slot_id.as_str());
-            let drawn = self.draw_slot(&c, &area, model, hovered, true);
+            let drawn = self.draw_slot(&c, &area, model, pointer, true);
             // SAFETY: matches the push and the transform above.
             unsafe {
                 ctx.rt.PopAxisAlignedClip();
@@ -695,34 +707,49 @@ impl Renderer {
         ctx: &Ctx,
         slot: &PlacedSlot,
         model: &StripModel,
-        hovered: bool,
+        pointer: Pointer,
         column: bool,
     ) -> windows::core::Result<()> {
         let left = slot.x_dip;
         let right = slot.x_dip + slot.width_dip;
         let cy = ctx.height / 2.0;
+        let shown = slot.frame.as_ref().and_then(|f| {
+            let (out, stale) = output_for(model, &f.instance_id)?;
+            Some((out.frames.get(f.frame_index)?, stale, f))
+        });
+        // Windows gives a click on a fully transparent pixel to what is
+        // behind the strip, so a slot with buttons has none.
+        if shown.is_some_and(|(f, ..)| f.blocks.iter().any(|b| b.button().is_some())) {
+            let b = ctx.brush(NEARLY_CLEAR)?;
+            let area = rect(left, 0.0, right, ctx.height);
+            // SAFETY: inside BeginDraw, with a brush of this target.
+            unsafe { ctx.rt.FillRectangle(&area, &b) };
+        }
+        let hovered = pointer.slot == Some(slot.slot_id.as_str());
         if hovered {
-            let b = ctx.brush(ctx.pal.hover_bg)?;
             let i = HOVER_INSET_DIP;
             let area = if column {
                 rect(left + i, 0.0, right - i, ctx.height)
             } else {
                 rect(left, i, right, ctx.height - i)
             };
-            let rr = D2D1_ROUNDED_RECT {
-                rect: area,
-                radiusX: HOVER_RADIUS_DIP,
-                radiusY: HOVER_RADIUS_DIP,
-            };
-            // SAFETY: inside BeginDraw.
-            unsafe { ctx.rt.FillRoundedRectangle(&rr, &b) };
+            ctx.highlight(area, ctx.pal.hover_bg)?;
         }
-        let shown = slot.frame.as_ref().and_then(|f| {
-            let (out, stale) = output_for(model, &f.instance_id)?;
-            Some((out.frames.get(f.frame_index)?, stale, f))
-        });
         match shown {
             Some((frame, stale, fr)) => {
+                if let Some(mark) = pointer.button.filter(|_| hovered) {
+                    let (w, h) = (slot.width_dip, ctx.height);
+                    let areas = button_areas(frame, w, h, slot.rotating, column, self);
+                    if let Some(a) = areas.iter().find(|a| a.index == mark.index) {
+                        let a = a.drawn;
+                        let color = match mark.pressed {
+                            true => ctx.pal.button_press,
+                            false => ctx.pal.button_hover,
+                        };
+                        let area = rect(left + a.left, a.top, left + a.right, a.bottom);
+                        ctx.highlight(area, color)?;
+                    }
+                }
                 let dim = stale || slot.stale || slot.error.is_some();
                 let c = Ctx {
                     opacity: if dim { STALE_OPACITY } else { 1.0 },
@@ -737,8 +764,10 @@ impl Renderer {
                         if x >= max_right {
                             break;
                         }
-                        self.draw_block(&c, block, x, cy, max_right, fr)?;
-                        x += block_width(block, self) + BLOCK_GAP_DIP;
+                        let width = block_width(block, self);
+                        let inset = content_inset(block, width, self);
+                        self.draw_block(&c, block, x + inset, cy, max_right, fr)?;
+                        x += width + BLOCK_GAP_DIP;
                     }
                 }
                 if slot.error.is_some() {
@@ -779,11 +808,11 @@ impl Renderer {
         fr: &FrameRef,
     ) -> windows::core::Result<()> {
         let lines = lines(frame, slot.width_dip, self);
-        let dots = if slot.rotating { COLUMN_DOTS_DIP } else { 0.0 };
         let max_right = slot.x_dip + slot.width_dip - COLUMN_PAD_DIP;
-        let mut y = (ctx.height - dots - lines_height(&lines)) / 2.0;
+        let mut y = lines_top(&lines, ctx.height, slot.rotating);
         for line in &lines {
-            let x = slot.x_dip + (slot.width_dip - line.width) / 2.0;
+            let inset = content_inset(&line.block, line.width, self);
+            let x = slot.x_dip + (slot.width_dip - line.width) / 2.0 + inset;
             let cy = y + line.height / 2.0;
             self.draw_block(ctx, &line.block, x, cy, max_right, fr)?;
             y += line.height + LINE_GAP_DIP;
@@ -861,6 +890,11 @@ impl Renderer {
         max_right: f32,
         fr: &FrameRef,
     ) -> windows::core::Result<()> {
+        let muted = block.button().is_some_and(|b| b.disabled);
+        let ctx = &Ctx {
+            opacity: ctx.opacity * if muted { DISABLED_OPACITY } else { 1.0 },
+            ..*ctx
+        };
         let pal = ctx.pal;
         match block {
             Block::Text {
@@ -869,6 +903,7 @@ impl Renderer {
                 size,
                 width,
                 scroll,
+                ..
             } => {
                 let left = max_right - x;
                 let room = width.map_or(left, |w| left.min(w as f32));
@@ -896,6 +931,7 @@ impl Renderer {
                 src,
                 tint,
                 color,
+                ..
             } => {
                 let c = resolve(color, pal);
                 let cx = x + ICON_DIP / 2.0;
@@ -956,7 +992,7 @@ impl Renderer {
                 }
                 Ok(())
             }
-            Block::Image { src } => {
+            Block::Image { src, .. } => {
                 let room = IMAGE_DIP.min(max_right - x);
                 let side = room.min(ctx.height - 2.0 * COVER_MARGIN_DIP);
                 let size = px(side, ctx.scale).max(1) as u32;
@@ -1180,7 +1216,7 @@ impl Measure for Renderer {
 mod tests {
     use super::*;
     use crate::display::{Block, Color, Frame, Output};
-    use crate::strip::layout::{layout, px, RotationState};
+    use crate::strip::layout::{flyout_rows, layout, px, Area, ButtonMark, RotationState};
     use crate::strip::model::{Slot, SlotKind, SlotState};
     use crate::strip::motion::{slide_total, Motion};
     use crate::strip::theme;
@@ -1194,6 +1230,9 @@ mod tests {
             size: TextSize::Normal,
             width,
             scroll,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 
@@ -1241,6 +1280,207 @@ mod tests {
         }
     }
 
+    /// The pointer on a slot, beside its buttons.
+    fn over(slot: &str) -> Pointer<'_> {
+        Pointer {
+            slot: Some(slot),
+            button: None,
+        }
+    }
+
+    /// `b` as a button.
+    fn button(mut b: Block, off: bool) -> Block {
+        if let Block::Text {
+            action,
+            label,
+            disabled,
+            ..
+        }
+        | Block::Icon {
+            action,
+            label,
+            disabled,
+            ..
+        }
+        | Block::Image {
+            action,
+            label,
+            disabled,
+            ..
+        } = &mut b
+        {
+            (*action, *label) = (Some("a".into()), Some("Do it".into()));
+            *disabled = off;
+        }
+        b
+    }
+
+    fn icon(name: &str) -> Block {
+        Block::Icon {
+            name: Some(name.into()),
+            src: None,
+            tint: false,
+            color: Color::Default,
+            action: None,
+            label: None,
+            disabled: false,
+        }
+    }
+
+    /// Whether `a` and `b` differ, and only in `area` moved by `dx`, `dy`.
+    fn differ_only_in(a: &Bitmap, b: &Bitmap, area: Area, (dx, dy): (f32, f32), scale: f32) {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        assert_ne!(a, b);
+        let (left, right) = (px(area.left + dx, scale), px(area.right + dx, scale));
+        let (top, bottom) = (px(area.top + dy, scale), px(area.bottom + dy, scale));
+        let pixels = a.pixels.chunks(4).zip(b.pixels.chunks(4));
+        for (i, (p, q)) in pixels.enumerate() {
+            let (x, y) = (i as i32 % a.width, i as i32 / a.width);
+            let inside = x >= left && x < right && y >= top && y < bottom;
+            assert!(p == q || inside, "{x},{y} at scale {scale}");
+        }
+    }
+
+    /// Windows gives a click on a fully transparent pixel to what is behind
+    /// the strip.
+    #[test]
+    fn no_pixel_of_a_button_is_fully_transparent() {
+        let mut r = Renderer::new().expect("renderer");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        for (disabled, clickable) in [(Some(false), true), (Some(true), true), (None, false)] {
+            let block = |name| match disabled {
+                Some(d) => button(icon(name), d),
+                None => icon(name),
+            };
+            let model = blocks_model(vec![block("previous"), block("next")]);
+            for (vertical, scale) in [(false, 1.0_f32), (false, 1.5), (true, 1.0), (true, 1.5)] {
+                let m = Metrics {
+                    vertical,
+                    ..metrics(48.0, scale)
+                };
+                let l = layout(&model, &RotationState::default(), &m, &r);
+                let b = r
+                    .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
+                    .expect("render");
+                // The slot ends between two pixels.
+                let (w, h) = (b.width - 1, b.height - i32::from(vertical));
+                let clear = (0..w * h)
+                    .map(|i| (i % w, i / w))
+                    .any(|(x, y)| b.pixels[((y * b.width + x) * 4 + 3) as usize] == 0);
+                assert_eq!(!clear, clickable, "{disabled:?} {vertical} {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_is_highlighted_under_the_pointer() {
+        let mut r = Renderer::new().expect("renderer");
+        let model = blocks_model(vec![
+            button(icon("previous"), false),
+            button(icon("next"), false),
+        ]);
+        let frame = match &model.slots[0].kind {
+            SlotKind::Single {
+                state: SlotState::Ok(o),
+                ..
+            } => o.frames[0].clone(),
+            _ => unreachable!(),
+        };
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let marks = [None, Some(false), Some(true)].map(|p| Pointer {
+            slot: Some("s1"),
+            button: p.map(|pressed| ButtonMark { index: 1, pressed }),
+        });
+        for scale in [1.0_f32, 2.0] {
+            for vertical in [false, true] {
+                let m = Metrics {
+                    vertical,
+                    ..metrics(48.0, scale)
+                };
+                let l = layout(&model, &RotationState::default(), &m, &r);
+                let length = l.items[0].width_dip;
+                let (w, h) = if vertical {
+                    (48.0, length)
+                } else {
+                    (length, 48.0)
+                };
+                let area = button_areas(&frame, w, h, false, vertical, &r)[1].drawn;
+                let [plain, hover, press] = marks.map(|pointer| {
+                    r.render(&l, &model, &m, &pal, pointer, &still(&model))
+                        .expect("render")
+                });
+                differ_only_in(&plain, &hover, area, (0.0, 0.0), scale);
+                differ_only_in(&hover, &press, area, (0.0, 0.0), scale);
+            }
+            let ids = ["s1".to_string()];
+            let mut row = flyout_rows(&model, &RotationState::default(), &ids, &r).remove(0);
+            (row.x_dip, row.width_dip) = (8.0, 144.0);
+            let area = button_areas(&frame, 144.0, FLYOUT_ROW_DIP, false, false, &r)[1].drawn;
+            let size = (px(160.0, scale), px(56.0, scale));
+            let rows = [(row, 8.0)];
+            let [plain, hover, press] = marks.map(|pointer| {
+                r.render_flyout(size, scale, &rows, &model, &pal, pointer, &still(&model))
+                    .expect("render")
+            });
+            differ_only_in(&plain, &hover, area, (8.0, 8.0), scale);
+            differ_only_in(&hover, &press, area, (8.0, 8.0), scale);
+        }
+    }
+
+    #[test]
+    fn the_icon_is_in_the_middle_of_its_button() {
+        let mut r = Renderer::new().expect("renderer");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        for scale in [1.0_f32, 2.0] {
+            let model = blocks_model(vec![button(icon("play"), false)]);
+            let m = metrics(48.0, scale);
+            let l = layout(&model, &RotationState::default(), &m, &r);
+            let b = r
+                .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
+                .expect("render");
+            assert_eq!(b.width, px(32.0, scale));
+            let columns: Vec<i32> = (0..b.width).filter(|&x| drawn(&b, x, x + 1)).collect();
+            let (first, last) = (columns[0], columns[columns.len() - 1]);
+            let off = (first + last + 1 - b.width).abs();
+            assert!(off <= 2, "scale {scale}: {first} to {last}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_button_is_muted_and_keeps_its_space() {
+        let (tx, done) = std::sync::mpsc::channel();
+        let covers = Covers::new(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        let mut r = Renderer::with_icon_notify(Arc::new(|| {}), covers.clone()).expect("renderer");
+        covers.put("c", orange_png());
+        let image = Block::Image {
+            src: Some("c".into()),
+            action: None,
+            label: None,
+            disabled: false,
+        };
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let m = metrics(48.0, 1.0);
+        let draw = |r: &mut Renderer, b: Block| {
+            let model = blocks_model(vec![b]);
+            let l = layout(&model, &RotationState::default(), &m, r);
+            r.render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
+                .expect("render")
+        };
+        draw(&mut r, image.clone());
+        done.recv_timeout(Duration::from_secs(10)).expect("a cover");
+        assert!(r.poll_icons());
+        let highest = |b: &Bitmap| b.pixels.chunks(4).map(|p| p[3]).max().unwrap();
+        for block in [text("Skip", None, false), icon("next"), image] {
+            let on = draw(&mut r, button(block.clone(), false));
+            let off = draw(&mut r, button(block.clone(), true));
+            assert_eq!((on.width, on.height), (off.width, off.height));
+            let (on, off) = (highest(&on), highest(&off));
+            assert!(off > 0 && off < on / 2, "{block:?}: {off} and {on}");
+        }
+    }
+
     /// Whether any pixel in the columns `from..to` is drawn.
     fn drawn(b: &Bitmap, from: i32, to: i32) -> bool {
         (0..b.height)
@@ -1262,7 +1502,7 @@ mod tests {
             let m = metrics(48.0, scale);
             let l = layout(&model, &RotationState::default(), &m, &r);
             let b = r
-                .render(&l, &model, &m, &pal, None, &still(&model))
+                .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
                 .expect("render");
             assert!(drawn(&b, px(74.0, scale), px(94.0, scale)), "scale {scale}");
             assert!(
@@ -1287,10 +1527,13 @@ mod tests {
                 src: None,
                 tint: false,
                 color: Color::Default,
+                action: None,
+                label: None,
+                disabled: false,
             }]);
             let l = layout(&model, &RotationState::default(), &m, &r);
             let b = r
-                .render(&l, &model, &m, &pal, None, &still(&model))
+                .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
                 .expect("render");
             // As wide as any other icon: its box is from 8 to 40 pixels.
             assert_eq!(b.width, 48, "{name}");
@@ -1304,11 +1547,14 @@ mod tests {
     fn image_strip(r: &mut Renderer, src: Option<&str>, height: f32) -> Bitmap {
         let model = blocks_model(vec![Block::Image {
             src: src.map(String::from),
+            action: None,
+            label: None,
+            disabled: false,
         }]);
         let m = metrics(height, 1.0);
         let l = layout(&model, &RotationState::default(), &m, r);
         let pal = theme::palette(true, [0, 120, 212, 255]);
-        r.render(&l, &model, &m, &pal, None, &still(&model))
+        r.render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
             .expect("render")
     }
 
@@ -1321,6 +1567,17 @@ mod tests {
         assert_eq!(none, image_strip(&mut r, Some("unknown"), 48.0));
     }
 
+    fn orange_png() -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, 100, 100);
+        enc.set_color(png::ColorType::Rgb);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[200, 40, 10].repeat(100 * 100))
+            .unwrap();
+        w.finish().unwrap();
+        png
+    }
+
     #[test]
     fn a_cover_has_rounded_corners() {
         let (tx, done) = std::sync::mpsc::channel();
@@ -1328,15 +1585,7 @@ mod tests {
             let _ = tx.send(());
         }));
         let mut r = Renderer::with_icon_notify(Arc::new(|| {}), covers.clone()).expect("renderer");
-        let mut png = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png, 100, 100);
-            enc.set_color(png::ColorType::Rgb);
-            let mut w = enc.write_header().unwrap();
-            w.write_image_data(&[200, 40, 10].repeat(100 * 100))
-                .unwrap();
-        }
-        covers.put("c", png);
+        covers.put("c", orange_png());
         for (height, top, side) in [(48.0, 8, 32), (32.0, 4, 24)] {
             image_strip(&mut r, Some("c"), height);
             done.recv_timeout(Duration::from_secs(10)).expect("a cover");
@@ -1378,7 +1627,7 @@ mod tests {
         let mut at = |now| {
             let moment = Moment::new(model, &motion, now);
             assert_eq!(moment.slide("s1", over), (now != t).then_some(1.0));
-            r.render(&l, model, &m, &pal, None, &moment)
+            r.render(&l, model, &m, &pal, Pointer::default(), &moment)
                 .expect("render")
         };
         (at(t), at(end))
@@ -1422,7 +1671,7 @@ mod tests {
             };
             let l = layout(&model, &RotationState::default(), &m, &r);
             let b = r
-                .render(&l, &model, &m, &pal, Some("s1"), &still(&model))
+                .render(&l, &model, &m, &pal, over("s1"), &still(&model))
                 .expect("render");
             assert_eq!(b.height, px(48.0, scale));
             assert_eq!(b.width, px(l.width_dip, scale));
@@ -1449,7 +1698,7 @@ mod tests {
         };
         let l = layout(&model, &RotationState::default(), &m, &r);
         let b = r
-            .render(&l, &model, &m, &pal, None, &still(&model))
+            .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
             .expect("render");
         assert_eq!((b.width, b.height), (72, px(l.width_dip, 1.5)));
         // The text is drawn, and stays inside the column's padding.
@@ -1479,7 +1728,7 @@ mod tests {
         let l = layout(&model, &RotationState::default(), &m, &r);
         assert_eq!((l.items.len(), l.width_dip), (2, 96.0));
         let b = r
-            .render(&l, &model, &m, &pal, None, &still(&model))
+            .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
             .expect("render");
         let row = |y: usize| &b.pixels[y * 48 * 4..(y + 1) * 48 * 4];
         let drawn = |from: usize, to: usize| (from..to).any(|y| row(y).iter().any(|&p| p > 0));
@@ -1510,7 +1759,7 @@ mod tests {
                     &[(row.clone(), 8.0)],
                     &model,
                     &pal,
-                    Some("s1"),
+                    over("s1"),
                     &still(&model),
                 )
                 .expect("render");
@@ -1544,7 +1793,7 @@ mod tests {
                 &StripModel::default(),
                 &m,
                 &pal,
-                None,
+                Pointer::default(),
                 &still(&StripModel::default()),
             )
             .expect("render");
