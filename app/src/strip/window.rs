@@ -243,6 +243,8 @@ struct State {
     left: Option<Press>,
     right: ButtonLatch,
     tooltip: Option<HWND>,
+    /// The button the tooltip is for or waits for, by its place in the frame.
+    tooltip_button: Option<usize>,
     /// Text and position of the tooltip on screen; `None` while hidden.
     tooltip_shown: Option<(String, RECT)>,
     /// The "+N" flyout.
@@ -544,6 +546,7 @@ impl State {
             left: None,
             right: ButtonLatch::default(),
             tooltip: None,
+            tooltip_button: None,
             tooltip_shown: None,
             flyout: Flyout::default(),
             motion: Motion::new(animation_effects()),
@@ -1329,12 +1332,11 @@ impl State {
                 self.flyout.tracking_mouse = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
             }
         }
-        let before = self.hovered_flyout_button().map(|b| b.index);
         self.flyout.pointer_at = Some((x, y));
         let hover = self.flyout.row_at(x, y);
         if hover != self.flyout.hover {
             self.set_flyout_hover(hover);
-        } else if self.hovered_flyout_button().map(|b| b.index) != before {
+        } else if self.button_under_pointer() != self.tooltip_button {
             self.restart_tooltip();
         }
     }
@@ -1469,8 +1471,18 @@ impl State {
         self.rot.paused_slot = self.flyout.hover.clone().or_else(|| self.hover.clone());
     }
 
+    /// The place in its frame of the button that the tooltip is about.
+    fn button_under_pointer(&self) -> Option<usize> {
+        let button = match self.flyout.hover {
+            Some(_) => self.hovered_flyout_button(),
+            None => self.hovered_button(),
+        };
+        button.map(|b| b.index)
+    }
+
     /// Starts (or stops) the hover delay before the tooltip shows.
-    fn arm_tooltip(&self, on: bool) {
+    fn arm_tooltip(&mut self, on: bool) {
+        self.tooltip_button = self.button_under_pointer();
         // SAFETY: timers on our own window.
         unsafe {
             if on {
@@ -1503,7 +1515,6 @@ impl State {
                 self.tracking_mouse = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
             }
         }
-        let before = self.hovered_button().map(|b| b.index);
         self.pointer_at = Some(at);
         let hover = match self.hit(at) {
             Some(Hit::Slot(id)) => Some(id),
@@ -1511,7 +1522,7 @@ impl State {
         };
         if hover != self.hover {
             self.set_hover(hover);
-        } else if self.hovered_button().map(|b| b.index) != before {
+        } else if self.button_under_pointer() != self.tooltip_button {
             self.restart_tooltip();
         }
     }
@@ -1758,10 +1769,15 @@ impl State {
         self.tooltip_shown = shown;
     }
 
-    /// Updates a visible tooltip after the hovered slot changed content.
+    /// Updates a visible tooltip after the hovered slot changed content, and
+    /// starts the delay for a button that is new under the pointer.
     fn sync_tooltip(&mut self) {
+        let button = self.button_under_pointer();
         if self.tooltip_shown.is_some() {
+            self.tooltip_button = button;
             self.show_tooltip();
+        } else if button != self.tooltip_button {
+            self.arm_tooltip(true);
         }
     }
 
@@ -3613,6 +3629,26 @@ mod tests {
         assert_eq!(tip(&rig).0, "Pause");
         rig.send([as_model(single("w1", "w1", state("Play")), 3)]);
         assert_eq!(tip(&rig).0, "Play");
+    }
+
+    #[test]
+    fn a_button_that_appears_under_the_pointer_gets_its_tooltip() {
+        let (mut rig, _) = with_buttons();
+        // Whether the delay before a tooltip was running; stops it.
+        let waiting = |rig: &Rig| {
+            // SAFETY: a timer on our own window.
+            unsafe { KillTimer(Some(rig.ctl), T_TOOLTIP) }.is_ok()
+        };
+        rig.state.on_mouse_move(A);
+        assert!(waiting(&rig));
+        // This widget has no tooltip, so nothing shows after the delay.
+        rig.send([StripEvent::Model(widget("a text as wide as before", 3))]);
+        waiting(&rig);
+        rig.send([as_model(single("w1", "w1", a_and_b()), 4)]);
+        assert!(waiting(&rig));
+        // The same button in a next run does not start it again.
+        rig.send([as_model(single("w1", "w1", a_and_b()), 5)]);
+        assert!(!waiting(&rig));
     }
 
     #[test]

@@ -67,6 +67,8 @@ const COVER_MARGIN_DIP: f32 = 4.0;
 const COVER_RADIUS_DIP: f32 = 4.0;
 /// Opacity of stale output and of the last output behind an error.
 const STALE_OPACITY: f32 = 0.6;
+/// The faintest color there is: nobody sees it, but it catches the mouse.
+const NEARLY_CLEAR: [u8; 4] = [0, 0, 0, 1];
 /// Opacity of a button that cannot be used now.
 const DISABLED_OPACITY: f32 = 0.4;
 /// Stack line centers as fractions of the strip height.
@@ -711,6 +713,18 @@ impl Renderer {
         let left = slot.x_dip;
         let right = slot.x_dip + slot.width_dip;
         let cy = ctx.height / 2.0;
+        let shown = slot.frame.as_ref().and_then(|f| {
+            let (out, stale) = output_for(model, &f.instance_id)?;
+            Some((out.frames.get(f.frame_index)?, stale, f))
+        });
+        // Windows gives a click on a fully transparent pixel to what is
+        // behind the strip, so a slot with buttons has none.
+        if shown.is_some_and(|(f, ..)| f.blocks.iter().any(|b| b.button().is_some())) {
+            let b = ctx.brush(NEARLY_CLEAR)?;
+            let area = rect(left, 0.0, right, ctx.height);
+            // SAFETY: inside BeginDraw, with a brush of this target.
+            unsafe { ctx.rt.FillRectangle(&area, &b) };
+        }
         let hovered = pointer.slot == Some(slot.slot_id.as_str());
         if hovered {
             let i = HOVER_INSET_DIP;
@@ -721,10 +735,6 @@ impl Renderer {
             };
             ctx.highlight(area, ctx.pal.hover_bg)?;
         }
-        let shown = slot.frame.as_ref().and_then(|f| {
-            let (out, stale) = output_for(model, &f.instance_id)?;
-            Some((out.frames.get(f.frame_index)?, stale, f))
-        });
         match shown {
             Some((frame, stale, fr)) => {
                 if let Some(mark) = pointer.button.filter(|_| hovered) {
@@ -1328,6 +1338,37 @@ mod tests {
             let (x, y) = (i as i32 % a.width, i as i32 / a.width);
             let inside = x >= left && x < right && y >= top && y < bottom;
             assert!(p == q || inside, "{x},{y} at scale {scale}");
+        }
+    }
+
+    /// Windows gives a click on a fully transparent pixel to what is behind
+    /// the strip.
+    #[test]
+    fn no_pixel_of_a_button_is_fully_transparent() {
+        let mut r = Renderer::new().expect("renderer");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        for (disabled, clickable) in [(Some(false), true), (Some(true), true), (None, false)] {
+            let block = |name| match disabled {
+                Some(d) => button(icon(name), d),
+                None => icon(name),
+            };
+            let model = blocks_model(vec![block("previous"), block("next")]);
+            for (vertical, scale) in [(false, 1.0_f32), (false, 1.5), (true, 1.0), (true, 1.5)] {
+                let m = Metrics {
+                    vertical,
+                    ..metrics(48.0, scale)
+                };
+                let l = layout(&model, &RotationState::default(), &m, &r);
+                let b = r
+                    .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
+                    .expect("render");
+                // The slot ends between two pixels.
+                let (w, h) = (b.width - 1, b.height - i32::from(vertical));
+                let clear = (0..w * h)
+                    .map(|i| (i % w, i / w))
+                    .any(|(x, y)| b.pixels[((y * b.width + x) * 4 + 3) as usize] == 0);
+                assert_eq!(!clear, clickable, "{disabled:?} {vertical} {scale}");
+            }
         }
     }
 

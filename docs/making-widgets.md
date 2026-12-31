@@ -232,6 +232,8 @@ A `text` or `icon` block becomes a button when you give it an `action`. This nee
 - **`label`** says what the button does, in at most 120 characters. People see it when they point at the button. Every button needs one.
 - **`disabled`**, with the value `true`, is for a button that cannot be used now. It keeps its place but looks faded, and a click on it does nothing.
 
+`label` and `disabled: true` without an `action` are an error.
+
 A click runs the widget right away, with the name of the button in `action`. In every other run `action` is `null`. This widget counts up and down:
 
 ```js
@@ -251,7 +253,7 @@ export default async function update({ action, storage }) {
 }
 ```
 
-Every click is one run. A click during a run waits until that run is done, so a widget that takes long to run also reacts late to its buttons. A click next to the buttons does what it does in every widget: it opens the settings, or shows the next widget of a group. A button inside a `stack` is an error.
+Every click is one run. A click during a run waits until that run is done, so a widget that takes long to run also reacts late to its buttons. By then the button may be disabled, so check in your code that the action still makes sense, like `count > 0` above. A click next to the buttons does what it does in every widget: it opens the settings, or shows the next widget of a group. A button inside a `stack` is an error.
 
 ### What you can use
 
