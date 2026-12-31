@@ -140,6 +140,8 @@ pub struct RotationState {
     pub paused_slot: Option<String>,
     group_at: HashMap<String, Instant>,
     frame_at: HashMap<String, Instant>,
+    /// Instance id to the `key` of the output it last showed.
+    keys: HashMap<String, Option<String>>,
 }
 
 /// Returns true when `secs` have passed since the key's last advance, and
@@ -287,6 +289,13 @@ impl RotationState {
     }
 
     fn tick_frames(&mut self, id: &str, out: Option<&Output>, now: Instant, paused: bool) {
+        if let Some(o) = out {
+            let last = self.keys.insert(id.to_string(), o.key.clone());
+            if last.is_some_and(|k| k != o.key) {
+                self.frame_index.remove(id);
+                self.frame_at.insert(id.to_string(), now);
+            }
+        }
         let n = out.map_or(0, |o| o.frames.len());
         if n < 2 {
             self.frame_index.remove(id);
@@ -321,6 +330,7 @@ impl RotationState {
         self.frame_index
             .retain(|k, _| instances.contains(&k.as_str()));
         self.frame_at.retain(|k, _| instances.contains(&k.as_str()));
+        self.keys.retain(|k, _| instances.contains(&k.as_str()));
     }
 }
 
@@ -1268,6 +1278,85 @@ mod tests {
         assert_eq!(l.items[0].frame.as_ref().unwrap().frame_index, 1);
     }
 
+    /// A slot with two frames and a `key`, 6 s per frame.
+    fn keyed(texts: [&str; 2], key: &str) -> Output {
+        Output {
+            rotate: Some(6),
+            key: Some(key.into()),
+            ..out(&texts)
+        }
+    }
+
+    fn keyed_model(state: SlotState) -> StripModel {
+        model(vec![single("s", state, None)])
+    }
+
+    /// `keyed` with key `a`, showing its second frame at the returned time.
+    fn on_the_second_frame() -> (RotationState, Instant) {
+        let m = keyed_model(SlotState::Ok(keyed(["title", "artist"], "a")));
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        rot.tick(&m, t0);
+        let t = t0 + Duration::from_secs(6);
+        rot.tick(&m, t);
+        assert_eq!(rot.frame_index["s"], 1);
+        (rot, t)
+    }
+
+    #[test]
+    fn a_new_key_starts_at_the_first_frame() {
+        let (mut rot, t) = on_the_second_frame();
+        let m = keyed_model(SlotState::Ok(keyed(["other", "artist"], "b")));
+        rot.tick(&m, t + Duration::from_secs(4));
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(9));
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(10));
+        assert_eq!(rot.frame_index["s"], 1);
+    }
+
+    #[test]
+    fn the_same_key_keeps_the_frame() {
+        let (mut rot, t) = on_the_second_frame();
+        let m = keyed_model(SlotState::Ok(keyed(["other", "text"], "a")));
+        rot.tick(&m, t + Duration::from_secs(1));
+        assert_eq!(rot.frame_index["s"], 1);
+    }
+
+    #[test]
+    fn a_new_key_counts_while_the_pointer_is_over_it() {
+        let (mut rot, t) = on_the_second_frame();
+        rot.paused_slot = Some("s".into());
+        let m = keyed_model(SlotState::Ok(keyed(["other", "artist"], "b")));
+        rot.tick(&m, t + Duration::from_secs(4));
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(9));
+        assert_eq!(rot.frame_index["s"], 0);
+    }
+
+    #[test]
+    fn a_failed_run_keeps_the_frame() {
+        let (mut rot, t) = on_the_second_frame();
+        let m = keyed_model(SlotState::Stale(keyed(["title", "artist"], "a")));
+        rot.tick(&m, t + Duration::from_secs(1));
+        assert_eq!(rot.frame_index["s"], 1);
+    }
+
+    #[test]
+    fn a_new_key_after_a_single_frame_shows_the_first_frame_for_its_whole_time() {
+        let (mut rot, t) = on_the_second_frame();
+        let one = Output {
+            key: Some("b".into()),
+            ..out(&["no artist"])
+        };
+        rot.tick(&keyed_model(SlotState::Ok(one)), t + Duration::from_secs(1));
+        let m = keyed_model(SlotState::Ok(keyed(["other", "artist"], "c")));
+        rot.tick(&m, t + Duration::from_secs(60));
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(65));
+        assert_eq!(rot.frame_index["s"], 0);
+    }
+
     #[test]
     fn next_due_is_the_earliest_rotation_across_keys() {
         // A 6 s two-frame clock next to an 8 s group.
@@ -1425,9 +1514,11 @@ mod tests {
         let mut rot = RotationState::default();
         rot.group_index.insert("gone".into(), 1);
         rot.frame_index.insert("gone".into(), 1);
+        rot.keys.insert("gone".into(), None);
         rot.tick(&model(vec![btc("s1")]), Instant::now());
         assert!(rot.group_index.is_empty());
         assert!(rot.frame_index.is_empty());
+        assert!(!rot.keys.contains_key("gone"));
     }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
