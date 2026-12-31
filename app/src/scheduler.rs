@@ -729,7 +729,7 @@ async fn instance_loop(
                 failures = failures.saturating_add(1);
                 log::warn!(
                     "widget run failed for {id}: {}",
-                    failure.as_deref().unwrap_or_default()
+                    for_log_file(&e, failure.as_deref().unwrap_or_default(), may_see_media)
                 );
                 // The user gets the widget's own message; the kind of error
                 // and the line in the script are only in the log.
@@ -765,6 +765,17 @@ async fn instance_loop(
             }
         });
         wait = next_delay(refresh, failures, offline);
+    }
+}
+
+/// What the log file gets of a failed run. An error can quote what the widget
+/// was busy with, such as an address with a title in it, so of a widget that
+/// sees media only the kind of error is written. The settings window has the
+/// rest, in memory.
+fn for_log_file(e: &RunError, failure: &str, media: bool) -> String {
+    match media {
+        true => format!("{} (more in the log of the widget)", e.kind()),
+        false => failure.to_string(),
     }
 }
 
@@ -2796,5 +2807,29 @@ mod tests {
         advance(8).await;
         let ran_at = rig.last().ran_at;
         assert_eq!(ran_at.get(&id(1)).copied(), *taken.lock().unwrap());
+    }
+
+    #[test]
+    fn the_log_file_never_quotes_a_widget_that_sees_media() {
+        let quoting = [
+            RunError::BadOutput("invalid type: string \"Secret Title\"".into()),
+            RunError::Script("Secret Title".into()),
+            RunError::Thrown {
+                message: "Secret Title".into(),
+                full: "Error: Secret Title".into(),
+            },
+            RunError::Permission("Secret Title".into()),
+            RunError::Offline(Box::new(RunError::Script("q=Secret%20Title".into()))),
+        ];
+        for e in quoting {
+            let line = for_log_file(&e, "all of it", true);
+            assert!(
+                !line.contains("Secret") && !line.contains("all of it"),
+                "{line}"
+            );
+            assert_eq!(for_log_file(&e, "all of it", false), "all of it");
+        }
+        let line = for_log_file(&RunError::Timeout, "x", true);
+        assert!(line.contains("timed out"), "{line}");
     }
 }

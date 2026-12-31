@@ -122,7 +122,7 @@ impl Changes {
         if old.is_some_and(|old| starts_over(old, new, now)) {
             expected.event = !self.early.remove(&new.id);
         }
-        let retitled = old.is_none_or(|old| old.title != new.title);
+        let retitled = old.is_none_or(|old| other_song(old, new));
         if has_event {
             if expected.event {
                 expected.event = false;
@@ -146,11 +146,13 @@ fn starts_over(old: &Session, new: &Session, now: Instant) -> bool {
     old.duration != new.duration || (jumped(old, new, now) && new.position_at(now) < SEEK_SECS)
 }
 
+fn other_song(old: &Session, new: &Session) -> bool {
+    old.title != new.title || old.artist != new.artist || old.album != new.album
+}
+
 /// Whether a widget would show something else for `new` than for `old`.
 fn differs(old: &Session, new: &Session, now: Instant) -> bool {
-    old.title != new.title
-        || old.artist != new.artist
-        || old.album != new.album
+    other_song(old, new)
         || old.status != new.status
         || old.duration != new.duration
         || old.can_play_pause != new.can_play_pause
@@ -459,5 +461,22 @@ mod tests {
         // The title comes after all.
         c.see(&[renamed(&bar, "two", Some("2"))], &a(), t + ms(700));
         assert_eq!(c.due(), Some(t + ms(950)));
+    }
+
+    #[test]
+    fn a_song_with_the_same_title_also_waits_for_its_cover() {
+        let (mut c, one, t) = playing();
+        let other = Session {
+            artist: "Another".into(),
+            ..renamed(&one, "one", None)
+        };
+        c.see(from_ref(&other), &a(), t);
+        assert_eq!(c.due(), Some(t + ms(600)));
+        let covered = Session {
+            cover: Some("cover".into()),
+            ..other
+        };
+        c.see(&[covered], &a(), t + ms(300));
+        assert_eq!(c.due(), Some(t + ms(300)));
     }
 }

@@ -145,6 +145,18 @@ impl RunError {
             _ => self.to_string(),
         }
     }
+
+    /// What went wrong, without anything that the widget made.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RunError::Timeout => "timed out",
+            RunError::OutOfMemory => "ran out of memory",
+            RunError::Script(_) | RunError::Thrown { .. } => "script error",
+            RunError::BadOutput(_) => "bad output",
+            RunError::Permission(_) => "permission denied",
+            RunError::Offline(_) => "no connection",
+        }
+    }
 }
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -294,7 +306,17 @@ async fn execute(
     let outcome = js
         .async_with(async move |ctx| {
             let result: rquickjs::Result<Option<String>> = async {
-                install_fetch(&ctx, http, allowed, seen, redactor.clone(), traffic)?;
+                // An address can hold a title.
+                let may_log = media.is_none();
+                install_fetch(
+                    &ctx,
+                    http,
+                    allowed,
+                    seen,
+                    redactor.clone(),
+                    traffic,
+                    may_log,
+                )?;
                 host::install(&ctx, storage, instance_id, logbook, redactor.clone())?;
                 if let Some(media) = media {
                     media::install(&ctx, media, action.is_some())?;
@@ -423,6 +445,7 @@ fn install_fetch<'js>(
     violation: Violation,
     redactor: Arc<Redactor>,
     traffic: Arc<Traffic>,
+    may_log: bool,
 ) -> rquickjs::Result<()> {
     // Per run (each run installs fetch into a fresh context): a cap on
     // requests in flight and on the total response bytes.
@@ -460,7 +483,9 @@ fn install_fetch<'js>(
                         // The URL may hold a secret: hide it before the
                         // message is logged, stored or thrown.
                         let msg = redactor.apply(&msg);
-                        log::warn!("blocked widget request: {msg}");
+                        if may_log {
+                            log::warn!("blocked widget request: {msg}");
+                        }
                         *violation.lock().unwrap() = Some(msg.clone());
                         return Err(Exception::throw_type(&ctx, &msg));
                     }

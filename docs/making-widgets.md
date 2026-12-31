@@ -335,7 +335,7 @@ When someone installs the widget, Perchbar says: "This widget can see what is pl
 | `canPlayPause`, `canNext`, `canPrevious` | `true` when the player allows it now |
 | `cover` | The `src` for an `image` block, or `null` when there is no cover |
 
-The widget runs every `refresh` seconds as always, and also shortly after something changes: a player comes or goes, another one becomes current, there is another title, artist, album, cover or duration, it starts, pauses or stops, someone jumps to another place in the song, or a button of the player can or can no longer be used. It does not run because time passes, so let the bar move by itself with `perSecond`. After a failed run it waits for the normal next try.
+The widget runs every `refresh` seconds as always, and also shortly after something changes: a player comes or goes, another one becomes current, there is another title, artist, album, cover or duration, it starts, pauses or stops, someone jumps 2 seconds or more to another place in the song, or a button of the player can or can no longer be used. It does not run because time passes, so let the bar move by itself with `perSecond`. In a widget with this permission that counts from the start of the run, like `position`. After a failed run it waits for the normal next try.
 
 An `image` block shows the cover: `{ "type": "image", "src": player.cover }`. It is a square of 32 pixels. Without a cover it shows the `music` icon in the same space. Your code cannot get the picture itself. A cover cannot be in a `stack`, and it can be a button.
 
@@ -385,7 +385,7 @@ export default async function update({ media, action }) {
 }
 ```
 
-Perchbar itself never writes a title, artist or album to its log. What you give to `log`, `storage` or `fetch` does leave the widget, so leave them out there.
+Perchbar itself never writes a title, artist or album to its log file. When your widget fails, that file only says what kind of error it was. The message is in the **Log** of the widget, which Perchbar forgets when it closes. What you give to `log`, `storage` or `fetch` does leave the widget, so leave titles out there.
 
 ## Limits
 

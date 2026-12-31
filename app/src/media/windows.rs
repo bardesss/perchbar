@@ -33,6 +33,12 @@ use crate::strip::covers::{Covers, MAX_COVER_BYTES};
 
 /// How long any call to Windows or a player may take.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// The waits before a title or cover is read again after a failure.
+const RETRIES: [Duration; 3] = [
+    Duration::from_millis(200),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
 /// Longest title, artist or album passed on. A website chooses its own.
 const MAX_TEXT_CHARS: usize = 500;
 /// Covers kept after they left the list: a run that started before that still
@@ -187,12 +193,84 @@ async fn answer<T>(
     answer.ok()?.ok()
 }
 
+/// What `read` gives, tried again after each of [`RETRIES`].
+async fn retried<T>(mut read: impl AsyncFnMut() -> Option<T>) -> Option<T> {
+    for wait in RETRIES {
+        let read = read().await;
+        if read.is_some() {
+            return read;
+        }
+        tokio::time::sleep(wait).await;
+    }
+    read().await
+}
+
 /// What is known about the title of a player.
 #[derive(Clone, Default, PartialEq)]
 struct Texts {
     title: String,
     artist: String,
     album: String,
+}
+
+/// The song of a player, and the readings that it comes from.
+#[derive(Clone)]
+struct Song {
+    texts: Texts,
+    cover: Option<String>,
+    /// The number of the last reading.
+    reading: u64,
+    /// That reading, or one before it, was for a title event.
+    for_event: bool,
+    /// That reading did not give a title and a cover, or not yet.
+    unread: bool,
+}
+
+impl Default for Song {
+    fn default() -> Song {
+        Song {
+            texts: Texts::default(),
+            cover: None,
+            reading: 0,
+            for_event: false,
+            unread: true,
+        }
+    }
+}
+
+impl Song {
+    /// Starts a reading and gives its number.
+    fn start(&mut self, for_event: bool) -> u64 {
+        self.reading += 1;
+        self.unread = true;
+        // A newer reading also answers the event of one that is not used.
+        self.for_event |= for_event;
+        self.reading
+    }
+
+    /// Whether this answers a title event; None for an older reading.
+    fn take_title(&mut self, reading: u64, texts: Texts) -> Option<bool> {
+        if reading != self.reading {
+            return None;
+        }
+        if self.texts != texts {
+            // It belongs to the song before; the new one comes next.
+            self.cover = None;
+        }
+        self.texts = texts;
+        Some(std::mem::take(&mut self.for_event))
+    }
+
+    /// `cover`: its id, or None for a song without one. Returns whether it
+    /// was used.
+    fn take_cover(&mut self, reading: u64, cover: Option<String>) -> bool {
+        if reading != self.reading {
+            return false;
+        }
+        self.cover = cover;
+        self.unread = false;
+        true
+    }
 }
 
 /// Where a player is in its song, as Windows tells it.
@@ -281,18 +359,38 @@ fn status(raw: PlaybackStatus, last: Status) -> Status {
     }
 }
 
-/// An id for each player, given the app ids in the order of Windows' list.
-fn ids(apps: &[String]) -> Vec<String> {
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    let mut id = |app| {
-        let n = seen.entry(app).or_default();
-        *n += 1;
-        match *n {
-            1 => app.to_string(),
-            n => format!("{app}#{n}"),
+/// For each player in `new` the place in `old` where it was, given the app id
+/// and the object of each. An object that is not in `old` takes the place of
+/// one of the same app that is gone: Windows can give a player another object.
+fn known_players<P: PartialEq>(new: &[(String, P)], old: &[(String, P)]) -> Vec<Option<usize>> {
+    let mut found: Vec<Option<usize>> = new
+        .iter()
+        .map(|(_, object)| old.iter().position(|(_, o)| o == object))
+        .collect();
+    for (i, (app, _)) in new.iter().enumerate() {
+        if found[i].is_none() {
+            found[i] = (0..old.len()).find(|n| old[*n].0 == *app && !found.contains(&Some(*n)));
         }
+    }
+    found
+}
+
+/// An id for each player: the one it had, or else its app id, with a number
+/// when another player has that.
+fn ids(apps: &[String], known: &[Option<String>]) -> Vec<String> {
+    let mut taken: Vec<String> = known.iter().flatten().cloned().collect();
+    let mut free = |app: &String| {
+        let numbered = (2..).map(|n| format!("{app}#{n}"));
+        let id = std::iter::once(app.clone())
+            .chain(numbered)
+            .find(|id| !taken.contains(id))
+            .unwrap_or_default();
+        taken.push(id.clone());
+        id
     };
-    apps.iter().map(|app| id(app)).collect()
+    let ids = apps.iter().zip(known);
+    ids.map(|(app, known)| known.clone().unwrap_or_else(|| free(app)))
+        .collect()
 }
 
 fn cover_id(bytes: &[u8]) -> String {
@@ -356,16 +454,11 @@ struct Heard {
     id: String,
     app: String,
     app_name: String,
-    texts: Texts,
-    cover: Option<String>,
+    song: Song,
     progress: Progress,
     can_play_pause: bool,
     can_next: bool,
     can_previous: bool,
-    /// The number of the last reading of its title.
-    reading: u64,
-    /// That reading was for a title event.
-    for_event: bool,
 }
 
 impl Drop for Heard {
@@ -402,9 +495,9 @@ impl Heard {
             id: self.id.clone(),
             app: self.app.clone(),
             app_name: self.app_name.clone(),
-            title: self.texts.title.clone(),
-            artist: self.texts.artist.clone(),
-            album: self.texts.album.clone(),
+            title: self.song.texts.title.clone(),
+            artist: self.song.texts.artist.clone(),
+            album: self.song.texts.album.clone(),
             status: self.progress.status,
             position: self.progress.position,
             at: self.progress.at,
@@ -412,7 +505,7 @@ impl Heard {
             can_play_pause: self.can_play_pause,
             can_next: self.can_next,
             can_previous: self.can_previous,
-            cover: self.cover.clone(),
+            cover: self.song.cover.clone(),
         }
     }
 }
@@ -514,17 +607,17 @@ impl Listener {
             Msg::Manager(request, manager) if request == self.request => {
                 self.requested = false;
                 match manager.and_then(|m| self.manage(m)) {
-                    Ok(()) => self.read_players(),
+                    Ok(()) => self.read_players(false),
                     Err(e) => self.failed(&e),
                 }
             }
             Msg::Manager(..) => {}
-            Msg::Players => self.read_players(),
+            Msg::Players => self.read_players(false),
             Msg::Asked => {
                 if self.managed.is_none() {
                     self.request();
                 } else if self.read_at.elapsed() > OLD_LIST {
-                    self.read_players();
+                    self.read_players(true);
                 }
             }
             Msg::Moved(key) => {
@@ -635,8 +728,9 @@ impl Listener {
         self.covers.keep(&self.kept.ids());
     }
 
-    /// Reads the list of players again.
-    fn read_players(&mut self) {
+    /// Reads the list of players again, with the titles that are not known, or
+    /// with `all` of them.
+    fn read_players(&mut self, all: bool) {
         let Some(managed) = &self.managed else {
             return;
         };
@@ -653,15 +747,21 @@ impl Listener {
         let named = |p: Player| Some((p.SourceAppUserModelId().ok()?.to_string_lossy(), p));
         let (apps, list): (Vec<String>, Vec<Player>) = list.into_iter().filter_map(named).unzip();
 
-        let mut old = std::mem::take(&mut self.players);
+        let old = std::mem::take(&mut self.players);
+        let mut old: Vec<Option<Heard>> = old.into_iter().map(Some).collect();
+        let was = old.iter().flatten();
+        let was: Vec<_> = was.map(|p| (p.app.clone(), p.player.clone())).collect();
+        let now: Vec<_> = apps.iter().cloned().zip(list).collect();
+        let known = known_players(&now, &was);
+        let known: Vec<_> = known.iter().map(|i| old[(*i)?].take()).collect();
+        let known_ids: Vec<_> = known.iter().map(|k| Some(k.as_ref()?.id.clone())).collect();
+        let ids = ids(&apps, &known_ids);
         let mut unread = Vec::new();
-        for ((player, id), app) in list.into_iter().zip(ids(&apps)).zip(apps) {
-            let known = old.iter().position(|p| p.id == id).map(|i| old.remove(i));
+        for (((app, player), id), known) in now.into_iter().zip(ids).zip(known) {
             let heard = match known {
                 Some(mut known) if known.player == player => {
                     known.update();
-                    if known.texts.title.is_empty() {
-                        // Perhaps the player did not answer in time.
+                    if all || known.song.unread {
                         unread.push(known.key);
                     }
                     known
@@ -669,10 +769,8 @@ impl Listener {
                 known => {
                     let mut heard = self.hear(player, id, app);
                     if let Some(known) = known {
-                        // Most likely the same player in another object: what
-                        // was known stays until its title is read.
-                        heard.texts = known.texts.clone();
-                        heard.cover = known.cover.clone();
+                        // What was known stays until its title is read.
+                        heard.song = known.song.clone();
                     }
                     unread.push(heard.key);
                     heard
@@ -717,14 +815,11 @@ impl Listener {
             id,
             app,
             app_name,
-            texts: Texts::default(),
-            cover: None,
+            song: Song::default(),
             progress: Progress::new(told, state, Instant::now(), now_utc()),
             can_play_pause: false,
             can_next: false,
             can_previous: false,
-            reading: 0,
-            for_event: false,
         };
         heard.update();
         heard
@@ -735,13 +830,13 @@ impl Listener {
         let Some(p) = self.player(key) else {
             return;
         };
-        p.reading += 1;
-        // A newer reading also answers the event of one that is not used.
-        p.for_event |= for_event;
-        let (reading, player) = (p.reading, p.player.clone());
+        let (reading, player) = (p.song.start(for_event), p.player.clone());
         let tx = self.tx.clone();
         tokio::task::spawn_local(async move {
-            let Some(read) = answer(player.TryGetMediaPropertiesAsync()).await else {
+            // Without an answer the title stays unread, for the next time that
+            // the list is read.
+            let read = retried(async || answer(player.TryGetMediaPropertiesAsync()).await);
+            let Some(read) = read.await else {
                 return;
             };
             let text = |t: windows::core::Result<HSTRING>| {
@@ -755,38 +850,40 @@ impl Listener {
             let tell = |msg| tx.upgrade().is_some_and(|tx| tx.send(msg).is_ok());
             if tell(Msg::Title(key, reading, texts)) {
                 let cover = match read.Thumbnail() {
-                    Ok(thumbnail) => read_cover(&thumbnail).await,
-                    Err(_) => None,
+                    Ok(thumbnail) => retried(async || read_cover(&thumbnail).await).await,
+                    Err(_) => Some(None),
                 };
-                tell(Msg::Cover(key, reading, cover));
+                if let Some(cover) = cover {
+                    tell(Msg::Cover(key, reading, cover));
+                }
             }
         });
     }
 
     fn take_title(&mut self, key: Key, reading: u64, texts: Texts) {
-        let Some(p) = self.player(key).filter(|p| p.reading == reading) else {
+        let Some(p) = self.player(key) else {
             return;
         };
-        if p.texts.title != texts.title {
-            // It belongs to the song before; the new one comes next.
-            p.cover = None;
-        }
-        p.texts = texts;
-        let event = std::mem::take(&mut p.for_event).then(|| p.id.clone());
+        let Some(for_event) = p.song.take_title(reading, texts) else {
+            return;
+        };
+        let event = for_event.then(|| p.id.clone());
         self.publish(event.as_slice());
     }
 
     fn take_cover(&mut self, key: Key, reading: u64, bytes: Option<Vec<u8>>) {
+        let id = bytes.as_deref().map(cover_id);
         let covers = self.covers.clone();
-        let Some(p) = self.player(key).filter(|p| p.reading == reading) else {
+        let Some(p) = self.player(key) else {
             return;
         };
-        p.cover = bytes.map(|bytes| {
-            let id = cover_id(&bytes);
+        if !p.song.take_cover(reading, id.clone()) {
+            return;
+        }
+        if let (Some(id), Some(bytes)) = (id, bytes) {
             // Before the list with its id can be seen.
             covers.put(&id, bytes);
-            id
-        });
+        }
         self.publish(&[]);
     }
 
@@ -844,18 +941,19 @@ impl Listener {
     }
 }
 
-/// The bytes of a cover. None for one that is too large.
-async fn read_cover(thumbnail: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
+/// The bytes of a cover. `Some(None)` for one that is empty or too large,
+/// None when it could not be read.
+async fn read_cover(thumbnail: &IRandomAccessStreamReference) -> Option<Option<Vec<u8>>> {
     let stream = answer(thumbnail.OpenReadAsync()).await?;
     let size = usize::try_from(stream.Size().ok()?).ok()?;
     if size == 0 || size > MAX_COVER_BYTES {
-        return None;
+        return Some(None);
     }
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
     let read = answer(reader.LoadAsync(size as u32)).await?;
     let mut bytes = vec![0; read as usize];
     reader.ReadBytes(&mut bytes).ok()?;
-    Some(bytes)
+    Some(Some(bytes))
 }
 
 #[cfg(test)]
@@ -866,13 +964,105 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The ids after Windows' list went from `old` to `new`. A player is its
+    /// app id and a number that stands for its object.
+    fn next_ids(old: &[(&str, &str, u8)], new: &[(&str, u8)]) -> Vec<String> {
+        let own = |(app, n): (&str, u8)| (app.to_string(), n);
+        let known: Vec<_> = old.iter().map(|(_, app, n)| own((app, *n))).collect();
+        let new: Vec<_> = new.iter().copied().map(own).collect();
+        let was = known_players(&new, &known);
+        let old_ids = was.iter().map(|w| w.map(|i| old[i].0.to_string()));
+        let apps = strings(&new.iter().map(|(app, _)| app.as_str()).collect::<Vec<_>>());
+        ids(&apps, &old_ids.collect::<Vec<_>>())
+    }
+
     #[test]
     fn ids_stay_the_same() {
-        assert_eq!(ids(&[]), strings(&[]));
-        assert_eq!(ids(&strings(&["a", "b"])), strings(&["a", "b"]));
-        // Another player in front changes nothing for the others.
-        let many = strings(&["c", "a", "b", "a", "a"]);
-        assert_eq!(ids(&many), strings(&["c", "a", "b", "a#2", "a#3"]));
+        assert_eq!(next_ids(&[], &[]), strings(&[]));
+        let many = [("c", 1), ("a", 2), ("b", 3), ("a", 4), ("a", 5)];
+        let want = strings(&["c", "a", "b", "a#2", "a#3"]);
+        assert_eq!(next_ids(&[], &many), want);
+        let two = [("a", "a", 1), ("a#2", "a", 2)];
+        // The first one closes, they change places, or a third one comes.
+        assert_eq!(next_ids(&two, &[("a", 2)]), strings(&["a#2"]));
+        assert_eq!(
+            next_ids(&two, &[("a", 2), ("a", 1)]),
+            strings(&["a#2", "a"])
+        );
+        let three = [("a", 3), ("a", 1), ("a", 2)];
+        assert_eq!(next_ids(&two, &three), strings(&["a#3", "a", "a#2"]));
+        let one_left = [("a#2", "a", 2)];
+        let and_new = [("a", 2), ("a", 3)];
+        assert_eq!(next_ids(&one_left, &and_new), strings(&["a#2", "a"]));
+        // Windows gives the same player as another object.
+        assert_eq!(
+            next_ids(&two, &[("a", 7), ("a", 2)]),
+            strings(&["a", "a#2"])
+        );
+        assert_eq!(next_ids(&two, &[("b", 7)]), strings(&["b"]));
+    }
+
+    fn texts(title: &str, artist: &str) -> Texts {
+        Texts {
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_title_that_could_not_be_read_is_read_again() {
+        let mut song = Song::default();
+        assert!(song.unread, "a new player");
+        let first = song.start(false);
+        assert_eq!(song.take_title(first, texts("one", "x")), Some(false));
+        assert!(song.take_cover(first, Some("cover 1".into())));
+        assert!(!song.unread);
+        // An event, and then nothing comes of it.
+        let failed = song.start(true);
+        assert!(song.unread);
+        // The next reading answers that event too, and only the last counts.
+        let again = song.start(false);
+        assert_eq!(song.take_title(failed, texts("old", "x")), None);
+        assert_eq!(song.take_title(again, texts("two", "x")), Some(true));
+        assert!(!song.take_cover(failed, None));
+        assert!(song.unread, "its cover did not come yet");
+        assert!(song.take_cover(again, None));
+        assert!(!song.unread);
+    }
+
+    #[test]
+    fn a_cover_goes_with_its_song() {
+        let mut song = Song::default();
+        let n = song.start(true);
+        song.take_title(n, texts("Intro", "one"));
+        song.take_cover(n, Some("cover 1".into()));
+        // The same song again: its cover stays, also when it cannot be read.
+        let n = song.start(true);
+        song.take_title(n, texts("Intro", "one"));
+        assert_eq!(song.cover.as_deref(), Some("cover 1"));
+        let n = song.start(true);
+        song.take_title(n, texts("Intro", "two"));
+        assert_eq!(song.cover, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reading_that_fails_is_tried_a_few_times() {
+        let begin = tokio::time::Instant::now();
+        let mut tries = 0;
+        let read = retried(async || {
+            tries += 1;
+            (tries == 3).then_some(tries)
+        });
+        assert_eq!(read.await, Some(3));
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        tries = 0;
+        let never = retried(async || {
+            tries += 1;
+            None::<()>
+        });
+        assert_eq!(never.await, None);
+        assert_eq!(tries, 1 + RETRIES.len());
     }
 
     #[test]
