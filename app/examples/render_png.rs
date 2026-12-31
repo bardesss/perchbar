@@ -10,6 +10,8 @@
 mod display;
 /// The drawing half of `src/strip` (the window half needs the scheduler).
 mod strip {
+    #[path = "../../src/strip/covers.rs"]
+    pub mod covers;
     #[path = "../../src/strip/icons.rs"]
     pub mod icons;
     #[path = "../../src/strip/image.rs"]

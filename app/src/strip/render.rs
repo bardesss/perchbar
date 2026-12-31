@@ -6,6 +6,8 @@
 //! ClearType needs an opaque background. Everything is drawn in DIPs; the
 //! target's DPI is set to `96 * scale`.
 
+use std::sync::Arc;
+
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -13,13 +15,14 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
-    D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -37,6 +40,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::display::{Block, Color, Frame, Output, TextSize};
+use crate::strip::covers::Covers;
 use crate::strip::icons;
 use crate::strip::layout::{
     block_width, lines, lines_height, px, FrameRef, Measure, Metrics, PlacedSlot, StripLayout,
@@ -58,6 +62,9 @@ pub struct Bitmap {
     pub pixels: Vec<u8>,
 }
 
+/// Room above and below a cover.
+const COVER_MARGIN_DIP: f32 = 4.0;
+const COVER_RADIUS_DIP: f32 = 4.0;
 /// Opacity of stale output and of the last output behind an error.
 const STALE_OPACITY: f32 = 0.6;
 /// Stack line centers as fractions of the strip height.
@@ -233,6 +240,7 @@ pub struct Renderer {
     round: ID2D1StrokeStyle,
     target: Option<ID2D1DCRenderTarget>,
     images: ImageCache,
+    covers: Arc<Covers>,
 }
 
 /// What a whole bitmap is drawn with: palette, row (strip) height in DIPs,
@@ -324,12 +332,16 @@ impl Renderer {
     /// A renderer whose custom icons are rasterized without notification
     /// (offline renders and tests call `settle_icons`).
     pub fn new() -> windows::core::Result<Self> {
-        Self::with_icon_notify(std::sync::Arc::new(|| {}))
+        Self::with_icon_notify(Arc::new(|| {}), Covers::new(Arc::new(|| {})))
     }
 
     /// A renderer that calls `notify` from the icon worker thread whenever
-    /// a custom icon finished rasterizing; the strip then redraws.
-    pub fn with_icon_notify(notify: crate::strip::image::Notify) -> windows::core::Result<Self> {
+    /// a custom icon finished rasterizing; the strip then redraws. `covers`
+    /// holds the images that widgets name by id.
+    pub fn with_icon_notify(
+        notify: crate::strip::image::Notify,
+        covers: Arc<Covers>,
+    ) -> windows::core::Result<Self> {
         // SAFETY: factory creation and font lookups with valid arguments.
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -357,13 +369,17 @@ impl Renderer {
                 round,
                 target: None,
                 images: ImageCache::with_notify(notify),
+                covers,
             })
         }
     }
 
-    /// Takes finished icons; true when a redraw would show something new.
+    /// Takes finished icons and covers; true when a redraw would show
+    /// something new.
     pub fn poll_icons(&mut self) -> bool {
-        self.images.poll()
+        // Both, so that neither is left for the next message.
+        let icons = self.images.poll();
+        self.covers.poll() || icons
     }
 
     /// Re-resolves every icon on its next draw, off the strip thread.
@@ -934,9 +950,18 @@ impl Renderer {
                 }
                 Ok(())
             }
-            Block::Image { .. } => {
+            Block::Image { src } => {
+                let room = IMAGE_DIP.min(max_right - x);
+                let side = room.min(ctx.height - 2.0 * COVER_MARGIN_DIP);
+                let size = px(side, ctx.scale).max(1) as u32;
+                let cover = src.as_ref().and_then(|id| self.covers.get(id, size));
+                if let Some(bmp) = cover {
+                    let left = x + (room - side) / 2.0;
+                    let top = cy - side / 2.0;
+                    return draw_cover(ctx, &bmp, rect(left, top, left + side, top + side));
+                }
                 let g = icons::codepoint("music").map_or_else(String::new, String::from);
-                let at = (x + IMAGE_DIP.min(max_right - x) / 2.0, cy);
+                let at = (x + room / 2.0, cy);
                 self.draw_centered(ctx, &g, &self.icon, ICON_GLYPH_DIP, at, pal.text)
             }
             Block::Ring { value, color } => self.draw_ring(
@@ -1067,6 +1092,48 @@ fn bar_color(color: &Color, pal: &Palette) -> [u8; 4] {
 }
 
 fn draw_bitmap(ctx: &Ctx, bmp: &Bitmap, dest: D2D_RECT_F) -> windows::core::Result<()> {
+    let b = d2d_bitmap(ctx, bmp)?;
+    // SAFETY: inside BeginDraw.
+    unsafe {
+        ctx.rt.DrawBitmap(
+            &b,
+            Some(&dest),
+            ctx.opacity,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            None,
+        );
+    }
+    Ok(())
+}
+
+/// Draws `bmp` over `dest` with round corners.
+fn draw_cover(ctx: &Ctx, bmp: &Bitmap, dest: D2D_RECT_F) -> windows::core::Result<()> {
+    let b = d2d_bitmap(ctx, bmp)?;
+    let looks = D2D1_BRUSH_PROPERTIES {
+        opacity: ctx.opacity,
+        transform: Matrix3x2 {
+            M11: (dest.right - dest.left) / bmp.width as f32,
+            M12: 0.0,
+            M21: 0.0,
+            M22: (dest.bottom - dest.top) / bmp.height as f32,
+            M31: dest.left,
+            M32: dest.top,
+        },
+    };
+    let shape = D2D1_ROUNDED_RECT {
+        rect: dest,
+        radiusX: COVER_RADIUS_DIP,
+        radiusY: COVER_RADIUS_DIP,
+    };
+    // SAFETY: inside BeginDraw.
+    unsafe {
+        let brush = ctx.rt.CreateBitmapBrush(&b, None, Some(&looks))?;
+        ctx.rt.FillRoundedRectangle(&shape, &brush);
+    }
+    Ok(())
+}
+
+fn d2d_bitmap(ctx: &Ctx, bmp: &Bitmap) -> windows::core::Result<ID2D1Bitmap> {
     let props = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1077,7 +1144,7 @@ fn draw_bitmap(ctx: &Ctx, bmp: &Bitmap, dest: D2D_RECT_F) -> windows::core::Resu
     };
     // SAFETY: `pixels` holds width * height * 4 bytes with the given pitch.
     unsafe {
-        let b = ctx.rt.CreateBitmap(
+        ctx.rt.CreateBitmap(
             D2D_SIZE_U {
                 width: bmp.width as u32,
                 height: bmp.height as u32,
@@ -1085,16 +1152,8 @@ fn draw_bitmap(ctx: &Ctx, bmp: &Bitmap, dest: D2D_RECT_F) -> windows::core::Resu
             Some(bmp.pixels.as_ptr().cast()),
             (bmp.width * 4) as u32,
             &props,
-        )?;
-        ctx.rt.DrawBitmap(
-            &b,
-            Some(&dest),
-            ctx.opacity,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            None,
-        );
+        )
     }
-    Ok(())
 }
 
 impl Measure for Renderer {
@@ -1120,7 +1179,6 @@ mod tests {
     use crate::strip::motion::{slide_total, Motion};
     use crate::strip::theme;
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn text(s: &str, width: Option<u32>, scroll: bool) -> Block {
@@ -1209,6 +1267,65 @@ mod tests {
                 drawn(&b, px(98.0, scale), px(130.0, scale)),
                 "scale {scale}"
             );
+        }
+    }
+
+    /// Renders a strip `height` DIPs high with one image block.
+    fn image_strip(r: &mut Renderer, src: Option<&str>, height: f32) -> Bitmap {
+        let model = blocks_model(vec![Block::Image {
+            src: src.map(String::from),
+        }]);
+        let m = metrics(height, 1.0);
+        let l = layout(&model, &RotationState::default(), &m, r);
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        r.render(&l, &model, &m, &pal, None, &still(&model))
+            .expect("render")
+    }
+
+    #[test]
+    fn an_image_without_a_cover_is_the_music_icon() {
+        let mut r = Renderer::new().expect("renderer");
+        let none = image_strip(&mut r, None, 48.0);
+        assert_eq!(none.width, 40);
+        assert!(drawn(&none, 12, 28));
+        assert_eq!(none, image_strip(&mut r, Some("unknown"), 48.0));
+    }
+
+    #[test]
+    fn a_cover_has_rounded_corners() {
+        let (tx, done) = std::sync::mpsc::channel();
+        let covers = Covers::new(Arc::new(move || {
+            let _ = tx.send(());
+        }));
+        let mut r = Renderer::with_icon_notify(Arc::new(|| {}), covers.clone()).expect("renderer");
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 100, 100);
+            enc.set_color(png::ColorType::Rgb);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[200, 40, 10].repeat(100 * 100))
+                .unwrap();
+        }
+        covers.put("c", png);
+        for (height, top, side) in [(48.0, 8, 32), (32.0, 4, 24)] {
+            image_strip(&mut r, Some("c"), height);
+            done.recv_timeout(Duration::from_secs(10)).expect("a cover");
+            assert!(r.poll_icons());
+            let b = image_strip(&mut r, Some("c"), height);
+            let at = |x: i32, y: i32| &b.pixels[((y * b.width + x) * 4) as usize..][..4];
+            let left = 4 + (32 - side) / 2;
+            let (right, bottom) = (left + side - 1, top + side - 1);
+            for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+                assert_eq!(at(x, y)[3], 0, "{height}: {x},{y}");
+            }
+            assert_eq!(at(20, height as i32 / 2), [10, 40, 200, 255]);
+            // As high as it should be, and no higher.
+            for y in [top, bottom] {
+                assert_eq!(at(20, y), [10, 40, 200, 255], "{height}: {y}");
+            }
+            for y in [top - 1, bottom + 1] {
+                assert_eq!(at(20, y)[3], 0, "{height}: {y}");
+            }
         }
     }
 

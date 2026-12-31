@@ -1,5 +1,6 @@
 //! The taskbar strip: model, layout, rendering and the window that shows it.
 
+pub mod covers;
 mod flyout;
 pub mod icons;
 pub mod image;

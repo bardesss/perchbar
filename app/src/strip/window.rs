@@ -377,7 +377,9 @@ fn setup(
             None,
         )?
     };
-    let renderer = Renderer::with_icon_notify(std::sync::Arc::new(|| post_to_ctl(WM_APP_ICONS)))?;
+    let on_image: crate::strip::image::Notify = std::sync::Arc::new(|| post_to_ctl(WM_APP_ICONS));
+    let covers = crate::strip::covers::Covers::new(on_image.clone());
+    let renderer = Renderer::with_icon_notify(on_image, covers)?;
     let uia = UiaWorker::start(|| post_to_ctl(WM_APP_BUTTONS));
     let state = State::new(
         rx,
