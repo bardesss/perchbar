@@ -260,6 +260,8 @@ const AVAILABLE: UpdateView = { ...IDLE, phase: "available", version: "0.5.0" };
 
 const daily = () => screen.getByRole<HTMLInputElement>("switch", { name: "Check for updates daily" });
 const checkButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Check for updates" });
+/** Whether the button waits for an answer. */
+const checking = () => checkButton().getAttribute("aria-disabled") === "true";
 
 test("the Store version shows nothing about updates", async () => {
   await mount(undefined, { update: null });
@@ -342,25 +344,26 @@ test("a second click during a check does not check again", async () => {
   const { user, saved, calls } = await mount(save);
   await user.click(checkButton());
   expect(screen.getByText("Checking...").getAttribute("aria-live")).toBe("polite");
-  expect(checkButton().disabled).toBe(true);
+  expect(checking()).toBe(true);
   await user.click(checkButton());
   expect(calls).toEqual([["check_for_updates", {}]]);
   saved.update = LATEST;
   saves[0].finish();
   await screen.findByText("You have the latest version.");
-  expect(checkButton().disabled).toBe(false);
+  expect(checking()).toBe(false);
 });
 
-test("the button gets the focus back after a check", async () => {
+test("the button keeps the focus during a check", async () => {
   const { saves, save } = held();
   const { user } = await mount(save);
   await user.click(checkButton());
-  expect(checkButton().disabled).toBe(true);
-  // Chromium does this to a button that becomes disabled; jsdom does not.
-  checkButton().blur();
-  expect(document.activeElement).toBe(document.body);
+  expect(checking()).toBe(true);
+  // Chromium takes the focus from a button that becomes disabled, and a
+  // screen reader then talks about the window instead of the check.
+  expect(checkButton().disabled).toBe(false);
+  expect(document.activeElement).toBe(checkButton());
   saves[0].finish();
-  await waitFor(() => expect(checkButton().disabled).toBe(false));
+  await waitFor(() => expect(checking()).toBe(false));
   expect(document.activeElement).toBe(checkButton());
 });
 
@@ -368,19 +371,18 @@ test("a check leaves the focus where the user moved it", async () => {
   const { saves, save } = held();
   const { user, offset } = await mount(save);
   await user.click(checkButton());
-  checkButton().blur();
   offset.focus();
   saves[0].finish();
-  await waitFor(() => expect(checkButton().disabled).toBe(false));
+  await waitFor(() => expect(checking()).toBe(false));
   expect(document.activeElement).toBe(offset);
 });
 
-test("the button is disabled while the daily check runs", async () => {
+test("the button cannot be used while the daily check runs", async () => {
   const { saved, onchanged } = await mount(undefined, { update: { ...IDLE, phase: "checking" } });
-  expect(checkButton().disabled).toBe(true);
+  expect(checking()).toBe(true);
   saved.update = LATEST;
   await onchanged();
-  expect(checkButton().disabled).toBe(false);
+  expect(checking()).toBe(false);
   // The user was not on the button.
   expect(document.activeElement).toBe(document.body);
 });
@@ -389,7 +391,7 @@ test("a check that is refused shows the error", async () => {
   const { user } = await mount(refuse("Not now"));
   await user.click(checkButton());
   expect((await screen.findByRole("alert")).textContent).toBe("Not now");
-  await waitFor(() => expect(checkButton().disabled).toBe(false));
+  await waitFor(() => expect(checking()).toBe(false));
 });
 
 const FAILED: UpdateView = { ...AVAILABLE, phase: "error", message: "The download failed", failed: "install" };
@@ -436,26 +438,26 @@ test("nothing else can start while an install runs", async () => {
   // Before Perchbar says anything: it looks for the newest version first.
   const line = screen.getByText("Checking...");
   expect(buttonNames()).toEqual(["Check for updates"]);
-  expect(checkButton().disabled).toBe(true);
+  expect(checking()).toBe(true);
 
   saved.update = { ...AVAILABLE, phase: "downloading", percent: 41 };
   await onchanged();
   expect(line.textContent?.trim()).toBe("Downloading 0.5.0");
   // Not read out at every percent.
   expect(screen.getByText("41%").closest("[aria-live]")).toBeNull();
-  expect(checkButton().disabled).toBe(true);
+  expect(checking()).toBe(true);
 
   saved.update = { ...AVAILABLE, phase: "installing" };
   await onchanged();
   screen.getByText("Installing 0.5.0. Perchbar restarts by itself.");
   expect(screen.queryByText("41%")).toBeNull();
-  expect(checkButton().disabled).toBe(true);
+  expect(checking()).toBe(true);
   expect(calls).toEqual([["install_update", {}]]);
 
   saved.update = FAILED;
   saves[0].finish();
   await screen.findByText("The download failed");
-  expect(checkButton().disabled).toBe(false);
+  expect(checking()).toBe(false);
 });
 
 test("the focus is on Try again after a failed install", async () => {
@@ -540,7 +542,7 @@ test("a failed check shows why, with one button to check again", async () => {
   expect(line.getAttribute("aria-live")).toBe("polite");
   expect(line.classList.contains("field-error")).toBe(true);
   expect(buttonNames()).toEqual(["Check for updates"]);
-  expect(checkButton().disabled).toBe(false);
+  expect(checking()).toBe(false);
 });
 
 /** Whether the elements are in the page in this order, which Tab follows. */

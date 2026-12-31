@@ -40,7 +40,7 @@
 <details bind:open>
   <summary>Log</summary>
   {#if error}
-    <p class="field-error">{error}</p>
+    <p class="field-error" role="alert">{error}</p>
   {:else if lines.length === 0}
     <p class="muted">Nothing logged yet.</p>
   {:else}

@@ -65,15 +65,12 @@
   let buttonRow: HTMLElement | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
   let installButton: HTMLButtonElement | undefined = $state();
-  // The button that gets the focus once it can be used again.
-  let focusLater: "check" | "install" | null = null;
+  // Install had the focus and gets it back once it can be used again.
+  let focusInstall = false;
 
-  // Before the button is disabled or goes away, which drops its focus.
+  // Before the button goes away, which drops its focus.
   $effect.pre(() => {
-    if (!busy) return;
-    const active = document.activeElement;
-    if (button && active === button) focusLater = "check";
-    else if (installButton && active === installButton) focusLater = "install";
+    if (busy && installButton && document.activeElement === installButton) focusInstall = true;
   });
 
   // Their heights while something runs, so what is under the pointer stays.
@@ -86,19 +83,17 @@
   });
 
   $effect(() => {
-    if (busy || !focusLater) return;
-    const target = focusLater === "install" ? (installButton ?? button) : button;
-    focusLater = null;
+    if (busy || !focusInstall) return;
+    focusInstall = false;
     // Not when the user went on to something else.
-    if (document.activeElement === document.body) target?.focus();
+    if (document.activeElement === document.body) (installButton ?? button)?.focus();
   });
 
   /** Scrolls here and focuses the first button. */
   export function focus() {
     // The card around this, with the version in it.
     (section?.closest("[role=group]") ?? section)?.scrollIntoView({ block: "nearest" });
-    if (busy) focusLater = "check";
-    else button?.focus();
+    button?.focus();
   }
 
   async function toggle(which: "check" | "auto", e: Event) {
@@ -171,7 +166,7 @@
       type="button"
       class="btn"
       bind:this={button}
-      disabled={busy}
+      aria-disabled={busy || undefined}
       onclick={() => ask(checkForUpdates)}
     >
       Check for updates

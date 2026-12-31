@@ -19,6 +19,8 @@
   --accent: #005fb8;
   --accent-hover: #196ebf;
   --accent-pressed: #3183ca;
+  --accent-disabled: rgb(0 0 0 / 0.2169);
+  --text-on-accent-disabled: #ffffff;
   --danger: #c42b1c;
   --success: #0f7b0f;
 
@@ -54,6 +56,8 @@
     --accent: #60cdff;
     --accent-hover: #5ab9e6;
     --accent-pressed: #52a6ce;
+    --accent-disabled: rgb(255 255 255 / 0.1581);
+    --text-on-accent-disabled: rgb(255 255 255 / 0.5302);
     --danger: #ff99a4;
     --success: #6ccb5f;
 
@@ -146,15 +150,17 @@ textarea {
   white-space: nowrap;
 }
 
-.btn:hover:not(:disabled) {
+.btn:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--control-hover);
 }
 
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled="true"]) {
   color: var(--text-muted);
 }
 
-.btn:disabled {
+/* aria-disabled is for while something runs: it keeps the focus. */
+.btn:disabled,
+.btn[aria-disabled="true"] {
   color: var(--text-disabled);
 }
 
@@ -164,13 +170,19 @@ textarea {
   color: var(--text-on-accent);
 }
 
-.btn.accent:hover:not(:disabled) {
+.btn.accent:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-hover);
 }
 
-.btn.accent:active:not(:disabled) {
+.btn.accent:active:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-pressed);
   color: var(--text-on-accent);
+}
+
+.btn.accent:disabled,
+.btn.accent[aria-disabled="true"] {
+  background: var(--accent-disabled);
+  color: var(--text-on-accent-disabled);
 }
 
 .btn.danger {
@@ -182,7 +194,7 @@ textarea {
   border-color: transparent;
 }
 
-.btn.subtle:hover:not(:disabled) {
+.btn.subtle:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--subtle-hover);
 }
 
@@ -281,6 +293,14 @@ select.input {
   line-height: 16px;
 }
 
+/*
+ * A place for messages that is empty takes no room, but stays there for screen
+ * readers: they miss the first message in one that was not displayed.
+ */
+.msg:empty {
+  position: absolute;
+}
+
 .muted {
   color: var(--text-muted);
 }
@@ -294,14 +314,48 @@ select.input {
   white-space: nowrap;
 }
 
+/*
+ * A high contrast theme of Windows. It drops our colors, but keeps the system
+ * colors named here. It also draws borders that are transparent.
+ */
 @media (forced-colors: active) {
-  .switch:checked {
-    background: Highlight;
+  :root {
+    --accent: Highlight;
+    --accent-hover: Highlight;
+    --accent-pressed: Highlight;
+    --text-on-accent: HighlightText;
+    --text-disabled: GrayText;
+  }
+  /* No Mica shows through the window. */
+  html {
+    background: Canvas;
+  }
+  .btn:hover:not(:disabled, [aria-disabled="true"]) {
+    border-color: Highlight;
+  }
+  /* Otherwise the browser puts a block behind the text, in the same color. */
+  .btn.accent {
+    --focus-outer: CanvasText;
+    --focus-inner: Canvas;
+    forced-color-adjust: none;
+  }
+  .btn.accent:disabled,
+  .btn.accent[aria-disabled="true"] {
+    border-color: GrayText;
+    background: ButtonFace;
+    color: GrayText;
+  }
+  .switch:disabled {
+    border-color: GrayText;
+    opacity: 1;
   }
   .switch::after {
     background: CanvasText;
   }
   .switch:checked::after {
     background: HighlightText;
+  }
+  .switch:disabled::after {
+    background: GrayText;
   }
 }

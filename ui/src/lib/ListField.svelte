@@ -51,7 +51,7 @@
 
 <div class="field">
   <span class="label" id={`${id}-label`}>
-    {field.label}{#if field.required}<span class="muted" aria-hidden="true"> *</span>{/if}
+    {field.label}{#if field.required}<span class="muted" aria-hidden="true"> *</span><span class="visually-hidden">, required</span>{/if}
   </span>
   <div
     class="rows"
@@ -69,6 +69,7 @@
           value={entry}
           aria-label={`${field.label}, entry ${i + 1}`}
           aria-invalid={error ? "true" : undefined}
+          aria-describedby={error ? `${id}-msg` : undefined}
           oninput={(e) => setRow(i, (e.currentTarget as HTMLInputElement).value)}
           onkeydown={(e) => {
             if (e.key === "Enter") {
@@ -95,7 +96,7 @@
       </button>
     </div>
   </div>
-  <span class="msg" aria-live="polite">
+  <span id={`${id}-msg`} class="msg" aria-live="polite">
     {#if error}<span class="field-error">{error}</span>{:else if saved}<span class="field-saved">Saved</span>{/if}
   </span>
 </div>
@@ -114,9 +115,5 @@
   .row {
     display: flex;
     gap: 4px;
-  }
-
-  .msg:empty {
-    display: none;
   }
 </style>

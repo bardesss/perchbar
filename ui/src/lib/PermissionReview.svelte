@@ -40,7 +40,16 @@
   {/each}
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
   <div class="buttons">
-    <button type="button" class="btn accent" disabled={busy} onclick={onconfirm}>{confirmLabel}</button>
+    <button
+      type="button"
+      class="btn accent"
+      aria-disabled={busy || undefined}
+      onclick={() => {
+        if (!busy) onconfirm();
+      }}
+    >
+      {confirmLabel}
+    </button>
     {#if oncancel}
       <button type="button" class="btn" disabled={busy} onclick={oncancel}>Cancel</button>
     {/if}

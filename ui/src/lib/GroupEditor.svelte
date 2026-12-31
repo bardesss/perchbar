@@ -39,6 +39,8 @@
   /** Member order shown until the refetch after a move lands. */
   let pendingMembers: string[] | null = $state(null);
   let moves = 0;
+  /** Where a widget went with Move up or Move down, for screen readers. */
+  let moved = $state("");
   let dragging: string | null = $state(null);
   let dropTarget: string | null = $state(null);
   let root: HTMLElement | undefined = $state();
@@ -122,6 +124,7 @@
     const fallback = row?.querySelector<HTMLButtonElement>("[data-move]:not(:disabled), [data-remove]");
     if (again && !again.disabled) again.focus();
     else fallback?.focus();
+    moved = `${name(id)}, ${members.indexOf(id) + 1} of ${members.length}`;
   }
 
   /** The group is gone: show `id` and put focus on its row in the list. */
@@ -251,6 +254,7 @@
 
   <section class="card" aria-labelledby="group-order">
     <h3 id="group-order">Order</h3>
+    <p class="visually-hidden" role="status">{moved}</p>
     <ol class="members" aria-labelledby="group-order">
       {#each members as id, index (id)}
         <li
@@ -371,10 +375,6 @@
     width: 160px;
   }
 
-  .msg:empty {
-    display: none;
-  }
-
   .members {
     list-style: none;
     margin: 0;
@@ -390,6 +390,13 @@
     padding: 2px 4px 2px 12px;
     border-radius: var(--radius);
     border-top: 2px solid transparent;
+  }
+
+  /* A high contrast theme draws transparent borders as well. */
+  @media (forced-colors: active) {
+    .members > li {
+      border-color: Canvas;
+    }
   }
 
   .members > li:hover {
