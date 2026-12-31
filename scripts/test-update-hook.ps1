@@ -26,7 +26,7 @@ New-Item -ItemType Directory $app | Out-Null
 # Calls the hook where Tauri's installer.nsi does. Afterwards it asks Windows
 # what Tauri's own check asks: is there a process that it may not close? With
 # the answer 1, that check ends a silent installer.
-function New-Installer([string]$Name, [string]$Defines) {
+function New-Installer([string]$Name, [string]$Defines, [string]$Hook = "NSIS_HOOK_PREINSTALL") {
     [IO.File]::WriteAllText("$root\$Name.nsi", @"
 Unicode true
 !pragma warning disable 6020 ; no uninstaller here, but the file has a function for it
@@ -59,8 +59,8 @@ Section
   Push bottom
   System::Call 'kernel32::GetTickCount() i .s'
   Pop `$Started
-  !ifmacrodef NSIS_HOOK_PREINSTALL
-    !insertmacro NSIS_HOOK_PREINSTALL
+  !ifmacrodef $Hook
+    !insertmacro $Hook
   !endif
   System::Call 'kernel32::GetTickCount() i .s'
   Pop `$Waited
@@ -155,25 +155,41 @@ function Install([string]$Name, [string]$Options, [int]$FreeAfter) {
 try {
     New-Installer "real" ""
     # Ten looks take 2 seconds, so whoever waits without need takes that long.
-    New-Installer "short" "!define PERCHBAR_WAIT_LOOKS 10"
+    New-Installer "short" "!define PERCHBAR_WAIT_LOOKS 10`n!define PERCHBAR_WAIT_LOOKS_BY_HAND 10"
+    # The hook of the uninstaller, which an installer with a window can run first.
+    New-Installer "uninstall" "" "NSIS_HOOK_PREUNINSTALL"
     Set-Content $exe "x"
 
     Start-User -MayNotClose
     $r = Install "short" ""
-    Check "a first installation does not wait" ($r.Denied -and $r.Waited -lt 2000)
+    Check "an installer started by hand waits, but not forever" ($r.Denied -and $r.Waited -ge 2000 -and $r.Waited -lt 20000)
     $r = Install "short" "/UPDATE"
     Check "an update waits, but not forever" ($r.Denied -and $r.Waited -ge 2000 -and $r.Waited -lt 20000)
     $r = Install "real" "/UPDATE" 5000
     Check "an update goes on when the file is free" (-not $r.Used -and $r.Waited -ge 500 -and $r.Waited -lt 10000)
     Stop-User
 
+    Start-User -MayNotClose
+    $r = Install "real" "" 3000
+    Check "an installer started by hand goes on when the file is free" (-not $r.Used -and $r.Waited -ge 500 -and $r.Waited -lt 10000)
+    Stop-User
+
+    Start-User -MayNotClose
+    $r = Install "uninstall" "" 3000
+    Check "the uninstaller goes on when the file is free" (-not $r.Used -and $r.Waited -ge 500 -and $r.Waited -lt 10000)
+    Stop-User
+
     Start-User
+    $r = Install "short" ""
+    Check "by hand, no wait for a Perchbar that the installer can close" ($r.Used -and -not $r.Denied -and $r.Waited -lt 2000)
     $r = Install "short" "/UPDATE"
     Check "no wait for a Perchbar that the installer can close" ($r.Used -and -not $r.Denied -and $r.Waited -lt 2000)
     Stop-User
 
     $r = Install "short" "/UPDATE"
     Check "no wait when nobody uses the file" (-not $r.Used -and $r.Waited -lt 2000)
+    $r = Install "short" ""
+    Check "by hand, no wait when nobody uses the file" (-not $r.Used -and $r.Waited -lt 2000)
 
     $acl = Get-Acl $exe
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -188,6 +204,8 @@ try {
     Remove-Item $exe
     $r = Install "short" "/UPDATE"
     Check "no wait without the file" (-not $r.Used -and $r.Waited -lt 2000)
+    $r = Install "short" ""
+    Check "a first installation does not wait" (-not $r.Used -and $r.Waited -lt 2000)
 }
 finally {
     Stop-User
