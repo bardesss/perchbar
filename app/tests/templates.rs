@@ -699,6 +699,141 @@ async fn world_clock_bad_timezone_is_error() {
     }
 }
 
+const PLACE: &str = r#"{"results":[{"name":"Berlin","latitude":52.52437,"longitude":13.41053,"country":"Germany"}]}"#;
+
+fn weather(temperature: f64, code: u32, is_day: u8) -> String {
+    json!({
+        "current": {"temperature_2m": temperature, "apparent_temperature": 5.0, "weather_code": code,
+            "is_day": is_day, "relative_humidity_2m": 83, "wind_speed_10m": 14.0},
+        "daily": {"temperature_2m_max": [9.9], "temperature_2m_min": [6.8]}
+    })
+    .to_string()
+}
+
+fn icon_name(out: &Output) -> &str {
+    match &out.frames[0].blocks[0] {
+        Block::Icon { name: Some(n), .. } => n,
+        other => panic!("expected an icon, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn weather_template_shows_temperature_and_details() {
+    let w = Installed::new();
+    let http = FakeHttp::with(&[PLACE, &weather(8.2, 61, 1)]);
+    let out = w
+        .run("current-weather", json!({"place": " Berlin "}), http)
+        .await
+        .unwrap();
+    assert_eq!(icon_name(&out), "rain");
+    assert_eq!(texts(&out)[0].0, "8\u{b0}C");
+    let tooltip = out.frames[0].tooltip.as_deref().unwrap();
+    assert!(
+        tooltip.starts_with(
+            "Berlin, Germany \u{b7} Light rain\n\
+             Feels like 5\u{b0} \u{b7} High 10\u{b0} \u{b7} Low 7\u{b0}\n\
+             Wind 14 km/h \u{b7} Humidity 83%\nUpdated "
+        ),
+        "{tooltip}"
+    );
+    assert!(
+        tooltip.ends_with("Weather data by Open-Meteo.com"),
+        "{tooltip}"
+    );
+}
+
+#[tokio::test]
+async fn weather_template_without_a_place_asks_for_one() {
+    let w = Installed::new();
+    for settings in [json!({}), json!({"place": "  "})] {
+        let http = FakeHttp::with(&[]);
+        let out = w
+            .run("current-weather", settings, http.clone())
+            .await
+            .unwrap();
+        assert_eq!(texts(&out)[0].0, "Set a place");
+        assert!(http.urls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn weather_template_shows_a_moon_on_a_clear_night() {
+    let w = Installed::new();
+    let bodies = [weather(3.0, 0, 0), weather(3.0, 0, 1), weather(3.0, 3, 0)];
+    let http = FakeHttp::with(&[PLACE, &bodies[0], &bodies[1], &bodies[2]]);
+    for icon in ["moon", "sun", "cloud"] {
+        let out = w
+            .run("current-weather", json!({"place": "Berlin"}), http.clone())
+            .await
+            .unwrap();
+        assert_eq!(icon_name(&out), icon);
+    }
+}
+
+#[tokio::test]
+async fn weather_template_looks_a_place_up_once() {
+    let w = Installed::new();
+    let body = weather(46.8, 71, 1);
+    let http = FakeHttp::with(&[PLACE, &body, &body, PLACE, &body]);
+    for (place, unit) in [
+        ("Berlin", "\u{b0}C"),
+        ("Berlin", "\u{b0}F"),
+        ("Paris, Texas", "\u{b0}F"),
+    ] {
+        let settings = json!({"place": place, "unit": unit});
+        let out = w
+            .run("current-weather", settings, http.clone())
+            .await
+            .unwrap();
+        assert_eq!(texts(&out)[0].0, format!("47{unit}"));
+        let tooltip = out.frames[0].tooltip.as_deref().unwrap();
+        let mph = unit == "\u{b0}F";
+        assert_eq!(tooltip.contains("Wind 14 mph"), mph, "{tooltip}");
+    }
+    let urls = http.urls.lock().unwrap().clone();
+    let hosts: Vec<String> = urls
+        .iter()
+        .map(|u| url::Url::parse(u).unwrap().host_str().unwrap().to_string())
+        .collect();
+    let (search, forecast) = ("geocoding-api.open-meteo.com", "api.open-meteo.com");
+    assert_eq!(hosts, [search, forecast, forecast, search, forecast]);
+    assert!(
+        urls[1].contains("latitude=52.52&longitude=13.41&"),
+        "{urls:?}"
+    );
+    assert!(!urls[1].contains("fahrenheit") && urls[2].contains("fahrenheit"));
+    assert!(urls[3].ends_with("name=Paris%2C%20Texas"), "{urls:?}");
+}
+
+#[tokio::test]
+async fn weather_template_reports_errors_clearly() {
+    let w = Installed::new();
+    for (bodies, message) in [
+        (
+            vec![r#"{"generationtime_ms":0.1}"#],
+            "Cannot find \"Berlin\"",
+        ),
+        (
+            vec![PLACE, r#"{"current":{}}"#],
+            "sent no weather for Berlin, Germany",
+        ),
+        // The place is known by now; without an answer the PC is offline.
+        (vec![], "no more fake responses"),
+    ] {
+        let res = w
+            .run(
+                "current-weather",
+                json!({"place": "Berlin"}),
+                FakeHttp::with(&bodies),
+            )
+            .await;
+        match res {
+            Err(RunError::Script(m)) => assert!(m.contains(message), "{m}"),
+            other => panic!("{message}: expected Script error, got {other:?}"),
+        }
+    }
+}
+
 fn line_count(path: &Path) -> usize {
     std::fs::read_to_string(path).unwrap().lines().count()
 }
@@ -707,7 +842,15 @@ fn line_count(path: &Path) -> usize {
 fn bundled_templates_pass_manifest_validation() {
     let w = Installed::new();
     let ids: Vec<&str> = setup::BUNDLED.iter().map(|t| t.id).collect();
-    assert_eq!(ids, ["bitcoin-price", "world-clock", "rotating-prices"]);
+    assert_eq!(
+        ids,
+        [
+            "bitcoin-price",
+            "world-clock",
+            "current-weather",
+            "rotating-prices"
+        ]
+    );
     for id in ids {
         let dir = w.widget_dir(id);
         let m = manifest::load(&dir).unwrap_or_else(|e| panic!("{id}: {e}"));

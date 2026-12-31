@@ -45,6 +45,7 @@ macro_rules! template {
 pub const BUNDLED: &[Template] = &[
     template!("bitcoin-price"),
     template!("world-clock"),
+    template!("current-weather"),
     template!("rotating-prices"),
 ];
 
@@ -359,7 +360,7 @@ mod tests {
 
         assert_eq!(
             install_bundled(&widgets).unwrap(),
-            ["bitcoin-price", "rotating-prices"]
+            ["bitcoin-price", "current-weather", "rotating-prices"]
         );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
         assert_eq!(
@@ -387,7 +388,7 @@ mod tests {
         std::fs::write(dir.path().join(".bitcoin-price.partial"), "x").unwrap();
         assert_eq!(
             install_bundled(dir.path()).unwrap(),
-            ["world-clock", "rotating-prices"]
+            ["world-clock", "current-weather", "rotating-prices"]
         );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
         assert!(!dir.path().join("bitcoin-price").exists());
@@ -411,7 +412,15 @@ mod tests {
         .unwrap();
         let mut ids: Vec<String> = load_widgets(dir.path()).into_keys().collect();
         ids.sort();
-        assert_eq!(ids, ["bitcoin-price", "rotating-prices", "world-clock"]);
+        assert_eq!(
+            ids,
+            [
+                "bitcoin-price",
+                "current-weather",
+                "rotating-prices",
+                "world-clock"
+            ]
+        );
     }
 
     #[test]
@@ -587,6 +596,27 @@ mod tests {
         data.new_instance(&w["world-clock"].0);
         assert!(!seed_first_run(&mut data, &w));
         assert_eq!(data.instances.len(), 1);
+    }
+
+    #[test]
+    fn new_template_reaches_an_existing_user_but_not_the_taskbar() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = boot(dir.path());
+        // As a version without the weather widget left it.
+        std::fs::remove_dir_all(dir.path().join("widgets").join("current-weather")).unwrap();
+        let path = dir.path().join(paths::APPROVALS_FILE);
+        let mut approvals = Approvals::load(&path);
+        approvals.remove("current-weather");
+        approvals.save(&path).unwrap();
+
+        let new = boot(dir.path());
+        assert_eq!(new.widgets["current-weather"].blocked, None);
+        assert_eq!(new.data.order.len(), old.data.order.len());
+        assert!(new
+            .data
+            .instances
+            .iter()
+            .all(|i| i.widget != "current-weather"));
     }
 
     #[test]

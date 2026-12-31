@@ -20,6 +20,9 @@ const GLYPHS: &[(&str, char)] = &[
     ("cloud", '\u{E753}'),
     // Segoe Fluent Icons has no rain cloud; E9C4 is empty, so a water drop.
     ("rain", '\u{EB42}'),
+    ("moon", '\u{E708}'),
+    ("storm", '\u{E945}'),
+    ("fog", '\u{EDA8}'),
 ];
 
 pub fn codepoint(name: &str) -> Option<char> {
@@ -30,6 +33,8 @@ pub fn codepoint(name: &str) -> Option<char> {
 pub fn text_fallback(name: &str) -> Option<&'static str> {
     match name {
         "bitcoin" => Some("\u{20BF}"),
+        // Not U+2744: that snowflake is drawn as a colored emoji.
+        "snow" => Some("\u{2746}"),
         _ => None,
     }
 }
@@ -43,6 +48,16 @@ mod tests {
         assert_eq!(codepoint("clock"), Some('\u{E917}'));
         assert_eq!(codepoint("warning"), Some('\u{E7BA}'));
         assert_eq!(codepoint("globe"), Some('\u{E774}'));
+    }
+
+    #[test]
+    fn every_weather_icon_resolves() {
+        for name in ["sun", "moon", "cloud", "fog", "rain", "snow", "storm"] {
+            assert!(
+                codepoint(name).is_some() || text_fallback(name).is_some(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

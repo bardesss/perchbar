@@ -41,7 +41,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | Bitcoin price | Live price for BTC, ETH, SOL, XRP or DOGE in USD, EUR or GBP, green or red with a small trend line |
 | World clock | The time in any number of cities, taking turns in one spot |
 | Rotating prices | Coins and stocks cycling in one spot, green or red. Coins work right away; US stocks need your own free [Finnhub](https://finnhub.io) key and European stocks your own free [Sparcero](https://sparcero.com) key |
-| Weather | Current conditions for your location *(coming soon)* |
+| Weather | The temperature and conditions now in a place you choose. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
 | Claude limit | How much of your Claude usage window is left *(coming soon)* |
 | Now playing | The track playing in Spotify, your browser or any media app *(coming soon)* |
 | Device battery | Battery of your Bluetooth headset, mouse or controller *(coming soon)* |
