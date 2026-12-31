@@ -1,6 +1,7 @@
 //! The parts of updating that need Tauri and Windows: the updater plugin
 //! behind [`Backend`], and the running app behind [`Env`].
 
+use std::future::Future;
 use std::io;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -8,14 +9,14 @@ use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterBuilder, UpdaterExt};
 
 use crate::notify;
 use crate::prefs::{self, AppPrefs};
-use crate::proxy::Proxies;
+use crate::proxy::{no_connection, Proxies};
 use crate::sandbox::describe;
 use crate::settings_window::{self, StateBridge, FOCUS_UPDATE};
 use crate::strip::{self, StripEvent};
@@ -26,6 +27,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const CHECK_FAILED: &str = "Cannot reach GitHub to check for updates";
 const PROXY_FAILED: &str = "Cannot reach GitHub through the proxy set in Windows";
+const SCRIPT_FAILED: &str =
+    "Cannot reach GitHub. The proxy setup script set in Windows could not be used";
 const UNUSABLE_ANSWER: &str = "GitHub gave no usable answer. Try again later";
 const DOWNLOAD_FAILED: &str = "The download failed";
 const BAD_SIGNATURE: &str = "The update is not signed by Perchbar and was not installed";
@@ -83,8 +86,33 @@ impl TauriBackend {
             // An `Update` keeps the hook of the updater that found it.
             .on_before_exit(move || handover.before_exit())
             .build()?;
-        updater.check().await
+        through_proxies(self.proxies.as_ref(), || updater.check()).await
     }
+}
+
+/// The hosts of an update: the check and the download start at the first,
+/// which redirects to the second.
+const HOSTS: [&str; 2] = ["github.com", "release-assets.githubusercontent.com"];
+
+/// Finds the proxy for GitHub before `send`. If a setup script names several
+/// and the first cannot be reached, it sends once more with the next.
+async fn through_proxies<T, F: Future<Output = Result<T, Error>>>(
+    proxies: Option<&Proxies>,
+    mut send: impl FnMut() -> F,
+) -> Result<T, Error> {
+    if let Some(proxies) = proxies {
+        proxies.prepare(HOSTS).await;
+    }
+    let sent = Instant::now();
+    let result = send().await;
+    if let (Err(Error::Reqwest(e)), Some(proxies)) = (&result, proxies) {
+        let url = proxies.last_connected();
+        let url = url.filter(|_| e.is_connect() && no_connection(e));
+        if url.is_some_and(|url| proxies.set_aside(&url, sent)) {
+            return send().await;
+        }
+    }
+    result
 }
 
 /// Makes the check use the proxy, and the download of what it finds.
@@ -92,12 +120,11 @@ fn with_proxy(builder: UpdaterBuilder, proxies: Option<Proxies>) -> UpdaterBuild
     let Some(proxies) = proxies else {
         return builder;
     };
-    builder.configure_client(move |client| {
-        let proxies = proxies.clone();
-        client.proxy(updater_reqwest::Proxy::custom(move |url| {
-            proxies.proxy_for(url)
-        }))
-    })
+    builder.configure_client(move |client| client.proxy(client_proxy(proxies.clone())))
+}
+
+fn client_proxy(proxies: Proxies) -> updater_reqwest::Proxy {
+    updater_reqwest::Proxy::custom(move |url| proxies.proxy_to_connect(url))
 }
 
 impl Backend for TauriBackend {
@@ -125,17 +152,21 @@ impl Backend for TauriBackend {
                 return Err(DOWNLOAD_FAILED.to_string());
             };
             update.timeout = Some(DOWNLOAD_TIMEOUT);
-            let mut done = 0u64;
-            let mut last = None;
-            let on_chunk = |len: usize, total: Option<u64>| {
-                done += len as u64;
-                let now = total.map(|total| percent(done, total));
-                if let Some(p) = now.filter(|_| now != last) {
-                    last = now;
-                    progress(p);
-                }
+            let download = || {
+                let mut done = 0u64;
+                let mut last = None;
+                let on_chunk = move |len: usize, total: Option<u64>| {
+                    done += len as u64;
+                    let now = total.map(|total| percent(done, total));
+                    if let Some(p) = now.filter(|_| now != last) {
+                        last = now;
+                        progress(p);
+                    }
+                };
+                update.download(on_chunk, || {})
             };
-            update.download(on_chunk, || {}).await.map_err(|e| {
+            let result = through_proxies(self.proxies.as_ref(), download).await;
+            result.map_err(|e| {
                 let text = download_error(&e);
                 log::warn!("cannot download {}: {}", update.version, cause(e));
                 text.to_string()
@@ -357,13 +388,30 @@ fn check_error(e: &Error, proxies: Option<&Proxies>) -> &'static str {
         | Error::TargetNotFound(_)
         | Error::TargetsNotFound(_) => UNUSABLE_ANSWER,
         Error::Reqwest(e) if from_json(e) => UNUSABLE_ANSWER,
-        Error::Reqwest(e) if e.is_connect() && uses_proxy(e.url(), proxies) => PROXY_FAILED,
+        Error::Reqwest(e) if e.is_connect() && script_failed(&failed_url(e, proxies), proxies) => {
+            SCRIPT_FAILED
+        }
+        Error::Reqwest(e) if e.is_connect() && uses_proxy(&failed_url(e, proxies), proxies) => {
+            PROXY_FAILED
+        }
         _ => CHECK_FAILED,
     }
 }
 
-fn uses_proxy(url: Option<&url::Url>, proxies: Option<&Proxies>) -> bool {
-    url.zip(proxies)
+fn failed_url(e: &updater_reqwest::Error, proxies: Option<&Proxies>) -> Option<url::Url> {
+    let last = proxies.and_then(Proxies::last_connected);
+    last.or(e.url().cloned())
+}
+
+fn script_failed(url: &Option<url::Url>, proxies: Option<&Proxies>) -> bool {
+    url.as_ref()
+        .zip(proxies)
+        .is_some_and(|(url, p)| p.script_failed(url))
+}
+
+fn uses_proxy(url: &Option<url::Url>, proxies: Option<&Proxies>) -> bool {
+    url.as_ref()
+        .zip(proxies)
         .is_some_and(|(url, p)| p.proxy_for(url).is_some())
 }
 
@@ -513,7 +561,8 @@ fn idle_between(last_input: u32, now: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then, KINDS};
+    use crate::proxy::testing::{closed_port, ScriptServer, TestProxy, TestSite, Then, KINDS};
+    use crate::proxy::Settings;
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -801,7 +850,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_check_goes_through_a_socks_proxy() {
+    async fn the_check_goes_through_other_kinds_of_proxies() {
         for (kind, line) in &KINDS[1..] {
             let site = TestSite::start(&["github.com"], "").await;
             let proxy = TestProxy::start(Then::Join(site.addr)).await;
@@ -817,7 +866,7 @@ mod tests {
     #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_named() {
         for (kind, _) in KINDS {
-            let proxies = Proxies::fixed(&format!("{kind}{}", closed_port().await), "");
+            let proxies = Proxies::at(kind, closed_port().await);
             let e = updater(Some(proxies.clone())).check().await.err().unwrap();
             assert_eq!(check_error(&e, Some(&proxies)), PROXY_FAILED, "{kind}");
             assert_eq!(check_error(&e, None), CHECK_FAILED);
@@ -826,6 +875,60 @@ mod tests {
         let e = updater(Some(proxies)).check().await.err().unwrap();
         let except = Proxies::fixed("proxy:1", "github.com");
         assert_eq!(check_error(&e, Some(&except)), CHECK_FAILED);
+    }
+
+    #[tokio::test]
+    async fn the_check_tries_the_next_proxy_of_a_script() {
+        let site = TestSite::start(&["github.com"], "").await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let says = format!("PROXY {}; PROXY {}", closed_port().await, proxy.addr);
+        let proxies = Proxies::of(ScriptServer::says(&says).settings());
+        let updater = updater(Some(proxies.clone()));
+        let check = || updater.check();
+        let e = through_proxies(Some(&proxies), check).await.err().unwrap();
+        assert_eq!(proxy.asked(), ["CONNECT github.com:443 HTTP/1.1"]);
+        let text = cause(e);
+        assert!(text.contains("certificate"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_next_proxy_is_for_the_host_that_failed() {
+        let to = "HTTP/1.1 302 Found\r\nLocation: https://release-assets.githubusercontent.com/\r\nContent-Length: 0\r\n\r\n";
+        let site = TestSite::start(&HOSTS, to).await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let server = ScriptServer::start(&format!(
+            "function FindProxyForURL(url, host) {{
+                if (host == 'github.com') return 'PROXY {0}';
+                return 'PROXY {1}; PROXY {0}';
+            }}",
+            proxy.addr,
+            closed_port().await
+        ));
+        let proxies = Proxies::of(server.settings());
+        let client = updater_reqwest::Client::builder()
+            .proxy(client_proxy(proxies.clone()))
+            .add_root_certificate(updater_reqwest::Certificate::from_der(&site.cert).unwrap())
+            .build()
+            .unwrap();
+        let get = || async { Ok(client.get("https://github.com/").send().await?) };
+        // It redirects for ever, until reqwest stops.
+        let result = through_proxies(Some(&proxies), get).await;
+        assert!(result.is_err());
+        let last = proxy.asked().pop();
+        let assets = "CONNECT release-assets.githubusercontent.com:443 HTTP/1.1";
+        assert_eq!(last.as_deref(), Some(assets));
+    }
+
+    #[tokio::test]
+    async fn a_failed_script_is_named() {
+        let server = ScriptServer::answering("404 Not Found", "", Duration::ZERO);
+        let settings = Settings {
+            servers: closed_port().await.to_string(),
+            ..server.settings()
+        };
+        let proxies = Proxies::of(settings);
+        let e = updater(Some(proxies.clone())).check().await.err().unwrap();
+        assert_eq!(check_error(&e, Some(&proxies)), SCRIPT_FAILED);
     }
 
     /// Checks and downloads the newest release from GitHub. Installs nothing.
