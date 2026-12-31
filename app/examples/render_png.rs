@@ -10,6 +10,8 @@
 mod display;
 /// The drawing half of `src/strip` (the window half needs the scheduler).
 mod strip {
+    #[path = "../../src/strip/covers.rs"]
+    pub mod covers;
     #[path = "../../src/strip/icons.rs"]
     pub mod icons;
     #[path = "../../src/strip/image.rs"]
@@ -18,6 +20,8 @@ mod strip {
     pub mod layout;
     #[path = "../../src/strip/model.rs"]
     pub mod model;
+    #[path = "../../src/strip/motion.rs"]
+    pub mod motion;
     #[path = "../../src/strip/render.rs"]
     pub mod render;
     #[path = "../../src/strip/theme.rs"]
@@ -30,6 +34,7 @@ use std::sync::Arc;
 use display::{Block, Color, Frame, Output, TextSize};
 use strip::layout::{layout, Metrics, RotationState};
 use strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
+use strip::motion::{Moment, Motion};
 use strip::render::{Bitmap, Renderer};
 use strip::theme;
 
@@ -42,6 +47,8 @@ fn text(v: &str, color: Color, size: TextSize) -> Block {
         value: v.into(),
         color,
         size,
+        width: None,
+        scroll: false,
     }
 }
 
@@ -65,9 +72,11 @@ fn out(frames: Vec<Vec<Block>>) -> Output {
             .map(|blocks| Frame {
                 blocks,
                 tooltip: None,
+                key: None,
             })
             .collect(),
         rotate: None,
+        key: None,
     }
 }
 
@@ -123,6 +132,7 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
                     value: 0.62,
                     color: Color::Default,
                     width: None,
+                    per_second: 0.0,
                 },
                 Block::Ring {
                     value: 0.7,
@@ -197,6 +207,7 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
     StripModel {
         slots,
         generation: 1,
+        ran_at: Default::default(),
     }
 }
 
@@ -237,7 +248,7 @@ fn main() {
     let model = sample(&fixtures);
     let mut r = Renderer::new().expect("renderer");
     let mut rot = RotationState::default();
-    rot.tick(&model, std::time::Instant::now());
+    rot.tick(&model, std::time::Instant::now(), &|_, _| None);
     let mut metrics = Metrics {
         vertical: false,
         height_dip: 48.0,
@@ -249,19 +260,22 @@ fn main() {
     let l = layout(&model, &rot, &metrics, &r);
     // Custom icons rasterize in the background: draw once, then wait.
     let (_, sys) = theme::current();
+    let motion = Motion::default();
+    let moment = Moment::new(&model, &motion, std::time::Instant::now());
     let _ = r.render(
         &l,
         &model,
         &metrics,
         &theme::palette(true, sys.accent),
         None,
+        &moment,
     );
     r.settle_icons(std::time::Duration::from_secs(10));
     for (name, dark, bg) in [("dark", true, DARK_BG), ("light", false, LIGHT_BG)] {
         let (_, sys) = theme::current();
         let pal = theme::palette(dark, sys.accent);
         let b = r
-            .render(&l, &model, &metrics, &pal, Some("cpu"))
+            .render(&l, &model, &metrics, &pal, Some("cpu"), &moment)
             .expect("render");
         let path = out_dir.join(format!("perchbar-render-{name}.png"));
         write_png(&path, b.width as u32, b.height as u32, &composite(&b, bg));

@@ -180,15 +180,17 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 
 | Block | Fields | Shows |
 |---|---|---|
-| `text` | `value` (text), `size`: `"normal"` or `"small"`, `color` | Text |
+| `text` | `value` (text), `size`: `"normal"` or `"small"`, `color`, `width`\*, `scroll`\* | Text |
 | `icon` | `name` or `src`, `tint`, `color` | A built-in icon or your own |
-| `bar` | `value` from 0 to 1, `width` (whole number, 32 by default, at most 200), `color` | A progress bar |
+| `bar` | `value` from 0 to 1, `width` (whole number, 32 by default, at most 200), `color`, `perSecond`\* | A progress bar |
 | `ring` | `value` from 0 to 1, `color` | A round progress bar |
 | `spark` | `values` (2 to 60 numbers), `color` | A small line chart, 32 pixels wide, drawn from the lowest to the highest value |
 | `stack` | `top` and `bottom`, each one block | Two blocks above each other |
 
+\* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text).
+
 - **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
-- **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. Any other name shows a dot.
+- **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`. Any other name shows a dot.
 - **Your own icon:** put an SVG or PNG file in the widget folder and use `{ "type": "icon", "src": "logo.svg" }`. With `"tint": true` the whole icon gets the block's color. Text inside an SVG is not drawn, so turn it into shapes first.
 
 To show several things in turn, return `frames`. Each frame has its own `blocks` and `tooltip`, and `rotate` is the whole number of seconds per frame (6 by default, at least 2):
@@ -200,6 +202,25 @@ To show several things in turn, return `frames`. Each frame has its own `blocks`
     { "blocks": [{ "type": "text", "value": "Paris 13:04" }] }
   ],
   "rotate": 8
+}
+```
+
+#### Moving bars and long text
+
+These need Perchbar 0.6.0 or newer:
+
+- **`perSecond`** in a `bar` makes it move by itself between two runs. It is how much `value` changes each second, from -1 to 1: with `1 / 240` an empty bar is full after four minutes. The bar stops at 0 and 1.
+- **`width`** in a `text` gives the text a fixed width, a whole number from 20 to 300, so the widget keeps its size when the text changes. Text that does not fit ends in `…`.
+- **`scroll`**, with the value `true`, slides text that does not fit past once instead, each time its frame is shown. It only works together with `width`. The frame stays until the end of the text has been shown, also when that takes longer than `rotate`. In a group, the next widget does not wait for it. Sliding uses more of the processor than anything else a widget can show, so make it a setting that is off by default.
+- **`key`** goes next to `blocks` or `frames`, and is a text of at most 300 characters. When it differs from the last run, the widget starts again at its first frame. Use it for what the widget is about, such as the name of a song. Without a `key`, or with the same one, the frames keep taking turns as they were.
+
+```json
+{
+  "frames": [
+    { "blocks": [{ "type": "text", "value": "A long title that does not fit", "width": 90, "scroll": true }] },
+    { "blocks": [{ "type": "bar", "value": 0.25, "perSecond": 0.004 }] }
+  ],
+  "key": "A long title that does not fit"
 }
 ```
 
