@@ -2,6 +2,16 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The settings window shows every widget in one of two lists: **On your taskbar** or **Available widgets**. The switch moves a widget between them and its settings stay. A widget that you switch on goes to the end of the taskbar.
+- The settings of Perchbar itself are on their own page, behind **Settings** at the bottom left. A dot there means that there is a new version.
+- **Load from folder...** is always at the bottom of the lists and opens the folder picker right away.
+- **Add another** on the page of a widget puts a second copy on the taskbar.
+- A widget that you switch off or hide leaves its rotation group.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

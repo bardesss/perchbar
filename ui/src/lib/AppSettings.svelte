@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The "Perchbar" section: Start with Windows and where the strip goes, then
-  // version and updates, then the log folder and Quit.
+  // The Settings page, for Perchbar itself: Start with Windows and where the
+  // strip goes, then version and updates, then the log folder and Quit.
+  import { onDestroy, untrack } from "svelte";
   import {
     openLogFolder,
     quitApp,
@@ -27,6 +28,8 @@
     version: string;
     onchanged: () => Promise<void>;
     onwhatsnew: () => void;
+    /** Why a setting was not saved, when that comes out after this page went. */
+    onlost?: (message: string) => void;
   }
 
   let {
@@ -40,13 +43,32 @@
     version,
     onchanged,
     onwhatsnew,
+    onlost,
   }: Props = $props();
 
+  // Kept apart: a prop cannot be read safely once the page is gone.
+  const lost = untrack(() => onlost);
+  let gone = false;
+
+  function tellLost(what: string, why: string | null) {
+    if (gone && why) lost?.(`${what} was not saved. ${why}`);
+  }
+
+  onDestroy(() => {
+    gone = true;
+    tellLost("Extra space at the edge", offsetError);
+  });
+
   let updates: UpdateSection | undefined = $state();
+  let section: HTMLElement | undefined = $state();
 
   /** Shows the update, if this version has that part. */
   export function focusUpdate() {
     updates?.focus();
+  }
+
+  export function focusWhatsNew() {
+    section?.querySelector<HTMLElement>("[data-whats-new]")?.focus();
   }
 
   const NOTES: Record<AutostartNote, string> = {
@@ -75,6 +97,7 @@
       await setAutostart(box.checked);
     } catch (err) {
       error = (err as CommandError).message;
+      tellLost("Start with Windows", error);
     }
     // Show what Windows has now, whichever way it went.
     await onchanged();
@@ -97,6 +120,7 @@
         await setSide(picked);
       } catch (err) {
         failed = (err as CommandError).message;
+        tellLost("Position on the taskbar", failed);
       }
       await onchanged();
       // A newer pick is still waiting: leave it on screen.
@@ -120,6 +144,7 @@
         await setEdgeOffset(dip);
       } catch (err) {
         offsetError = (err as CommandError).message;
+        tellLost("Extra space at the edge", offsetError);
         return;
       }
       await onchanged();
@@ -145,78 +170,84 @@
   }}
 />
 
-<section class="app" aria-labelledby="app-title">
-  <h2 id="app-title">Perchbar</h2>
-  <div class="card" role="group" aria-label="Taskbar">
-    <div class="row">
-      <label for="autostart">Start with Windows</label>
-      <input
-        id="autostart"
-        class="switch"
-        type="checkbox"
-        role="switch"
-        checked={autostart}
-        disabled={autostartNote !== null}
-        aria-describedby={autostartNote ? "autostart-note" : undefined}
-        aria-busy={busy}
-        onchange={toggle}
-      />
-    </div>
-    {#if autostartNote}<p id="autostart-note" class="muted">{NOTES[autostartNote]}</p>{/if}
-    {#if error}<p class="field-error" role="alert">{error}</p>{/if}
-    <div class="field">
-      <label for="side">Position on the taskbar</label>
-      <select
-        id="side"
-        class="input"
-        value={picking ?? side}
-        aria-invalid={sideError ? "true" : undefined}
-        aria-describedby={sideError ? "side-error" : undefined}
-        onchange={pickSide}
-      >
-        <option value="tray">Next to the tray</option>
-        <option value="left">Left side (top on a vertical taskbar)</option>
-      </select>
-    </div>
-    {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
-    <div class="row">
-      <label for="edge-offset">Extra space at the edge</label>
-      <input
-        id="edge-offset"
-        class="input offset"
-        type="text"
-        inputmode="numeric"
-        autocomplete="off"
-        spellcheck="false"
-        value={draft ?? String(edgeOffset)}
-        aria-invalid={offsetError ? "true" : undefined}
-        aria-describedby={offsetError ? "edge-offset-error" : undefined}
-        oninput={(e) => (draft = e.currentTarget.value)}
-        onblur={commitOffset}
-        onkeydown={(e) => {
-          if (e.key === "Enter") void commitOffset();
-        }}
-      />
-    </div>
-    {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
-  </div>
-  <div class="card" role="group" aria-label={update ? "Updates" : "Version"}>
-    {#if update}
-      <UpdateSection
-        bind:this={updates}
-        {checkUpdates}
-        {autoUpdate}
-        {update}
-        {version}
-        {onchanged}
-        {onwhatsnew}
-      />
-    {:else}
+<section class="app" aria-labelledby="app-title" bind:this={section}>
+  <h2 id="app-title">Settings</h2>
+  <div class="part" role="group" aria-labelledby="general-title">
+    <h3 id="general-title">General</h3>
+    <div class="card">
       <div class="row">
-        <span>{version ? `Version ${version}` : ""}</span>
-        <button type="button" class="btn" onclick={onwhatsnew}>What's new</button>
+        <label for="autostart">Start with Windows</label>
+        <input
+          id="autostart"
+          class="switch"
+          type="checkbox"
+          role="switch"
+          checked={autostart}
+          disabled={autostartNote !== null}
+          aria-describedby={autostartNote ? "autostart-note" : undefined}
+          aria-busy={busy}
+          onchange={toggle}
+        />
       </div>
-    {/if}
+      {#if autostartNote}<p id="autostart-note" class="muted">{NOTES[autostartNote]}</p>{/if}
+      {#if error}<p class="field-error" role="alert">{error}</p>{/if}
+      <div class="field">
+        <label for="side">Position on the taskbar</label>
+        <select
+          id="side"
+          class="input"
+          value={picking ?? side}
+          aria-invalid={sideError ? "true" : undefined}
+          aria-describedby={sideError ? "side-error" : undefined}
+          onchange={pickSide}
+        >
+          <option value="tray">Next to the tray</option>
+          <option value="left">Left side (top on a vertical taskbar)</option>
+        </select>
+      </div>
+      {#if sideError}<p id="side-error" class="field-error" role="alert">{sideError}</p>{/if}
+      <div class="row">
+        <label for="edge-offset">Extra space at the edge</label>
+        <input
+          id="edge-offset"
+          class="input offset"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+          value={draft ?? String(edgeOffset)}
+          aria-invalid={offsetError ? "true" : undefined}
+          aria-describedby={offsetError ? "edge-offset-error" : undefined}
+          oninput={(e) => (draft = e.currentTarget.value)}
+          onblur={commitOffset}
+          onkeydown={(e) => {
+            if (e.key === "Enter") void commitOffset();
+          }}
+        />
+      </div>
+      {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
+    </div>
+  </div>
+  <div class="part" role="group" aria-labelledby="updates-title">
+    <h3 id="updates-title">{update ? "Updates" : "Version"}</h3>
+    <div class="card">
+      {#if update}
+        <UpdateSection
+          bind:this={updates}
+          {checkUpdates}
+          {autoUpdate}
+          {update}
+          {version}
+          {onchanged}
+          {onwhatsnew}
+        />
+      {:else}
+        <div class="row">
+          <span>{version ? `Version ${version}` : ""}</span>
+          <button type="button" class="btn" data-whats-new onclick={onwhatsnew}>What's new</button>
+        </div>
+      {/if}
+    </div>
   </div>
   <div class="card">
     <div class="buttons">
@@ -240,31 +271,35 @@
   .app {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    /* A card keeps its height when the window is too low. */
-    grid-auto-rows: max-content;
-    gap: 8px;
-    /* With the scrollbar's room, the cards are as far from both sides. */
-    padding: 8px 1px 12px 12px;
-    border-top: 1px solid var(--divider);
-    /* Scrolls when the window is too low for all of it, and shows that. */
-    min-height: 0;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-gutter: stable;
+    gap: 20px;
+    max-width: 640px;
   }
 
   h2 {
+    margin: 0;
+    font-family: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", sans-serif;
+    font-size: 28px;
+    line-height: 36px;
+    font-weight: 600;
+  }
+
+  h3 {
     margin: 0;
     font-size: 14px;
     line-height: 20px;
     font-weight: 600;
   }
 
+  .part {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
   .card {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
-    padding: 8px 11px;
   }
 
   .row {
@@ -293,10 +328,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-  }
-
-  .buttons .btn {
-    flex: 1 1 auto;
   }
 
   .offset {

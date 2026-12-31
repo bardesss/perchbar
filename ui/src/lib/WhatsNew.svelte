@@ -11,9 +11,10 @@
     notes: string | null;
     /** Whether the title gets the focus. */
     takeFocus: () => boolean;
+    onback: () => void;
   }
 
-  let { version, found, notes, takeFocus }: Props = $props();
+  let { version, found, notes, takeFocus, onback }: Props = $props();
 
   const releases = $derived(releasesToShow(changelog, version, found, notes));
 
@@ -25,6 +26,10 @@
 </script>
 
 <div class="news">
+  <button type="button" class="btn back" onclick={onback}>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>
+    Back
+  </button>
   <h2 tabindex="-1" bind:this={title}>What's new</h2>
   <!-- No keys: the notes come from outside and could repeat a version. -->
   {#each releases as release}
@@ -65,6 +70,11 @@
     gap: 24px;
     max-width: 640px;
     overflow-wrap: anywhere;
+  }
+
+  .back {
+    justify-self: start;
+    margin-bottom: -8px;
   }
 
   h2 {

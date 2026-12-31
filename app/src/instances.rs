@@ -138,6 +138,21 @@ impl Instances {
         id
     }
 
+    /// Hides or shows an instance. Returns false when there is none with this
+    /// id. One that comes back goes to the end of the order.
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> bool {
+        let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
+            return false;
+        };
+        let returns = inst.hidden && !hidden;
+        inst.hidden = hidden;
+        if returns {
+            self.order.retain(|o| o != id);
+            self.order.push(id.to_string());
+        }
+        true
+    }
+
     fn id_in_use(&self, id: &str) -> bool {
         self.instances.iter().any(|i| i.id == id) || self.groups.iter().any(|g| g.id == id)
     }
@@ -179,11 +194,17 @@ impl Instances {
             );
         }
 
-        let instance_ids: HashSet<String> = self.instances.iter().map(|i| i.id.clone()).collect();
+        // A hidden instance is not on the taskbar, so it takes no turn there.
+        let shown_ids: HashSet<String> = self
+            .instances
+            .iter()
+            .filter(|i| !i.hidden)
+            .map(|i| i.id.clone())
+            .collect();
         let mut grouped: HashSet<String> = HashSet::new();
         for g in &mut self.groups {
             g.members
-                .retain(|m| instance_ids.contains(m) && grouped.insert(m.clone()));
+                .retain(|m| shown_ids.contains(m) && grouped.insert(m.clone()));
             g.interval = g.interval.max(MIN_GROUP_INTERVAL_SECS);
         }
         // A group needs two members to rotate. One left alone takes the
@@ -360,6 +381,71 @@ mod tests {
                 "inst-00000003".to_string()
             ]
         );
+    }
+
+    /// `n` shown instances of widget `w`, in this order.
+    fn shown(n: u32) -> Instances {
+        let ids: Vec<String> = (1..=n).map(|i| format!("inst-{i:08}")).collect();
+        Instances {
+            instances: ids.iter().map(|id| inst(id, "w")).collect(),
+            groups: vec![],
+            order: ids,
+        }
+    }
+
+    #[test]
+    fn normalize_takes_hidden_members_out_of_groups() {
+        let mut data = shown(3);
+        data.groups = vec![group(
+            "grp-00000001",
+            &["inst-00000001", "inst-00000002", "inst-00000003"],
+            8,
+        )];
+        data.order = vec!["grp-00000001".into()];
+        data.instances[1].hidden = true;
+        data.normalize(&known(&["w"]));
+        assert_eq!(data.groups[0].members, ["inst-00000001", "inst-00000003"]);
+        assert_eq!(data.order, ["grp-00000001", "inst-00000002"]);
+    }
+
+    #[test]
+    fn hiding_one_of_two_ends_the_group() {
+        let mut data = shown(3);
+        data.groups = vec![group(
+            "grp-00000001",
+            &["inst-00000001", "inst-00000002"],
+            8,
+        )];
+        data.order = vec!["grp-00000001".into(), "inst-00000003".into()];
+        assert!(data.set_hidden("inst-00000002", true));
+        data.normalize(&known(&["w"]));
+        assert!(data.groups.is_empty());
+        assert_eq!(
+            data.order,
+            ["inst-00000001", "inst-00000003", "inst-00000002"]
+        );
+    }
+
+    #[test]
+    fn showing_goes_to_the_end() {
+        let mut data = shown(3);
+        data.instances[0].hidden = true;
+        data.instances[0].settings.insert("unit".into(), json!("F"));
+        assert!(data.set_hidden("inst-00000001", false));
+        assert!(!data.instances[0].hidden);
+        assert_eq!(data.instances[0].settings["unit"], json!("F"));
+        assert_eq!(
+            data.order,
+            ["inst-00000002", "inst-00000003", "inst-00000001"]
+        );
+    }
+
+    #[test]
+    fn showing_what_is_shown_keeps_its_place() {
+        let mut data = shown(2);
+        assert!(data.set_hidden("inst-00000001", false));
+        assert_eq!(data.order, ["inst-00000001", "inst-00000002"]);
+        assert!(!data.set_hidden("inst-ffffffff", false));
     }
 
     #[test]

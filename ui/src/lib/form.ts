@@ -248,9 +248,16 @@ export function instanceLabels(
   return out;
 }
 
+/** Who made a widget, and its version. */
+export function widgetMeta(w: Pick<WidgetView, "author" | "version">): string {
+  return [w.author ? `By ${w.author}` : "", w.version ? `version ${w.version}` : ""]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** The status line under a row's name. */
 export function statusLine(inst: Pick<InstanceView, "hidden" | "status">): string {
-  if (inst.hidden) return "Hidden";
+  if (inst.hidden) return "Not on the taskbar";
   const { state, text, message } = inst.status;
   if ((state === "error" || state === "blocked") && message) return message;
   if (text) return text;
