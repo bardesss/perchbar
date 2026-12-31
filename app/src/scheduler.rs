@@ -19,7 +19,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
@@ -248,6 +248,8 @@ struct Inner {
     widgets: HashMap<String, Widget>,
     data: Instances,
     states: HashMap<String, SlotState>,
+    /// See `StripModel::ran_at`.
+    ran_at: HashMap<String, Instant>,
     model: StripModel,
     tasks: HashMap<String, Running>,
     /// Per-instance run guards. They outlive the loop task, so a run that is
@@ -315,16 +317,20 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Runs `f` on the state, then rebuilds the slots. If they changed, bumps
-    /// the generation and publishes. The state lock is released before the
+    /// Runs `f` on the state, then rebuilds the slots. If they or the times
+    /// moving bars count from changed, bumps the generation and publishes. The state lock is released before the
     /// callback runs; the publish lock is taken before that release, so
     /// callbacks still arrive in generation order.
     fn update<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut inner = self.lock();
         let result = f(&mut inner);
         let slots = self.build_slots(&inner);
-        if slots != inner.model.slots {
+        let Inner { ran_at, states, .. } = &mut *inner;
+        ran_at
+            .retain(|id, _| matches!(states.get(id), Some(SlotState::Ok(_) | SlotState::Stale(_))));
+        if slots != inner.model.slots || inner.ran_at != inner.model.ran_at {
             inner.model.slots = slots;
+            inner.model.ran_at = inner.ran_at.clone();
             inner.model.generation += 1;
             let model = inner.model.clone();
             let order = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -513,6 +519,7 @@ impl Scheduler {
                     .collect(),
                 data: instances,
                 states: HashMap::new(),
+                ran_at: HashMap::new(),
                 model: StripModel::default(),
                 tasks: HashMap::new(),
                 guards: HashMap::new(),
@@ -595,6 +602,8 @@ async fn instance_loop(
         })
         .await
         .unwrap_or_else(|e| Err(RunError::Script(format!("run aborted: {e}"))));
+        // Tokio's clock, so tests can move it.
+        let ended = tokio::time::Instant::now().into_std();
         let offline = matches!(result, Err(RunError::Offline(_)));
         // A widget can put a secret into its error message; hide it before
         // the message reaches the log, the log book or the tooltip.
@@ -635,6 +644,13 @@ async fn instance_loop(
             }
             if let Some(message) = failure {
                 shared.logbook.push(&id, LogLevel::Error, message);
+            }
+            if let SlotState::Ok(output) = &state {
+                if output.has_moving_bar() {
+                    inner.ran_at.insert(id.clone(), ended);
+                } else {
+                    inner.ran_at.remove(&id);
+                }
             }
             if let Some(slot) = inner.states.get_mut(&id) {
                 *slot = state;
@@ -1457,6 +1473,66 @@ mod tests {
         // Initial Loading model, then one change to Ok; repeats are silent.
         assert_eq!(rig.count(), 2);
         assert_eq!(rig.last().generation, 2);
+    }
+
+    fn bar(per_second: f64) -> Output {
+        let mut o = out("bar");
+        o.frames[0].blocks.push(Block::Bar {
+            value: 0.2,
+            color: Color::Default,
+            width: None,
+            per_second,
+        });
+        o
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_moving_output_is_published_again() {
+        let rig = Rig::start(data(vec![inst(1, false)]), |_| Ok(bar(0.01)));
+        advance(3).await;
+        let first = rig.last().ran_at[&id(1)];
+        advance(60).await;
+        // Loading, then one model for each run.
+        assert_eq!(rig.count(), 3);
+        assert_eq!(rig.last().generation, 3);
+        let second = rig.last().ran_at[&id(1)];
+        assert_eq!((second - first).as_secs(), 60);
+
+        let still = Rig::start(data(vec![inst(1, false)]), |_| Ok(bar(0.0)));
+        advance(63).await;
+        assert_eq!(still.count(), 2);
+        assert!(still.last().ran_at.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_run_keeps_ran_at() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let rig = Rig::start(data(vec![inst(1, false)]), move |_| {
+            match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(bar(0.01)),
+                1 => Err(RunError::Timeout),
+                _ => Ok(bar(0.0)),
+            }
+        });
+        advance(3).await;
+        let first = rig.last().ran_at;
+        assert_eq!(first.len(), 1);
+        advance(60).await;
+        assert_eq!(single_state(&rig.last(), 0), SlotState::Stale(bar(0.01)));
+        assert_eq!(rig.last().ran_at, first);
+        // A good run without a moving bar forgets it.
+        advance(121).await;
+        assert_eq!(single_state(&rig.last(), 0), SlotState::Ok(bar(0.0)));
+        assert!(rig.last().ran_at.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_instance_forgets_ran_at() {
+        let rig = Rig::start(data(vec![inst(1, false)]), |_| Ok(bar(0.01)));
+        advance(3).await;
+        assert_eq!(rig.last().ran_at.len(), 1);
+        rig.handle.set_hidden(&id(1), true);
+        assert!(rig.last().ran_at.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

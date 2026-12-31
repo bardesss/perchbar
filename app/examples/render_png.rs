@@ -18,6 +18,8 @@ mod strip {
     pub mod layout;
     #[path = "../../src/strip/model.rs"]
     pub mod model;
+    #[path = "../../src/strip/motion.rs"]
+    pub mod motion;
     #[path = "../../src/strip/render.rs"]
     pub mod render;
     #[path = "../../src/strip/theme.rs"]
@@ -30,6 +32,7 @@ use std::sync::Arc;
 use display::{Block, Color, Frame, Output, TextSize};
 use strip::layout::{layout, Metrics, RotationState};
 use strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
+use strip::motion::Moment;
 use strip::render::{Bitmap, Renderer};
 use strip::theme;
 
@@ -202,6 +205,7 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
     StripModel {
         slots,
         generation: 1,
+        ran_at: Default::default(),
     }
 }
 
@@ -254,19 +258,21 @@ fn main() {
     let l = layout(&model, &rot, &metrics, &r);
     // Custom icons rasterize in the background: draw once, then wait.
     let (_, sys) = theme::current();
+    let moment = Moment::new(&model, std::time::Instant::now());
     let _ = r.render(
         &l,
         &model,
         &metrics,
         &theme::palette(true, sys.accent),
         None,
+        &moment,
     );
     r.settle_icons(std::time::Duration::from_secs(10));
     for (name, dark, bg) in [("dark", true, DARK_BG), ("light", false, LIGHT_BG)] {
         let (_, sys) = theme::current();
         let pal = theme::palette(dark, sys.accent);
         let b = r
-            .render(&l, &model, &metrics, &pal, Some("cpu"))
+            .render(&l, &model, &metrics, &pal, Some("cpu"), &moment)
             .expect("render");
         let path = out_dir.join(format!("perchbar-render-{name}.png"));
         write_png(&path, b.width as u32, b.height as u32, &composite(&b, bg));

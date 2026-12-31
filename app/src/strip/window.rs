@@ -50,8 +50,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_LOCATIONCHANGE, GW_CHILD, HWND_TOP, IDC_ARROW, MA_NOACTIVATE, MF_SEPARATOR,
     MF_STRING, MSG, OBJID_CLIENT, OBJID_WINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
-    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_APPCOMMAND,
-    WM_CHANGEUISTATE, WM_CHAR, WM_COMMAND, WM_CONTEXTMENU, WM_DPICHANGED,
+    USER_TIMER_MAXIMUM, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_APPCOMMAND, WM_CHANGEUISTATE, WM_CHAR, WM_COMMAND, WM_CONTEXTMENU, WM_DPICHANGED,
     WM_DPICHANGED_AFTERPARENT, WM_GESTURE, WM_HELP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSCHAR, WM_SYSCOMMAND,
@@ -67,12 +67,13 @@ use crate::scheduler::SchedulerHandle;
 use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
 use crate::strip::layout::{
-    self, Hit, Metrics, PlacedSlot, RotationState, StripLayout, FLYOUT_PAD_DIP, FLYOUT_ROW_DIP,
-    FLYOUT_SPACING_DIP,
+    self, Hit, Measure, Metrics, PlacedSlot, RotationState, StripLayout, FLYOUT_PAD_DIP,
+    FLYOUT_ROW_DIP, FLYOUT_SPACING_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
+use crate::strip::motion::Moment;
 use crate::strip::placement::{self, Buttons, Limits, Neighbour, Place, TaskbarInfo};
-use crate::strip::render::{Bitmap, Renderer};
+use crate::strip::render::{output_for, Bitmap, Renderer};
 use crate::strip::theme::{self, Palette};
 use crate::strip::uia::{ButtonQuery, UiaWorker};
 use crate::strip::{RenderKey, StripEvent};
@@ -100,6 +101,7 @@ const T_FALLBACK: usize = 1;
 const T_DEBOUNCE: usize = 2;
 const T_ROTATE: usize = 3;
 const T_TOOLTIP: usize = 4;
+const T_ANIMATE: usize = 5;
 const FALLBACK_MS: u32 = 5000;
 const DEBOUNCE_MS: u32 = 250;
 /// Hover delay before the tooltip shows.
@@ -236,6 +238,8 @@ struct State {
     tooltip_shown: Option<(String, RECT)>,
     /// The "+N" flyout.
     flyout: Flyout,
+    /// The wait `T_ANIMATE` was last armed with; `None` while it is stopped.
+    animate_in: Option<Duration>,
 }
 
 /// Opens the settings window (see [`crate::strip::spawn`]).
@@ -452,6 +456,7 @@ impl State {
             tooltip: None,
             tooltip_shown: None,
             flyout: Flyout::default(),
+            animate_in: None,
         }
     }
 
@@ -768,6 +773,7 @@ impl State {
             generation: self.model.generation,
             groups: sorted(&self.rot.group_index),
             frames: sorted(&self.rot.frame_index),
+            moving: Vec::new(),
             hover: self.hover.clone(),
             dark: self.dark,
             dpi: info.dpi,
@@ -780,11 +786,11 @@ impl State {
     /// Redraws when the key changed, then moves, shows or hides the strip,
     /// then does the same for an open flyout.
     fn refresh(&mut self) {
-        self.refresh_strip();
+        self.refresh_strip(Instant::now());
         self.refresh_flyout();
     }
 
-    fn refresh_strip(&mut self) {
+    fn refresh_strip(&mut self, now: Instant) {
         let (Some(strip), Some(info), Some(taskbar)) = (self.strip, self.info, self.taskbar) else {
             return;
         };
@@ -796,28 +802,42 @@ impl State {
             }
             self.limits = Some(limits);
         }
-        let key = self.render_key(&info, &limits);
+        let mut key = self.render_key(&info, &limits);
+        if let Some(last) = &self.key {
+            key.moving.clone_from(&last.moving);
+        }
+        let scale = info.scale();
+        let metrics = Metrics {
+            vertical: info.vertical,
+            height_dip: info.height() as f32 / scale,
+            scale,
+            available_dip: key.available as f32 / scale,
+        };
+        // Motion alone changes no slot, so then the layout stays.
+        let new_layout = (self.key.as_ref() != Some(&key))
+            .then(|| layout::layout(&self.model, &self.rot, &metrics, &self.renderer));
+        let lay = new_layout.as_ref().unwrap_or(&self.layout);
+        let moment = Moment::new(&self.model, now);
+        // Nobody sees a hidden strip move.
+        if !info.hidden || new_layout.is_some() {
+            key.moving = moving(&lay.items, &self.model, &moment, scale, &self.renderer);
+        }
         let mut fresh: Option<Bitmap> = None;
         if self.key.as_ref() != Some(&key) {
-            let scale = info.scale();
-            let metrics = Metrics {
-                vertical: info.vertical,
-                height_dip: info.height() as f32 / scale,
-                scale,
-                available_dip: key.available as f32 / scale,
-            };
-            let lay = layout::layout(&self.model, &self.rot, &metrics, &self.renderer);
             match self.renderer.render(
-                &lay,
+                lay,
                 &self.model,
                 &metrics,
                 &self.palette,
                 self.hover.as_deref(),
+                &moment,
             ) {
                 Ok(bmp) => {
                     let (w, h) = (bmp.width, bmp.height);
                     self.length_px = if info.vertical { h } else { w };
-                    self.layout = lay;
+                    if let Some(l) = new_layout {
+                        self.layout = l;
+                    }
                     self.key = Some(key);
                     fresh = Some(bmp);
                 }
@@ -894,10 +914,59 @@ impl State {
         Some((anchor, mi.rcWork, edge))
     }
 
+    /// Brings an open flyout up to date, then waits for the next pixel that
+    /// moves on it or on the strip.
+    fn refresh_flyout(&mut self) {
+        let now = Instant::now();
+        self.draw_flyout(now);
+        self.arm_animation(now);
+    }
+
+    /// Arms `T_ANIMATE` for the first moving block on screen that changes
+    /// (firing refreshes, which arms it again), or stops it when nothing
+    /// moves.
+    fn arm_animation(&mut self, now: Instant) {
+        let next = self.next_change(now);
+        // SAFETY: timers on our own window; SetTimer replaces an existing one.
+        unsafe {
+            match next {
+                Some(wait) => {
+                    let ms = u32::try_from(wait.as_micros().div_ceil(1000))
+                        .unwrap_or(u32::MAX)
+                        .min(USER_TIMER_MAXIMUM);
+                    SetTimer(Some(self.ctl), T_ANIMATE, ms, None);
+                }
+                None if self.animate_in.is_some() => {
+                    let _ = KillTimer(Some(self.ctl), T_ANIMATE);
+                }
+                None => {}
+            }
+        }
+        self.animate_in = next;
+    }
+
+    /// Time until something on screen moves by a pixel.
+    fn next_change(&self, now: Instant) -> Option<Duration> {
+        let scale = self.info.filter(|i| !i.hidden)?.scale();
+        let moment = Moment::new(&self.model, now);
+        let strip = self.key.as_ref().filter(|_| self.pos.is_some());
+        let flyout = self.flyout.key.as_ref().filter(|_| self.flyout.open);
+        let strip = strip.into_iter().flat_map(|k| &k.moving);
+        strip
+            .chain(flyout.into_iter().flat_map(|k| &k.moving))
+            .filter_map(|(id, _)| {
+                let (out, _) = output_for(&self.model, id)?;
+                let index = self.rot.frame_index.get(id).copied().unwrap_or(0);
+                let frame = out.frames.get(index % out.frames.len().max(1))?;
+                moment.next_change(id, frame, scale, &self.renderer)
+            })
+            .min()
+    }
+
     /// Redraws and places an open flyout when anything it shows changed,
     /// and closes it when there is nothing left to show or nowhere to
     /// show it.
-    fn refresh_flyout(&mut self) {
+    fn draw_flyout(&mut self, now: Instant) {
         if !self.flyout.open {
             return;
         }
@@ -913,10 +982,11 @@ impl State {
             return;
         }
         self.flyout.clamp_scroll(self.layout.overflow.len());
-        let key = FlyoutKey {
+        let mut key = FlyoutKey {
             generation: self.model.generation,
             groups: sorted(&self.rot.group_index),
             frames: sorted(&self.rot.frame_index),
+            moving: Vec::new(),
             rows: self.layout.overflow.clone(),
             hover: self.flyout.hover.clone(),
             scroll: self.flyout.scroll,
@@ -926,9 +996,6 @@ impl State {
             work,
             edge,
         };
-        if self.flyout.key.as_ref() == Some(&key) {
-            return;
-        }
         let scale = info.scale();
         let rows = layout::flyout_rows(&self.model, &self.rot, &key.rows, &self.renderer);
         let widths: Vec<f32> = rows.iter().map(|r| r.width_dip).collect();
@@ -946,6 +1013,12 @@ impl State {
                 (p, top)
             })
             .collect();
+        let moment = Moment::new(&self.model, now);
+        let items = shown.iter().map(|(p, _)| p);
+        key.moving = moving(items, &self.model, &moment, scale, &self.renderer);
+        if self.flyout.key.as_ref() == Some(&key) {
+            return;
+        }
         let size = (
             geo.rect.right - geo.rect.left,
             geo.rect.bottom - geo.rect.top,
@@ -957,6 +1030,7 @@ impl State {
             &self.model,
             &self.palette,
             key.hover.as_deref(),
+            &moment,
         ) {
             Ok(b) => b,
             Err(e) => {
@@ -1455,7 +1529,7 @@ impl State {
         self.flyout.destroy();
         // SAFETY: our own timers, hooks and windows.
         unsafe {
-            for t in [T_FALLBACK, T_DEBOUNCE, T_ROTATE, T_TOOLTIP] {
+            for t in [T_FALLBACK, T_DEBOUNCE, T_ROTATE, T_TOOLTIP, T_ANIMATE] {
                 let _ = KillTimer(Some(self.ctl), t);
             }
         }
@@ -1479,6 +1553,24 @@ impl State {
             PostQuitMessage(0);
         }
     }
+}
+
+/// What moves by itself in the placed slots, for a render key.
+fn moving<'a>(
+    slots: impl IntoIterator<Item = &'a PlacedSlot>,
+    model: &StripModel,
+    moment: &Moment,
+    scale: f32,
+    m: &dyn Measure,
+) -> Vec<(String, Vec<i32>)> {
+    let shown = slots.into_iter().filter_map(|slot| {
+        let fr = slot.frame.as_ref()?;
+        let (out, _) = output_for(model, &fr.instance_id)?;
+        let frame = out.frames.get(fr.frame_index)?;
+        let pixels = moment.pixels(&fr.instance_id, frame, scale, m);
+        (!pixels.is_empty()).then(|| (fr.instance_id.clone(), pixels))
+    });
+    shown.collect()
 }
 
 /// The entries of a rotation index, sorted, for a render key.
@@ -1954,6 +2046,9 @@ unsafe extern "system" fn ctl_proc(
                 T_ROTATE => {
                     with_state(State::rotate);
                 }
+                T_ANIMATE => {
+                    with_state(State::refresh);
+                }
                 T_TOOLTIP => {
                     // SAFETY: our own timer.
                     let _ = unsafe { KillTimer(Some(hwnd), T_TOOLTIP) };
@@ -2286,6 +2381,7 @@ mod tests {
         StripModel {
             slots,
             generation: 1,
+            ran_at: Default::default(),
         }
     }
 
@@ -2792,6 +2888,76 @@ mod tests {
             generation,
             ..model(vec![slot])
         }
+    }
+
+    /// One widget with a bar 100 wide that ran just now.
+    fn moving(value: f64, per_second: f64, generation: u64) -> StripModel {
+        let mut o = out(&[("", None)]);
+        o.frames[0].blocks = vec![Block::Bar {
+            value,
+            color: Color::Default,
+            width: Some(100),
+            per_second,
+        }];
+        StripModel {
+            generation,
+            ran_at: HashMap::from([("w1".to_string(), Instant::now())]),
+            ..model(vec![single("w1", "w1", SlotState::Ok(o))])
+        }
+    }
+
+    #[test]
+    fn a_moving_bar_arms_the_timer() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.state.animate_in, None);
+        rig.send([StripEvent::Model(moving(0.0, 0.01, 2))]);
+        let wait = rig.state.animate_in.expect("a timer");
+        assert!(wait > Duration::from_millis(500) && wait <= Duration::from_secs(1));
+        // A model without one stops it.
+        rig.send([StripEvent::Model(widget("12:34", 3))]);
+        assert_eq!(rig.state.animate_in, None);
+    }
+
+    #[test]
+    fn a_bar_at_its_end_does_not() {
+        let mut rig = Rig::new();
+        rig.send([StripEvent::Model(moving(1.0, 0.01, 2))]);
+        assert_eq!(rig.state.animate_in, None);
+    }
+
+    #[test]
+    fn a_hidden_strip_does_not() {
+        let mut rig = Rig::new();
+        rig.send([StripEvent::Model(moving(0.0, 0.01, 2))]);
+        let shown = rig.state.key.clone();
+        let hidden = TaskbarInfo {
+            hidden: true,
+            ..bottom()
+        };
+        rig.see(hidden, &[], Search::IfRowChanged);
+        assert_eq!(rig.state.animate_in, None);
+        // Later ticks do not redraw it either.
+        std::thread::sleep(Duration::from_millis(1100));
+        rig.see(hidden, &[], Search::IfRowChanged);
+        assert_eq!(rig.state.key, shown);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert!(rig.state.animate_in.is_some());
+        assert_ne!(rig.state.key, shown);
+    }
+
+    #[test]
+    fn a_run_with_the_same_output_puts_the_bar_back() {
+        let mut rig = Rig::new();
+        let mut model = moving(0.0, 0.5, 2);
+        model.ran_at.insert(
+            "w1".into(),
+            Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+        );
+        rig.send([StripEvent::Model(model)]);
+        let at = |rig: &Rig| rig.state.key.as_ref().unwrap().moving[0].1[0];
+        assert!(at(&rig) >= 50);
+        rig.send([StripEvent::Model(moving(0.0, 0.5, 3))]);
+        assert!(at(&rig) < 50);
     }
 
     /// A taskbar at the bottom: Start at 800, apps up to 1100, tray at 1700.

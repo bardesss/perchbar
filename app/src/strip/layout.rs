@@ -861,6 +861,7 @@ mod tests {
         StripModel {
             slots,
             generation: 1,
+            ran_at: Default::default(),
         }
     }
 

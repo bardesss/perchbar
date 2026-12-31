@@ -6,8 +6,6 @@
 //! ClearType needs an opaque background. Everything is drawn in DIPs; the
 //! target's DPI is set to `96 * scale`.
 
-use std::path::Path;
-
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -41,12 +39,13 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::display::{Block, Color, Frame, Output, TextSize};
 use crate::strip::icons;
 use crate::strip::layout::{
-    block_width, lines, lines_height, px, Measure, Metrics, PlacedSlot, StripLayout,
+    block_width, lines, lines_height, px, FrameRef, Measure, Metrics, PlacedSlot, StripLayout,
     BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_DOTS_DIP, COLUMN_PAD_DIP, FLYOUT_ROW_DIP, ICON_DIP,
     IMAGE_DIP, LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP,
     SPARK_HEIGHT_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
+use crate::strip::motion::Moment;
 use crate::strip::theme::{resolve, Palette};
 
 pub use crate::strip::image::ImageCache;
@@ -238,12 +237,13 @@ pub struct Renderer {
     images: ImageCache,
 }
 
-/// What a whole bitmap is drawn with: palette, row (strip) height in DIPs
-/// and scale.
+/// What a whole bitmap is drawn with: palette, row (strip) height in DIPs,
+/// scale and the moment it shows.
 struct Paint<'a> {
     pal: &'a Palette,
     height: f32,
     scale: f32,
+    moment: &'a Moment<'a>,
 }
 
 /// Per-draw state: target, palette, strip height and current opacity.
@@ -253,6 +253,7 @@ struct Ctx<'a> {
     height: f32,
     scale: f32,
     opacity: f32,
+    moment: &'a Moment<'a>,
 }
 
 impl Ctx<'_> {
@@ -426,6 +427,7 @@ impl Renderer {
         metrics: &Metrics,
         palette: &Palette,
         hover: Option<&str>,
+        moment: &Moment,
     ) -> windows::core::Result<Bitmap> {
         let length = px(layout.width_dip, metrics.scale);
         let thick = px(metrics.height_dip, metrics.scale);
@@ -437,6 +439,7 @@ impl Renderer {
             pal: palette,
             height: metrics.height_dip,
             scale: metrics.scale,
+            moment,
         };
         self.draw_bitmap_with(w, h, &paint, |r, ctx| match metrics.column() {
             Some(width) => r.draw_column(ctx, layout, model, hover, width),
@@ -447,6 +450,7 @@ impl Renderer {
     /// Draws the "+N" flyout, `size` pixels: a rounded panel with a 1 px
     /// border, and each row (a slot placed in DIPs, the top of its row in
     /// DIPs) drawn like a strip slot [`FLYOUT_ROW_DIP`] tall.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_flyout(
         &mut self,
         size: (i32, i32),
@@ -455,11 +459,13 @@ impl Renderer {
         model: &StripModel,
         palette: &Palette,
         hover: Option<&str>,
+        moment: &Moment,
     ) -> windows::core::Result<Bitmap> {
         let paint = Paint {
             pal: palette,
             height: FLYOUT_ROW_DIP,
             scale,
+            moment,
         };
         self.draw_bitmap_with(size.0, size.1, &paint, |r, ctx| {
             let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
@@ -548,6 +554,7 @@ impl Renderer {
                 height: paint.height,
                 scale: paint.scale,
                 opacity: 1.0,
+                moment: paint.moment,
             };
             let drawn = draw(self, &ctx);
             let ended = target.EndDraw(None, None);
@@ -706,7 +713,7 @@ impl Renderer {
                     ..*ctx
                 };
                 if column {
-                    self.draw_lines(&c, slot, frame, &fr.widget_dir)?;
+                    self.draw_lines(&c, slot, frame, fr)?;
                 } else {
                     let mut x = left + SLOT_PAD_DIP;
                     let max_right = right - SLOT_PAD_DIP;
@@ -714,7 +721,7 @@ impl Renderer {
                         if x >= max_right {
                             break;
                         }
-                        self.draw_block(&c, block, x, cy, max_right, &fr.widget_dir)?;
+                        self.draw_block(&c, block, x, cy, max_right, fr)?;
                         x += block_width(block, self) + BLOCK_GAP_DIP;
                     }
                 }
@@ -753,7 +760,7 @@ impl Renderer {
         ctx: &Ctx,
         slot: &PlacedSlot,
         frame: &Frame,
-        widget_dir: &Path,
+        fr: &FrameRef,
     ) -> windows::core::Result<()> {
         let lines = lines(frame, slot.width_dip, self);
         let dots = if slot.rotating { COLUMN_DOTS_DIP } else { 0.0 };
@@ -762,7 +769,7 @@ impl Renderer {
         for line in &lines {
             let x = slot.x_dip + (slot.width_dip - line.width) / 2.0;
             let cy = y + line.height / 2.0;
-            self.draw_block(ctx, &line.block, x, cy, max_right, widget_dir)?;
+            self.draw_block(ctx, &line.block, x, cy, max_right, fr)?;
             y += line.height + LINE_GAP_DIP;
         }
         Ok(())
@@ -836,7 +843,7 @@ impl Renderer {
         x: f32,
         cy: f32,
         max_right: f32,
-        widget_dir: &Path,
+        fr: &FrameRef,
     ) -> windows::core::Result<()> {
         let pal = ctx.pal;
         match block {
@@ -871,7 +878,7 @@ impl Renderer {
                 } else if let Some(src) = src {
                     let size = px(ICON_DIP, ctx.scale).max(1) as u32;
                     let tint = tint.then_some(c);
-                    if let Some(bmp) = self.images.get(widget_dir, src, size, tint) {
+                    if let Some(bmp) = self.images.get(&fr.widget_dir, src, size, tint) {
                         return draw_bitmap(
                             ctx,
                             &bmp,
@@ -885,8 +892,9 @@ impl Renderer {
                 value,
                 color,
                 width,
-                ..
+                per_second,
             } => {
+                let value = ctx.moment.bar(&fr.instance_id, *value, *per_second);
                 let w = width.map_or(crate::strip::layout::DEFAULT_BAR_WIDTH_DIP, |w| w as f32);
                 let fill = bar_color(color, pal);
                 let r = BAR_HEIGHT_DIP / 2.0;
@@ -898,7 +906,7 @@ impl Renderer {
                 let tb = ctx.brush(pal.bar_track)?;
                 // SAFETY: inside BeginDraw.
                 unsafe { ctx.rt.FillRoundedRectangle(&track, &tb) };
-                let fw = w * (*value as f32).clamp(0.0, 1.0);
+                let fw = w * (value as f32).clamp(0.0, 1.0);
                 if fw > 0.0 {
                     let fr = D2D1_ROUNDED_RECT {
                         rect: rect(x, cy - r, x + fw.max(BAR_HEIGHT_DIP), cy + r),
@@ -927,15 +935,8 @@ impl Renderer {
                 self.draw_spark(ctx, values, x, cy, resolve(color, pal))
             }
             Block::Stack { top, bottom } => {
-                self.draw_block(ctx, top, x, ctx.height * STACK_TOP, max_right, widget_dir)?;
-                self.draw_block(
-                    ctx,
-                    bottom,
-                    x,
-                    ctx.height * STACK_BOTTOM,
-                    max_right,
-                    widget_dir,
-                )
+                self.draw_block(ctx, top, x, ctx.height * STACK_TOP, max_right, fr)?;
+                self.draw_block(ctx, bottom, x, ctx.height * STACK_BOTTOM, max_right, fr)
             }
         }
     }
@@ -1140,7 +1141,13 @@ mod tests {
                 },
             }],
             generation: 1,
+            ran_at: Default::default(),
         }
+    }
+
+    /// Now, for models in which nothing moves.
+    fn still(model: &StripModel) -> Moment<'_> {
+        Moment::new(model, std::time::Instant::now())
     }
 
     fn metrics(height_dip: f32, scale: f32) -> Metrics {
@@ -1172,7 +1179,9 @@ mod tests {
         for scale in [1.0_f32, 2.0] {
             let m = metrics(48.0, scale);
             let l = layout(&model, &RotationState::default(), &m, &r);
-            let b = r.render(&l, &model, &m, &pal, None).expect("render");
+            let b = r
+                .render(&l, &model, &m, &pal, None, &still(&model))
+                .expect("render");
             assert!(drawn(&b, px(74.0, scale), px(94.0, scale)), "scale {scale}");
             assert!(
                 !drawn(&b, px(94.0, scale), px(98.0, scale)),
@@ -1198,7 +1207,9 @@ mod tests {
                 available_dip: 500.0,
             };
             let l = layout(&model, &RotationState::default(), &m, &r);
-            let b = r.render(&l, &model, &m, &pal, Some("s1")).expect("render");
+            let b = r
+                .render(&l, &model, &m, &pal, Some("s1"), &still(&model))
+                .expect("render");
             assert_eq!(b.height, px(48.0, scale));
             assert_eq!(b.width, px(l.width_dip, scale));
             assert_eq!(b.pixels.len(), (b.width * b.height * 4) as usize);
@@ -1223,7 +1234,9 @@ mod tests {
             available_dip: 500.0,
         };
         let l = layout(&model, &RotationState::default(), &m, &r);
-        let b = r.render(&l, &model, &m, &pal, None).expect("render");
+        let b = r
+            .render(&l, &model, &m, &pal, None, &still(&model))
+            .expect("render");
         assert_eq!((b.width, b.height), (72, px(l.width_dip, 1.5)));
         // The text is drawn, and stays inside the column's padding.
         let alpha = |x: i32, y: i32| b.pixels[((y * 72 + x) * 4 + 3) as usize];
@@ -1251,7 +1264,9 @@ mod tests {
         // Two slots of 24 and "+2" of 24, with gaps of 12.
         let l = layout(&model, &RotationState::default(), &m, &r);
         assert_eq!((l.items.len(), l.width_dip), (2, 96.0));
-        let b = r.render(&l, &model, &m, &pal, None).expect("render");
+        let b = r
+            .render(&l, &model, &m, &pal, None, &still(&model))
+            .expect("render");
         let row = |y: usize| &b.pixels[y * 48 * 4..(y + 1) * 48 * 4];
         let drawn = |from: usize, to: usize| (from..to).any(|y| row(y).iter().any(|&p| p > 0));
         assert!(drawn(0, 24) && drawn(36, 60) && drawn(72, 96));
@@ -1275,7 +1290,15 @@ mod tests {
             let pal = theme::palette(dark, [0, 120, 212, 255]);
             let size = (px(160.0, 1.5), px(56.0, 1.5));
             let b = r
-                .render_flyout(size, 1.5, &[(row.clone(), 8.0)], &model, &pal, Some("s1"))
+                .render_flyout(
+                    size,
+                    1.5,
+                    &[(row.clone(), 8.0)],
+                    &model,
+                    &pal,
+                    Some("s1"),
+                    &still(&model),
+                )
                 .expect("render");
             assert_eq!((b.width, b.height), size);
             let at = |x: i32, y: i32| &b.pixels[((y * b.width + x) * 4) as usize..][..4];
@@ -1308,6 +1331,7 @@ mod tests {
                 &m,
                 &pal,
                 None,
+                &still(&StripModel::default()),
             )
             .expect("render");
         assert_eq!(b.width, 0);
