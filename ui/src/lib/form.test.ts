@@ -228,7 +228,7 @@ describe("row text", () => {
   });
 
   test("status line: hidden, then message for errors, then the strip text", () => {
-    expect(statusLine(inst("a", "w", { text: "12:00" }, true))).toBe("Hidden");
+    expect(statusLine(inst("a", "w", { text: "12:00" }, true))).toBe("Not on the taskbar");
     expect(statusLine(inst("a", "w", { state: "error", text: "old", message: "No network" }))).toBe("No network");
     expect(statusLine(inst("a", "w", { state: "blocked", message: "Not allowed" }))).toBe("Not allowed");
     expect(statusLine(inst("a", "w", { text: "12:00" }))).toBe("12:00");

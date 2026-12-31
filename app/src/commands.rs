@@ -705,7 +705,9 @@ impl AppState {
 
     pub fn set_hidden(&self, id: &str, hidden: bool) -> CommandResult<()> {
         self.edit(|data| {
-            find_instance_mut(data, id)?.hidden = hidden;
+            if !data.set_hidden(id, hidden) {
+                return Err(unknown_instance());
+            }
             Ok(())
         })
     }
@@ -1929,6 +1931,21 @@ mod tests {
         assert_eq!(inst.status.state, "hidden");
         assert_eq!(view.widgets[0].id, "w");
         assert!(!view.widgets[0].local);
+    }
+
+    #[tokio::test]
+    async fn hiding_a_group_member_and_showing_it_again() {
+        let rig = Rig::start();
+        let a = rig.state.add_instance("w").unwrap();
+        let b = rig.state.add_instance("w").unwrap();
+        let c = rig.state.add_instance("w").unwrap();
+        rig.state.create_group(&[a.clone(), b.clone()], 8).unwrap();
+        rig.state.set_hidden(&a, true).unwrap();
+        let view = rig.state.get_state().unwrap();
+        assert!(view.groups.is_empty());
+        rig.state.set_hidden(&a, false).unwrap();
+        let view = rig.state.get_state().unwrap();
+        assert_eq!(view.order, [b, c, a]);
     }
 
     #[tokio::test]

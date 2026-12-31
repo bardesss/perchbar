@@ -8,6 +8,14 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 - For people who make widgets: bars that move by themselves, text with a fixed width that can slide past, icons for play, pause, next and previous, and a `key` that starts the frames again. See [Making your own widget](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#moving-bars-and-long-text).
 
+### Changed
+
+- The settings window shows every widget in one of two lists: **On your taskbar** or **Available widgets**. The switch moves a widget between them and its settings stay. A widget that you switch on goes to the end of the taskbar.
+- The settings of Perchbar itself are on their own page, behind **Settings** at the bottom left. A dot there means that there is a new version.
+- **Load from folder...** is always at the bottom of the lists and opens the folder picker right away.
+- **Add another** on the page of a widget puts a second copy on the taskbar.
+- A widget that you switch off or hide leaves its rotation group.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

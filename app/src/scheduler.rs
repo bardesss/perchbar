@@ -912,9 +912,7 @@ impl SchedulerHandle {
     /// Hides or shows an instance (see `apply`).
     pub fn set_hidden(&self, instance_id: &str, hidden: bool) {
         let changed = self.edit(|data| {
-            if let Some(inst) = data.instances.iter_mut().find(|i| i.id == instance_id) {
-                inst.hidden = hidden;
-            }
+            data.set_hidden(instance_id, hidden);
         });
         if changed {
             log::debug!("{instance_id} hidden: {hidden}; saving in the background");

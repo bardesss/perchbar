@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { emit, listen } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { cleanup, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { InstanceView, StateView, UpdateView, WidgetView } from "./api";
+import type { FolderReport, InstanceView, StateView, UpdateView, WidgetView } from "./api";
 import App from "./App.svelte";
 
 const FOCUS = "perchbar://focus";
@@ -21,6 +21,14 @@ const AVAILABLE: UpdateView = {
 const scrolled = vi.fn();
 
 beforeEach(() => {
+  // jsdom has no modal dialogs.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
   // jsdom does not lay out, so it has none.
   Element.prototype.scrollIntoView = scrolled;
 });
@@ -67,10 +75,15 @@ async function mount(view: () => StateView | Promise<StateView>) {
   await waitFor(() => expect(ready).toBe(true));
 }
 
+const gear = () => screen.getByRole("button", { name: /^Settings/ });
+const startSwitch = () => screen.queryByRole("switch", { name: "Start with Windows" });
+
 const checkButton = () => screen.findByRole<HTMLButtonElement>("button", { name: "Check for updates" });
 
 test("a request for the update scrolls to it and focuses its first button", async () => {
   await mount(() => state(AVAILABLE));
+  const user = userEvent.setup();
+  await user.click(gear());
   const button = await checkButton();
   expect(document.activeElement).not.toBe(button);
   await emit(FOCUS, "@update");
@@ -91,8 +104,8 @@ test("a request for the update waits for the state", async () => {
 test("a request for the update during a check focuses the button after it", async () => {
   let update: UpdateView = { ...AVAILABLE, phase: "checking" };
   await mount(() => state(update));
-  const button = await checkButton();
   await emit(FOCUS, "@update");
+  const button = await checkButton();
   await waitFor(() => expect(scrolled).toHaveBeenCalled());
   expect(document.activeElement).toBe(document.body);
   update = AVAILABLE;
@@ -100,13 +113,37 @@ test("a request for the update during a check focuses the button after it", asyn
   await waitFor(() => expect(document.activeElement).toBe(button));
 });
 
-test("a request for the update does nothing in the Store version", async () => {
+test("a request for the update opens only the settings in the Store version", async () => {
   await mount(() => state(null));
-  await screen.findByRole("switch", { name: "Start with Windows" });
   await emit(FOCUS, "@update");
+  await waitFor(() => expect(startSwitch()).toBeTruthy());
   await new Promise((done) => setTimeout(done));
   expect(scrolled).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(document.body);
+});
+
+test("the gear opens the settings", async () => {
+  await mount(() => state(AVAILABLE));
+  const user = userEvent.setup();
+  expect(startSwitch()).toBeNull();
+  expect(gear().getAttribute("aria-current")).toBeNull();
+  await user.click(gear());
+  expect(startSwitch()).toBeTruthy();
+  expect(gear().getAttribute("aria-current")).toBe("true");
+});
+
+test("the gear says when there is a new version", async () => {
+  let update: UpdateView = { ...AVAILABLE, phase: "idle", version: null };
+  await mount(() => state(update));
+  await screen.findByRole("button", { name: "Settings" });
+  update = AVAILABLE;
+  await emit("perchbar://state-changed");
+  await screen.findByRole("button", { name: "Settings, new version available" });
+});
+
+test("with nothing on the taskbar the page says where to start", async () => {
+  await mount(() => state(AVAILABLE));
+  await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
 });
 
 const nothing = { network: [] };
@@ -149,6 +186,7 @@ async function openNews(ids: string[] = ["a", "b"]) {
   const saved = { view: withWidgets(ids, { ...AVAILABLE, phase: "idle", version: null }) };
   await mount(() => saved.view);
   const user = userEvent.setup();
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
   expect(title()).toBeTruthy();
   return { user, saved };
@@ -158,9 +196,10 @@ test("What's new opens in place of the widget and closes for one", async () => {
   await mount(() => withWidgets(["a", "b"]));
   const user = userEvent.setup();
   await waitFor(() => expect(current()).toContain("Clock"));
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
   expect(document.activeElement).toBe(title());
-  expect(current()).toBeUndefined();
+  expect(current()).toBe("Settings");
   // The one that was selected before.
   await user.click(await row(/^Clock(?! 2)/));
   expect(title()).toBeNull();
@@ -170,7 +209,7 @@ test("What's new opens in place of the widget and closes for one", async () => {
 
 test("What's new works without widgets", async () => {
   await openNews([]);
-  expect(screen.getByRole("main").textContent).not.toContain("Nothing on your taskbar yet.");
+  expect(screen.getByRole("main").textContent).not.toContain("Switch on a widget");
 });
 
 test("a request opens What's new, also before the state is there", async () => {
@@ -189,20 +228,12 @@ test.each(["a", "@update"])("a request for %s closes What's new", async (id) => 
 });
 
 test("adding a widget closes What's new", async () => {
-  const { user, saved } = await openNews(["a"]);
-  // jsdom has no modal dialogs.
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
-  await user.click(await row(/^Add widget$/));
-  saved.view = withWidgets(["a", "c"]);
-  const dialog = await screen.findByRole("dialog");
-  await user.click(dialog.querySelector<HTMLElement>("button.pick")!);
-  await waitFor(() => expect(title()).toBeNull());
-  await waitFor(() => expect(editor("Clock 2")).toBeTruthy());
+  const { user } = await backend(neverAdded());
+  await emit(FOCUS, "@whats-new");
+  await waitFor(() => expect(title()).toBeTruthy());
+  await user.click(rowSwitch());
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  expect(title()).toBeNull();
 });
 
 test("What's new stays open when the selected widget goes", async () => {
@@ -215,7 +246,7 @@ test("What's new stays open when the selected widget goes", async () => {
 
 test("a version found while What's new is open appears in it", async () => {
   const { saved } = await openNews();
-  const button = await row(/^What's new$/);
+  const button = gear();
   button.focus();
   const notes = "## [0.5.0] - 2027-01-02\n\n### Added\n\n- Brand new.\n";
   saved.view = withWidgets(["a", "b"], { ...AVAILABLE, notes });
@@ -240,8 +271,9 @@ test("What's new that comes back after a failed read leaves the focus alone", as
     return withWidgets(["a"]);
   });
   const user = userEvent.setup();
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
-  const field = screen.getByLabelText("Extra space at the edge");
+  const field = gear();
   field.focus();
   fail = true;
   await emit("perchbar://state-changed");
@@ -255,8 +287,461 @@ test("What's new that comes back after a failed read leaves the focus alone", as
 test("What's new gets the focus each time it is opened", async () => {
   const { user } = await openNews();
   await user.click(await row(/^Clock 2/));
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
   expect(document.activeElement).toBe(title());
-  await user.click(await row(/^What's new$/));
-  expect(document.activeElement).toBe(title());
+  gear().focus();
+  await emit(FOCUS, "@whats-new");
+  await waitFor(() => expect(document.activeElement).toBe(title()));
+});
+
+test("Back goes from What's new to its button in the settings", async () => {
+  const { user } = await openNews();
+  await user.click(await row(/^Back$/));
+  expect(title()).toBeNull();
+  expect(startSwitch()).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "What's new" })));
+});
+
+test("a request for the update opens the settings at the update", async () => {
+  await mount(() => withWidgets(["a"], AVAILABLE));
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  await emit(FOCUS, "@update");
+  const button = await checkButton();
+  await waitFor(() => expect(document.activeElement).toBe(button));
+  expect(editor("Clock")).toBeNull();
+});
+
+test("a failed read keeps what is typed in the settings", async () => {
+  let fail = false;
+  await mount(() => {
+    if (fail) throw { message: "No state" };
+    return withWidgets(["a"]);
+  });
+  const user = userEvent.setup();
+  await user.click(gear());
+  const field = screen.getByLabelText<HTMLInputElement>("Extra space at the edge");
+  await user.clear(field);
+  await user.type(field, "24");
+  fail = true;
+  await emit("perchbar://state-changed");
+  await screen.findByText("No state");
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("24");
+});
+
+type Args = Record<string, unknown>;
+
+const REPORT: FolderReport = {
+  folder: "C:\\mine",
+  id: "mine",
+  name: "Mine",
+  version: "1.0.0",
+  author: "Ann",
+  description: "",
+  permissions: { network: ["example.com"] },
+  replaces: null,
+  errors: [],
+};
+
+const REVIEW = "Waiting for permission review";
+
+/**
+ * A fake backend with real answers for what the lists do. `fail` makes the
+ * named command refuse; `calls` has every command but the reads.
+ */
+async function backend(start: StateView) {
+  const saved = { view: start, fail: null as string | null, calls: [] as [string, Args][], picked: null as string | null, report: REPORT, gate: null as Promise<void> | null, slow: "", finish: () => {} };
+  let ready = false;
+  mockIPC(
+    async (cmd, payload) => {
+      if (cmd === "get_state") return structuredClone(saved.view);
+      if (cmd === "get_logs") return [];
+      if (cmd === "plugin:dialog|open") {
+        saved.calls.push([cmd, {}]);
+        if (cmd === saved.fail) throw new Error("no picker");
+        return saved.picked;
+      }
+      const args = payload as Args;
+      saved.calls.push([cmd, args]);
+      if (cmd === saved.slow) return new Promise<void>((done) => (saved.finish = done));
+      if (saved.gate) await saved.gate;
+      if (cmd === saved.fail) throw { message: "Disk full" };
+      const view = saved.view;
+      if (cmd === "set_hidden") {
+        const inst = view.instances.find((i) => i.id === args.id)!;
+        const returns = inst.hidden && !args.hidden;
+        inst.hidden = args.hidden as boolean;
+        if (returns) view.order = [...view.order.filter((o) => o !== inst.id), inst.id];
+        // As `normalize` in instances.rs: hidden is never in a group.
+        for (const g of view.groups) {
+          if (!inst.hidden || !g.members.includes(inst.id)) continue;
+          g.members = g.members.filter((m) => m !== inst.id);
+          view.order.push(inst.id);
+        }
+      }
+      if (cmd === "add_instance") {
+        const made = withWidgets(["new"]).instances[0];
+        view.instances.push({ ...made, widget: args.widget as string });
+        view.order.push("new");
+        return "new";
+      }
+      if (cmd === "remove_instance") {
+        view.instances = view.instances.filter((i) => i.id !== args.id);
+        view.order = view.order.filter((o) => o !== args.id);
+      }
+      if (cmd === "remove_widget") {
+        view.missingLocal = view.missingLocal.filter((m) => m.id !== args.id);
+      }
+      if (cmd === "inspect_folder") return saved.report;
+      if (cmd === "install_local") {
+        const made = withWidgets([]).widgets[0];
+        view.widgets.push({ ...made, id: "mine", name: "Mine", local: true });
+        return "mine";
+      }
+      if (cmd === "approve_permissions") {
+        const widget = view.widgets.find((w) => w.id === args.id)!;
+        widget.blocked = null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  await listen(READY, () => (ready = true));
+  render(App);
+  await waitFor(() => expect(ready).toBe(true));
+  await screen.findByRole("heading", { name: "Available widgets" });
+  return { saved, user: userEvent.setup() };
+}
+
+const available = () => within(screen.getByRole("list", { name: "Available widgets" }));
+const onTaskbar = () => within(screen.getByRole("list", { name: "On your taskbar" }));
+const CLOCK = "Show Clock on the taskbar";
+/** The switch of a row, in whichever list it is. */
+const rowSwitch = (name = CLOCK) => screen.getByRole<HTMLInputElement>("switch", { name });
+
+/** Clock and Weather are on; nothing else is installed. */
+function twoWidgets(): StateView {
+  const view = withWidgets(["a", "b"]);
+  view.widgets.push({ ...view.widgets[0], id: "weather", name: "Weather", description: "Rain or not" });
+  view.instances[1].widget = "weather";
+  return view;
+}
+
+/** Clock is installed, but there is no copy of it. */
+function neverAdded(part: Partial<WidgetView> = {}): StateView {
+  const view = withWidgets([]);
+  Object.assign(view.widgets[0], part);
+  return view;
+}
+
+test("switching off moves a widget to the available ones", async () => {
+  const start = twoWidgets();
+  start.instances.push({ ...start.instances[1], id: "off", hidden: true });
+  const { user } = await backend(start);
+  expect(available().queryByRole("switch", { name: CLOCK })).toBeNull();
+  await user.click(onTaskbar().getByRole("switch", { name: CLOCK }));
+  await waitFor(() => expect(available().getByRole("switch", { name: CLOCK })).toBeTruthy());
+  expect(onTaskbar().queryByRole("switch", { name: CLOCK })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(rowSwitch()));
+  expect(rowSwitch().checked).toBe(false);
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("switching on moves a widget to the taskbar and opens it", async () => {
+  const start = twoWidgets();
+  start.instances[0].hidden = true;
+  const { user } = await backend(start);
+  await waitFor(() => expect(editor("Weather")).toBeTruthy());
+  await user.click(available().getByRole("switch", { name: CLOCK }));
+  await waitFor(() => expect(onTaskbar().getByRole("switch", { name: CLOCK })).toBeTruthy());
+  await waitFor(() => expect(document.activeElement).toBe(rowSwitch()));
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("a switch that cannot be saved goes back and says why", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.fail = "set_hidden";
+  await user.click(rowSwitch());
+  expect((await screen.findByRole("alert")).textContent).toBe("Disk full");
+  await waitFor(() => expect(rowSwitch().checked).toBe(true));
+});
+
+test("switching on a widget without copies adds it", async () => {
+  const { user, saved } = await backend(neverAdded());
+  await user.click(rowSwitch());
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  expect(saved.calls).toEqual([["add_instance", { widget: "clock" }]]);
+  expect(onTaskbar().getByRole("switch", { name: CLOCK })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(rowSwitch()));
+});
+
+test("two quick clicks add one copy", async () => {
+  const { user, saved } = await backend(neverAdded());
+  const box = rowSwitch();
+  box.click();
+  box.click();
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  await user.click(gear());
+  expect(saved.calls).toHaveLength(1);
+});
+
+test("a widget without copies has a page that can add it", async () => {
+  const { user, saved } = await backend(neverAdded({ description: "The time", author: "Ann" }));
+  await user.click(available().getByRole("button", { name: /Clock/ }));
+  const main = within(screen.getByRole("main"));
+  expect(main.getByText("The time")).toBeTruthy();
+  expect(main.getByText("By Ann, version 1.0.0")).toBeTruthy();
+  await user.click(main.getByRole("switch", { name: "Show on the taskbar" }));
+  await waitFor(() => expect(saved.calls).toEqual([["add_instance", { widget: "clock" }]]));
+  const now = await main.findByRole<HTMLInputElement>("switch", { name: "Show on the taskbar", checked: true });
+  await waitFor(() => expect(document.activeElement).toBe(now));
+});
+
+test("a widget that waits for approval cannot be switched on", async () => {
+  const { user, saved } = await backend(neverAdded({ blocked: REVIEW, firstReview: true }));
+  expect(rowSwitch().disabled).toBe(true);
+  await user.click(available().getByRole("button", { name: new RegExp(REVIEW) }));
+  const main = within(screen.getByRole("main"));
+  expect(main.getByRole<HTMLInputElement>("switch").disabled).toBe(true);
+  await user.click(main.getByRole("button", { name: "Allow" }));
+  await waitFor(() => expect(rowSwitch().disabled).toBe(false));
+  expect(saved.calls.map(([cmd]) => cmd)).toEqual(["approve_permissions"]);
+});
+
+test("a copy that is off says that its widget waits for approval", async () => {
+  const start = withWidgets(["a"]);
+  start.instances[0].hidden = true;
+  start.widgets[0].blocked = REVIEW;
+  await backend(start);
+  expect(available().getByText(REVIEW)).toBeTruthy();
+});
+
+test("Add another adds a second copy", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await row(/^Add another$/));
+  await waitFor(() => expect(editor("Clock 2")).toBeTruthy());
+  expect(saved.calls).toEqual([["add_instance", { widget: "clock" }]]);
+});
+
+test("the switch on the page of a widget keeps the page and the focus", async () => {
+  const { user } = await backend(withWidgets(["a"]));
+  const box = await screen.findByRole<HTMLInputElement>("switch", { name: "Show on the taskbar" });
+  await user.click(box);
+  await waitFor(() => expect(available().getByRole("switch", { name: CLOCK })).toBeTruthy());
+  expect(editor("Clock")).toBeTruthy();
+  expect(document.activeElement).toBe(box);
+  expect(box.checked).toBe(false);
+});
+
+test("a widget goes with its settings after a question", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await row(/^Remove$/));
+  expect(screen.getByText("Remove Clock and its settings?")).toBeTruthy();
+  expect(saved.calls).toEqual([]);
+  await user.click(await row(/^Remove$/));
+  await waitFor(() => expect(saved.calls).toEqual([["remove_instance", { id: "a" }]]));
+});
+
+test("a missing folder can be removed", async () => {
+  const start = withWidgets([]);
+  start.widgets = [];
+  start.missingLocal = [{ id: "mine", folder: "C:\\mine" }];
+  const { user, saved } = await backend(start);
+  await user.click(available().getByRole("button", { name: /mine.*Its folder is missing/ }));
+  await user.click(await row(/^Remove widget$/));
+  expect(saved.calls).toEqual([]);
+  await user.click(await row(/^Remove widget$/));
+  await waitFor(() => expect(saved.calls).toEqual([["remove_widget", { id: "mine" }]]));
+  await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
+});
+
+test("switching off a member of a group opens that widget", async () => {
+  const start = twoWidgets();
+  start.instances.push({ ...start.instances[1], id: "c" });
+  start.groups = [{ id: "g", members: ["a", "b", "c"], interval: 8 }];
+  start.order = ["g"];
+  const { user } = await backend(start);
+  await user.click(onTaskbar().getByRole("button", { name: /^Group of 3/ }));
+  await user.click(rowSwitch());
+  await waitFor(() => expect(available().getByRole("switch", { name: CLOCK })).toBeTruthy());
+  expect(onTaskbar().queryByRole("switch", { name: CLOCK })).toBeNull();
+  expect(onTaskbar().getByRole("button", { name: /^Group of 2/ })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(rowSwitch()));
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("moving a widget sends only what is on the taskbar", async () => {
+  const start = twoWidgets();
+  start.instances.push({ ...start.instances[0], id: "off", hidden: true });
+  start.order = ["a", "off", "b"];
+  const { user, saved } = await backend(start);
+  await user.click(await row(/^Move Clock down$/));
+  await waitFor(() => expect(saved.calls).toEqual([["set_order", { order: ["b", "a"] }]]));
+});
+
+test("a double click on Add another adds one copy", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await row(/^Add another$/));
+  await waitFor(() => expect(editor("Clock 2")).toBeTruthy());
+  // The second click lands on the button of the new page.
+  (await row(/^Add another$/)).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  await new Promise((done) => setTimeout(done));
+  expect(saved.calls).toHaveLength(1);
+});
+
+test("the second click of a double click leaves the next row alone", async () => {
+  const { saved } = await backend(twoWidgets());
+  rowSwitch().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }));
+  await new Promise((done) => setTimeout(done));
+  expect(saved.calls).toEqual([]);
+  expect(rowSwitch().checked).toBe(true);
+});
+
+test("a widget on the taskbar says that its folder is missing", async () => {
+  const start = withWidgets(["a"]);
+  start.widgets = [];
+  start.instances[0].status = { state: "error", text: null, message: "This widget is not installed" };
+  start.missingLocal = [{ id: "clock", folder: "C:\\clock" }];
+  await backend(start);
+  expect(onTaskbar().getByText("Its folder is missing")).toBeTruthy();
+});
+
+test("a wrong setting that is left behind is told on the next page", async () => {
+  const { user } = await backend(withWidgets(["a"]));
+  await user.click(gear());
+  const field = screen.getByLabelText("Extra space at the edge");
+  await user.clear(field);
+  await user.type(field, "9999");
+  await user.click(onTaskbar().getByRole("button", { name: /^Clock/ }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Extra space at the edge was not saved. Use a whole number from 0 to 2000",
+  );
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("a setting that fails after its page is gone still says so", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(gear());
+  saved.fail = "set_side";
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  saved.gate = held;
+  await user.selectOptions(screen.getByLabelText("Position on the taskbar"), "left");
+  await user.click(onTaskbar().getByRole("button", { name: /^Clock/ }));
+  release();
+  expect((await screen.findByRole("alert")).textContent).toBe("Position on the taskbar was not saved. Disk full");
+});
+
+test("a save that waits goes to its own widget after the page changes", async () => {
+  const start = twoWidgets();
+  const text = { key: "city", label: "City", kind: "text" as const, default: null, options: [], required: false };
+  start.widgets[0].settings = [text, { ...text, key: "note", label: "Note" }];
+  start.widgets[1].settings = [text];
+  const { user, saved } = await backend(start);
+  saved.slow = "update_settings";
+  await user.type(await screen.findByLabelText("City"), "Oslo");
+  await user.type(screen.getByLabelText("Note"), "Work");
+  await user.click(onTaskbar().getByRole("button", { name: /^Weather/ }));
+  saved.slow = "";
+  saved.finish();
+  const saves = () => saved.calls.filter(([cmd]) => cmd === "update_settings");
+  await waitFor(() => expect(saves()).toHaveLength(2));
+  expect(saves().map(([, args]) => args.id)).toEqual(["a", "a"]);
+  expect((saves()[1][1].settings as Args).note).toBe("Work");
+});
+
+test("a change to a group that waits goes to that group after the page changes", async () => {
+  const start = withWidgets(["a", "b", "c", "d"]);
+  start.groups = [
+    { id: "g1", members: ["a", "b"], interval: 8 },
+    { id: "g2", members: ["c", "d"], interval: 8 },
+  ];
+  start.order = ["g1", "g2"];
+  const { user, saved } = await backend(start);
+  const groups = () => onTaskbar().getAllByRole("button", { name: /^Group of 2/ });
+  await user.click(groups()[0]);
+  saved.slow = "update_group";
+  await user.click(within(screen.getByRole("main")).getByRole("button", { name: "Move Clock down" }));
+  const interval = screen.getByLabelText("Rotate every");
+  await user.clear(interval);
+  await user.type(interval, "20");
+  await user.click(groups()[1]);
+  saved.slow = "";
+  saved.finish();
+  const sent = () => saved.calls.filter(([cmd]) => cmd === "update_group");
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent().map(([, args]) => args.id)).toEqual(["g1", "g1"]);
+});
+
+const PICK = "plugin:dialog|open";
+const loadFolder = () => row(/^Load from folder\.\.\.$/);
+
+test("Load from folder opens the picker at once", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await loadFolder());
+  await waitFor(() => expect(saved.calls).toEqual([[PICK, {}]]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("cancelling the picker changes nothing", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await loadFolder());
+  await new Promise((done) => setTimeout(done));
+  expect(saved.calls).toEqual([[PICK, {}]]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("a folder is installed after approval", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog", { name: "Load from folder" }));
+  expect(dialog.getByText("example.com")).toBeTruthy();
+  expect(saved.calls.map(([cmd]) => cmd)).toEqual([PICK, "inspect_folder"]);
+  await user.click(dialog.getByRole("button", { name: "Install" }));
+  await waitFor(() => expect(editor("Mine")).toBeTruthy());
+  expect(saved.calls.at(-1)).toEqual([
+    "install_local",
+    { path: "C:\\mine", permissions: { network: ["example.com"] }, replace: false },
+  ]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("Cancel in the review installs nothing", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog"));
+  await user.click(dialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(saved.calls.map(([cmd]) => cmd)).toEqual([PICK, "inspect_folder"]);
+  // And it can be opened again.
+  await user.click(await loadFolder());
+  await screen.findByRole("dialog");
+});
+
+test("a folder with errors cannot be installed", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  saved.report = { ...REPORT, errors: ["widget.js is missing"] };
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByRole("alert").textContent).toContain("widget.js is missing");
+  expect(dialog.queryByRole("button", { name: /Install/ })).toBeNull();
+  await user.click(dialog.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test.each([
+  [PICK, "Cannot open the folder picker"],
+  ["inspect_folder", "Disk full"],
+])("a failed %s shows above the page", async (cmd, message) => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  saved.fail = cmd;
+  await user.click(await loadFolder());
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  expect(editor("Clock")).toBeTruthy();
 });
