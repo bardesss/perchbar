@@ -8,10 +8,28 @@ export interface PermissionLine {
   items: string[];
 }
 
-/** The websites asked for, or one line saying there is no access. */
-export function permissionLines(p: Permissions): PermissionLine[] {
-  if (p.network.length > 0) return [{ lead: "This widget will contact:", items: p.network }];
-  return [{ lead: "No network, file or data access", items: [] }];
+const MEDIA = "This widget can see what is playing on this PC, and control it when you click its buttons.";
+
+/**
+ * What `added` lets a widget do, or one line saying there is no access.
+ * `all` is everything the widget asks for, also what was approved before: a
+ * website and what is playing are a risk together, whichever came first.
+ */
+export function permissionLines(added: Permissions, all: Permissions = added): PermissionLine[] {
+  const lines: PermissionLine[] = [];
+  if (added.network.length > 0) lines.push({ lead: "This widget will contact:", items: added.network });
+  if (added.media) lines.push({ lead: MEDIA, items: [] });
+  if (lines.length === 0) return [{ lead: "No network, file or data access", items: [] }];
+  if (all.media && all.network.length > 0) {
+    // Websites from an earlier review are not in the lines above.
+    const unseen = added.media && added.network.length < all.network.length;
+    lines.push(
+      unseen
+        ? { lead: "It could send what you play to:", items: all.network }
+        : { lead: "It could send what you play to these websites.", items: [] },
+    );
+  }
+  return lines;
 }
 
 /**
