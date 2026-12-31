@@ -705,8 +705,10 @@ pub fn apply_tint(b: &mut Bitmap, tint: [u8; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
     impl ImageCache {
         /// `get`, waiting for the worker if the icon is not ready yet.
@@ -805,6 +807,7 @@ mod tests {
             .args(["/C", "mklink", "/J"])
             .arg(widget.join("link"))
             .arg(&outside)
+            .creation_flags(CREATE_NO_WINDOW.0)
             .output()
             .unwrap();
         assert!(status.status.success(), "mklink /J failed: {status:?}");

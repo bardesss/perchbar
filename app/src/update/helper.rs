@@ -115,7 +115,6 @@ pub fn launch(copy: &Path, exe: &Path) -> io::Result<Child> {
         .arg(FLAG)
         .arg(std::process::id().to_string())
         .arg(exe)
-        .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
 }
 
@@ -133,6 +132,7 @@ fn quiet_command(exe: &Path, folder: &Path) -> Command {
     let mut command = Command::new(exe);
     command
         .current_dir(folder)
+        .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -476,6 +476,7 @@ mod tests {
                 "127.0.0.1",
             ])
             .current_dir(system32(""))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -499,6 +500,7 @@ mod tests {
     /// The id of a process that ended, and left nothing behind.
     fn gone() -> u32 {
         let mut child = Command::new(system32("hostname.exe"))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -584,6 +586,7 @@ mod tests {
         let mut old = Command::new(system32("cmd.exe"))
             .args(["/d", "/c", "ping.exe", "-n", "3", "127.0.0.1"])
             .current_dir(system32(""))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -595,7 +598,12 @@ mod tests {
         // As for WebView2, which Perchbar started before the helper.
         assert!(!installer_runs(old.id(), u64::MAX));
         old.wait().unwrap();
-        assert!(!installer_runs(old.id(), 0));
+        // The console without a window ends a moment after cmd.exe.
+        let begin = Instant::now();
+        while installer_runs(old.id(), 0) {
+            assert!(begin.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(POLL);
+        }
     }
 
     fn hold(mutex: PCWSTR) -> Owned<HANDLE> {
