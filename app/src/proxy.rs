@@ -496,7 +496,7 @@ pub(crate) mod testing {
     use super::*;
     use std::net::SocketAddr;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
     impl Proxies {
         pub fn fixed(servers: &str, exceptions: &str) -> Proxies {
@@ -850,10 +850,15 @@ pub(crate) mod testing {
         }
     }
 
-    /// A local address where nothing listens.
+    /// A local address where nothing listens. The port stays taken until the
+    /// tests end: Windows could give a free one to another program, or to the
+    /// very connection that a test makes to it.
     pub async fn closed_port() -> SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap()
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        std::mem::forget(socket);
+        addr
     }
 }
 
