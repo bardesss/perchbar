@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "current-weather",
+  "name": "Weather",
+  "description": "The weather now in a place you choose. Weather data by Open-Meteo.com.",
+  "author": "Perchbar",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 1800,
+  "settings": [
+    {
+      "key": "place",
+      "label": "Place",
+      "kind": "location",
+      "required": true
+    },
+    {
+      "key": "unit",
+      "label": "Temperature in",
+      "kind": "select",
+      "options": ["°C", "°F"],
+      "default": "°C"
+    }
+  ],
+  "permissions": {
+    "network": ["geocoding-api.open-meteo.com", "api.open-meteo.com"]
+  }
+}

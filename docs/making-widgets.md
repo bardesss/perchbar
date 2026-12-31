@@ -188,7 +188,7 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 | `stack` | `top` and `bottom`, each one block | Two blocks above each other |
 
 - **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
-- **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain` and `bitcoin`. Any other name shows a dot.
+- **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. Any other name shows a dot.
 - **Your own icon:** put an SVG or PNG file in the widget folder and use `{ "type": "icon", "src": "logo.svg" }`. With `"tint": true` the whole icon gets the block's color. Text inside an SVG is not drawn, so turn it into shapes first.
 
 To show several things in turn, return `frames`. Each frame has its own `blocks` and `tooltip`, and `rotate` is the whole number of seconds per frame (6 by default, at least 2):

@@ -87,7 +87,7 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
     let ok = |blocks: Vec<Block>| SlotState::Ok(out(vec![blocks]));
     let gallery: Vec<Block> = [
         "bitcoin", "clock", "globe", "up", "down", "warning", "battery", "music", "mail", "sun",
-        "cloud", "rain", "unknown",
+        "cloud", "rain", "moon", "snow", "storm", "fog", "unknown",
     ]
     .iter()
     .map(|n| icon(n, Color::Default))
