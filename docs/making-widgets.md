@@ -226,7 +226,7 @@ These need Perchbar 0.6.0 or newer:
 
 ### What you can use
 
-**`fetch(url, options)`** gets something from a website. `options` can have `method`, `headers` and `body` (text). The answer has `ok`, `status`, `headers` (an object with lowercase names), `text()` and `json()`. When there is no connection, `fetch` throws an error. For example, with a setting `apiKey` of kind `secret`:
+**`fetch(url, options)`** gets something from a website. `options` can have `method`, `headers` and `body` (text). The answer has `ok`, `status`, `headers` (an object with lowercase names), `text()` and `json()`. When there is no connection, `fetch` throws an error. If a proxy is set in Windows, `fetch` uses it by itself. For example, with a setting `apiKey` of kind `secret`:
 
 ```js
 if (!settings.apiKey) throw new Error("Fill in the API key in the settings");

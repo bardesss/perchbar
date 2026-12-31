@@ -13,6 +13,7 @@ pub mod notify;
 pub mod package;
 pub mod paths;
 pub mod prefs;
+pub mod proxy;
 pub mod sandbox;
 pub mod scheduler;
 pub mod secrets;
