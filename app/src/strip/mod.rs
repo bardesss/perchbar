@@ -1,10 +1,12 @@
 //! The taskbar strip: model, layout, rendering and the window that shows it.
 
+pub mod covers;
 mod flyout;
 pub mod icons;
 pub mod image;
 pub mod layout;
 pub mod model;
+pub mod motion;
 pub mod placement;
 pub mod render;
 pub mod theme;
@@ -66,6 +68,8 @@ pub(crate) struct RenderKey {
     pub groups: Vec<(String, usize)>,
     /// Sorted (instance id, shown frame).
     pub frames: Vec<(String, usize)>,
+    /// (instance id, pixels) of what moves by itself, see [`motion::Moment`].
+    pub moving: Vec<(String, Vec<i32>)>,
     pub hover: Option<String>,
     pub dark: bool,
     pub dpi: u32,

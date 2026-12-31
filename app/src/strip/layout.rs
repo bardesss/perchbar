@@ -32,6 +32,7 @@ pub const COLUMN_DOTS_DIP: f32 = 6.0;
 pub const COLUMN_PLUS_N_DIP: f32 = 24.0;
 pub const ICON_DIP: f32 = 16.0;
 pub const RING_DIP: f32 = 16.0;
+pub const IMAGE_DIP: f32 = 32.0;
 pub const DEFAULT_BAR_WIDTH_DIP: f32 = 32.0;
 pub const BAR_HEIGHT_DIP: f32 = 4.0;
 pub const SPARK_WIDTH_DIP: f32 = 32.0;
@@ -139,16 +140,18 @@ pub struct RotationState {
     pub paused_slot: Option<String>,
     group_at: HashMap<String, Instant>,
     frame_at: HashMap<String, Instant>,
+    /// Instance id to the `key` of the output it last showed.
+    keys: HashMap<String, Option<String>>,
 }
 
-/// Returns true when `secs` have passed since the key's last advance, and
+/// Returns true when `period` has passed since the key's last advance, and
 /// restarts the timer. A paused key never fires and keeps its timer fresh so
 /// it does not jump the moment the pause ends.
 fn due(
     at: &mut HashMap<String, Instant>,
     key: &str,
     now: Instant,
-    secs: u32,
+    period: Duration,
     paused: bool,
 ) -> bool {
     if paused {
@@ -161,7 +164,7 @@ fn due(
             false
         }
         Some(&t) => {
-            if now.saturating_duration_since(t) >= Duration::from_secs(u64::from(secs)) {
+            if now.saturating_duration_since(t) >= period {
                 at.insert(key.to_string(), now);
                 true
             } else {
@@ -171,15 +174,25 @@ fn due(
     }
 }
 
+/// How long a frame shows, apart from the time its text needs to slide past.
+fn frame_period(out: &Output) -> Duration {
+    let secs = out.rotate.unwrap_or(DEFAULT_ROTATE_SECS).max(1);
+    Duration::from_secs(u64::from(secs))
+}
+
+/// When the long text in the shown frame of an instance has slid past. The
+/// next frame waits for that. `None` when nothing slides.
+pub type SlideEnd<'a> = dyn Fn(&str, &Frame) -> Option<Instant> + 'a;
+
 impl RotationState {
-    pub fn tick(&mut self, model: &StripModel, now: Instant) {
+    pub fn tick(&mut self, model: &StripModel, now: Instant, slide: &SlideEnd) {
         for slot in &model.slots {
             let paused = self.paused_slot.as_deref() == Some(slot.id.as_str());
             match &slot.kind {
                 SlotKind::Single {
                     instance_id, state, ..
                 } => {
-                    self.tick_frames(instance_id, state_output(state), now, paused);
+                    self.tick_frames(instance_id, state_output(state), now, paused, slide);
                 }
                 SlotKind::Group { interval, members } => {
                     let n = members.len();
@@ -193,7 +206,7 @@ impl RotationState {
                             &mut self.group_at,
                             &slot.id,
                             now,
-                            (*interval).max(1),
+                            Duration::from_secs(u64::from((*interval).max(1))),
                             paused,
                         )
                     {
@@ -201,7 +214,7 @@ impl RotationState {
                     }
                     self.group_index.insert(slot.id.clone(), idx);
                     let m = &members[idx];
-                    self.tick_frames(&m.instance_id, state_output(&m.state), now, paused);
+                    self.tick_frames(&m.instance_id, state_output(&m.state), now, paused, slide);
                 }
             }
         }
@@ -248,35 +261,39 @@ impl RotationState {
     /// last advance plus its period, as of the last `tick`. `None` when
     /// nothing rotates. Arming one timer for this instant lets an 8 s group
     /// next to a 6 s clock rotate at 8 s, not at the clock's 12 s tick.
-    pub fn next_due(&self, model: &StripModel) -> Option<Instant> {
+    pub fn next_due(&self, model: &StripModel, slide: &SlideEnd) -> Option<Instant> {
         let mut due: Option<Instant> = None;
-        let mut note = |at: Option<&Instant>, secs: u32| {
+        let mut note = |at: Option<&Instant>, period: Duration, slide: Option<Instant>| {
             if let Some(t) = at {
-                let d = *t + Duration::from_secs(u64::from(secs.max(1)));
+                let d = (*t + period).max(slide.unwrap_or(*t));
                 due = Some(due.map_or(d, |cur| cur.min(d)));
             }
         };
-        let frames_secs = |out: Option<&Output>| {
-            out.filter(|o| o.frames.len() > 1)
-                .map(|o| o.rotate.unwrap_or(DEFAULT_ROTATE_SECS))
+        let frame_times = |id: &str, out: Option<&Output>| {
+            let out = out.filter(|o| o.frames.len() > 1)?;
+            let index = self.frame_index.get(id).copied().unwrap_or(0) % out.frames.len();
+            Some((frame_period(out), slide(id, &out.frames[index])))
         };
         for slot in &model.slots {
             match &slot.kind {
                 SlotKind::Single {
                     instance_id, state, ..
                 } => {
-                    if let Some(secs) = frames_secs(state_output(state)) {
-                        note(self.frame_at.get(instance_id), secs);
+                    if let Some((period, slide)) = frame_times(instance_id, state_output(state)) {
+                        note(self.frame_at.get(instance_id), period, slide);
                     }
                 }
                 SlotKind::Group { interval, members } if !members.is_empty() => {
                     if members.len() > 1 {
-                        note(self.group_at.get(&slot.id), *interval);
+                        let period = Duration::from_secs(u64::from((*interval).max(1)));
+                        note(self.group_at.get(&slot.id), period, None);
                     }
                     let idx = self.group_index.get(&slot.id).copied().unwrap_or(0) % members.len();
                     let m = &members[idx];
-                    if let Some(secs) = frames_secs(state_output(&m.state)) {
-                        note(self.frame_at.get(&m.instance_id), secs);
+                    if let Some((period, slide)) =
+                        frame_times(&m.instance_id, state_output(&m.state))
+                    {
+                        note(self.frame_at.get(&m.instance_id), period, slide);
                     }
                 }
                 SlotKind::Group { .. } => {}
@@ -285,18 +302,33 @@ impl RotationState {
         due
     }
 
-    fn tick_frames(&mut self, id: &str, out: Option<&Output>, now: Instant, paused: bool) {
-        let n = out.map_or(0, |o| o.frames.len());
-        if n < 2 {
-            self.frame_index.remove(id);
-            return;
+    fn tick_frames(
+        &mut self,
+        id: &str,
+        out: Option<&Output>,
+        now: Instant,
+        paused: bool,
+        slide: &SlideEnd,
+    ) {
+        if let Some(o) = out {
+            let last = self.keys.insert(id.to_string(), o.key.clone());
+            if last.is_some_and(|k| k != o.key) {
+                self.frame_index.remove(id);
+                self.frame_at.insert(id.to_string(), now);
+            }
         }
-        let secs = out
-            .and_then(|o| o.rotate)
-            .unwrap_or(DEFAULT_ROTATE_SECS)
-            .max(1);
+        let Some(out) = out.filter(|o| o.frames.len() > 1) else {
+            self.frame_index.remove(id);
+            self.frame_at.remove(id);
+            return;
+        };
+        let n = out.frames.len();
         let mut idx = self.frame_index.get(id).copied().unwrap_or(0) % n;
-        if due(&mut self.frame_at, id, now, secs, paused) {
+        let period = match slide(id, &out.frames[idx]) {
+            Some(end) if end > now => Duration::MAX,
+            _ => frame_period(out),
+        };
+        if due(&mut self.frame_at, id, now, period, paused) {
             idx = (idx + 1) % n;
         }
         self.frame_index.insert(id.to_string(), idx);
@@ -320,11 +352,12 @@ impl RotationState {
         self.frame_index
             .retain(|k, _| instances.contains(&k.as_str()));
         self.frame_at.retain(|k, _| instances.contains(&k.as_str()));
+        self.keys.retain(|k, _| instances.contains(&k.as_str()));
     }
 }
 
 /// The output a state can show: `Ok`, `Stale`, or an error's leftover output.
-fn state_output(state: &SlotState) -> Option<&Output> {
+pub(crate) fn state_output(state: &SlotState) -> Option<&Output> {
     let out = match state {
         SlotState::Loading => None,
         SlotState::Ok(o) | SlotState::Stale(o) => Some(o),
@@ -335,9 +368,11 @@ fn state_output(state: &SlotState) -> Option<&Output> {
 
 pub(crate) fn block_width(b: &Block, m: &dyn Measure) -> f32 {
     match b {
+        Block::Text { width: Some(w), .. } => *w as f32,
         Block::Text { value, size, .. } => m.text_width(value, *size),
         Block::Icon { .. } => ICON_DIP,
         Block::Bar { width, .. } => width.map_or(DEFAULT_BAR_WIDTH_DIP, |w| w as f32),
+        Block::Image { .. } => IMAGE_DIP,
         Block::Ring { .. } => RING_DIP,
         Block::Spark { .. } => SPARK_WIDTH_DIP,
         Block::Stack { top, bottom } => block_width(top, m).max(block_width(bottom, m)),
@@ -390,13 +425,18 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
         .map(|mut block| {
             let wide = block_width(&block, m) > max;
             match &mut block {
+                Block::Text { width: Some(w), .. } if wide => *w = max as u32,
                 Block::Text { size, .. } if wide => *size = TextSize::Small,
                 Block::Bar { width, .. } if wide => *width = Some(max as u32),
                 _ => {}
             }
+            let height = match block {
+                Block::Image { .. } => IMAGE_DIP.min(max),
+                _ => line_height(&block),
+            };
             Line {
                 width: block_width(&block, m).min(max),
-                height: line_height(&block),
+                height,
                 block,
             }
         })
@@ -404,8 +444,16 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
 }
 
 /// Splits text between words when it does not fit in `max` even when small.
+/// Text with a width of its own stays on one line.
 fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
-    let Block::Text { value, color, size } = b else {
+    let Block::Text {
+        value,
+        color,
+        size,
+        width: None,
+        ..
+    } = b
+    else {
         return vec![b.clone()];
     };
     let fits = |s: &str| m.text_width(s, TextSize::Small) <= max;
@@ -427,6 +475,8 @@ fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
         value,
         color: *color,
         size: *size,
+        width: None,
+        scroll: false,
     };
     parts.into_iter().map(text).collect()
 }
@@ -439,6 +489,7 @@ fn line_height(b: &Block) -> f32 {
         },
         Block::Icon { .. } => ICON_DIP,
         Block::Bar { .. } => 2.0 * BAR_HEIGHT_DIP,
+        Block::Image { .. } => IMAGE_DIP,
         Block::Ring { .. } => RING_DIP,
         Block::Spark { .. } => SPARK_HEIGHT_DIP,
         Block::Stack { top, bottom } => line_height(top) + LINE_GAP_DIP + line_height(bottom),
@@ -776,6 +827,8 @@ mod tests {
             value: s.into(),
             color: Color::Default,
             size: TextSize::Normal,
+            width: None,
+            scroll: false,
         }
     }
 
@@ -783,6 +836,7 @@ mod tests {
         Frame {
             blocks,
             tooltip: None,
+            key: None,
         }
     }
 
@@ -790,7 +844,12 @@ mod tests {
         Output {
             frames: texts.iter().map(|t| frame(vec![text(t)])).collect(),
             rotate: None,
+            key: None,
         }
+    }
+
+    fn no_slide(_: &str, _: &Frame) -> Option<Instant> {
+        None
     }
 
     fn dir() -> Arc<PathBuf> {
@@ -828,6 +887,7 @@ mod tests {
         StripModel {
             slots,
             generation: 1,
+            ran_at: Default::default(),
         }
     }
 
@@ -893,6 +953,7 @@ mod tests {
         SlotState::Ok(Output {
             frames,
             rotate: None,
+            key: None,
         })
     }
 
@@ -906,6 +967,7 @@ mod tests {
             value: 0.5,
             color: Color::Default,
             width: Some(100),
+            per_second: 0.0,
         };
         let f = frame(vec![icon(), stack, bar]);
         let l = lines(&f, 48.0, &Fake);
@@ -934,6 +996,51 @@ mod tests {
         // Three lines at most; the last one is cut off.
         let long = shown("aaaaaaaa bbbbbbbb cccccccc dddddddd");
         assert_eq!(long, ["aaaaaaaa", "bbbbbbbb", "cccccccc dddddddd"]);
+    }
+
+    fn wide_text(s: &str, width: u32) -> Block {
+        Block::Text {
+            value: s.into(),
+            color: Color::Default,
+            size: TextSize::Normal,
+            width: Some(width),
+            scroll: false,
+        }
+    }
+
+    #[test]
+    fn text_with_a_width_is_that_wide() {
+        assert_eq!(block_width(&wide_text("ab", 90), &Fake), 90.0);
+        assert_eq!(block_width(&wide_text(&"ab ".repeat(20), 90), &Fake), 90.0);
+    }
+
+    #[test]
+    fn text_with_a_width_stays_on_one_line_in_a_column() {
+        let f = frame(vec![wide_text("a long title that does not fit", 90)]);
+        let l = lines(&f, 48.0, &Fake);
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].width, l[0].height), (44.0, 16.0));
+        assert!(matches!(
+            l[0].block,
+            Block::Text {
+                size: TextSize::Normal,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_image_is_32_wide_and_high() {
+        let image = Block::Image { src: None };
+        assert_eq!(block_width(&image, &Fake), 32.0);
+        assert_eq!(line_height(&image), 32.0);
+        let f = frame(vec![image]);
+        let size = |column| {
+            let l = lines(&f, column, &Fake);
+            (l[0].width, l[0].height)
+        };
+        assert_eq!(size(48.0), (32.0, 32.0));
+        assert_eq!(size(30.0), (26.0, 26.0));
     }
 
     #[test]
@@ -974,6 +1081,7 @@ mod tests {
                 value: 0.5,
                 color: Color::Default,
                 width: None,
+                per_second: 0.0,
             },
             Block::Stack {
                 top: Box::new(text("ab")),
@@ -983,6 +1091,7 @@ mod tests {
         let o = Output {
             frames: vec![f],
             rotate: None,
+            key: None,
         };
         // 16 + 32 + 28 (widest of stack) + 2 gaps of 4 + padding 8.
         let l = run(&model(vec![single("a", SlotState::Ok(o), None)]), 500.0);
@@ -1154,23 +1263,23 @@ mod tests {
                 .instance_id
         };
 
-        rot.tick(&m, t0);
+        rot.tick(&m, t0, &no_slide);
         assert_eq!(shown(&rot), "a");
-        rot.tick(&m, secs(4));
+        rot.tick(&m, secs(4), &no_slide);
         assert_eq!(shown(&rot), "a");
-        rot.tick(&m, secs(5));
+        rot.tick(&m, secs(5), &no_slide);
         assert_eq!(shown(&rot), "b");
 
         rot.paused_slot = Some("g".into());
-        rot.tick(&m, secs(10));
-        rot.tick(&m, secs(20));
+        rot.tick(&m, secs(10), &no_slide);
+        rot.tick(&m, secs(20), &no_slide);
         assert_eq!(shown(&rot), "b");
 
         // The timer restarts on unpause instead of firing at once.
         rot.paused_slot = None;
-        rot.tick(&m, secs(21));
+        rot.tick(&m, secs(21), &no_slide);
         assert_eq!(shown(&rot), "b");
-        rot.tick(&m, secs(25));
+        rot.tick(&m, secs(25), &no_slide);
         assert_eq!(shown(&rot), "a");
     }
 
@@ -1186,14 +1295,147 @@ mod tests {
         ]);
         let mut rot = RotationState::default();
         let t0 = Instant::now();
-        rot.tick(&m, t0);
-        rot.tick(&m, t0 + Duration::from_secs(2));
+        rot.tick(&m, t0, &no_slide);
+        rot.tick(&m, t0 + Duration::from_secs(2), &no_slide);
         assert_eq!(rot.frame_index["fast"], 1);
         assert_eq!(rot.frame_index["slow"], 0);
-        rot.tick(&m, t0 + Duration::from_secs(6));
+        rot.tick(&m, t0 + Duration::from_secs(6), &no_slide);
         assert_eq!(rot.frame_index["slow"], 1);
         let l = layout(&m, &rot, &metrics(500.0), &Fake);
         assert_eq!(l.items[0].frame.as_ref().unwrap().frame_index, 1);
+    }
+
+    /// A slot with two frames and a `key`, 6 s per frame.
+    fn keyed(texts: [&str; 2], key: &str) -> Output {
+        Output {
+            rotate: Some(6),
+            key: Some(key.into()),
+            ..out(&texts)
+        }
+    }
+
+    fn keyed_model(state: SlotState) -> StripModel {
+        model(vec![single("s", state, None)])
+    }
+
+    /// `keyed` with key `a`, showing its second frame at the returned time.
+    fn on_the_second_frame() -> (RotationState, Instant) {
+        let m = keyed_model(SlotState::Ok(keyed(["title", "artist"], "a")));
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        rot.tick(&m, t0, &no_slide);
+        let t = t0 + Duration::from_secs(6);
+        rot.tick(&m, t, &no_slide);
+        assert_eq!(rot.frame_index["s"], 1);
+        (rot, t)
+    }
+
+    #[test]
+    fn a_new_key_starts_at_the_first_frame() {
+        let (mut rot, t) = on_the_second_frame();
+        let m = keyed_model(SlotState::Ok(keyed(["other", "artist"], "b")));
+        rot.tick(&m, t + Duration::from_secs(4), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(9), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(10), &no_slide);
+        assert_eq!(rot.frame_index["s"], 1);
+    }
+
+    #[test]
+    fn the_same_key_keeps_the_frame() {
+        let (mut rot, t) = on_the_second_frame();
+        let m = keyed_model(SlotState::Ok(keyed(["other", "text"], "a")));
+        rot.tick(&m, t + Duration::from_secs(1), &no_slide);
+        assert_eq!(rot.frame_index["s"], 1);
+    }
+
+    #[test]
+    fn a_new_key_counts_while_the_pointer_is_over_it() {
+        let (mut rot, t) = on_the_second_frame();
+        rot.paused_slot = Some("s".into());
+        let m = keyed_model(SlotState::Ok(keyed(["other", "artist"], "b")));
+        rot.tick(&m, t + Duration::from_secs(4), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(9), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+    }
+
+    #[test]
+    fn a_failed_run_keeps_the_frame() {
+        let (mut rot, t) = on_the_second_frame();
+        let m = keyed_model(SlotState::Stale(keyed(["title", "artist"], "a")));
+        rot.tick(&m, t + Duration::from_secs(1), &no_slide);
+        assert_eq!(rot.frame_index["s"], 1);
+    }
+
+    #[test]
+    fn a_new_key_after_a_single_frame_shows_the_first_frame_for_its_whole_time() {
+        let (mut rot, t) = on_the_second_frame();
+        let one = Output {
+            key: Some("b".into()),
+            ..out(&["no artist"])
+        };
+        rot.tick(
+            &keyed_model(SlotState::Ok(one)),
+            t + Duration::from_secs(1),
+            &no_slide,
+        );
+        let m = keyed_model(SlotState::Ok(keyed(["other", "artist"], "c")));
+        rot.tick(&m, t + Duration::from_secs(60), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, t + Duration::from_secs(65), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+    }
+
+    #[test]
+    fn a_second_frame_that_comes_later_waits_its_turn() {
+        let (mut rot, t) = on_the_second_frame();
+        let one = |key: &str| Output {
+            key: Some(key.into()),
+            ..out(&["title"])
+        };
+        let m = keyed_model(SlotState::Ok(one("b")));
+        rot.tick(&m, t + Duration::from_secs(1), &no_slide);
+        let m = keyed_model(SlotState::Ok(keyed(["title", "artist"], "b")));
+        rot.tick(&m, t + Duration::from_secs(30), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+    }
+
+    #[test]
+    fn a_frame_waits_for_its_slide() {
+        let m = keyed_model(SlotState::Ok(keyed(["long", "short"], "a")));
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let slide = |id: &str, f: &Frame| {
+            assert_eq!(id, "s");
+            let long = matches!(&f.blocks[0], Block::Text { value, .. } if value == "long");
+            long.then(|| at(9))
+        };
+        rot.tick(&m, t0, &slide);
+        assert_eq!(rot.next_due(&m, &slide), Some(at(9)));
+        rot.tick(&m, at(8), &slide);
+        assert_eq!(rot.frame_index["s"], 0);
+        rot.tick(&m, at(9), &slide);
+        assert_eq!(rot.frame_index["s"], 1);
+        // The other frame keeps its normal time.
+        assert_eq!(rot.next_due(&m, &slide), Some(at(15)));
+    }
+
+    #[test]
+    fn a_group_does_not_wait_for_a_slide() {
+        let ok = |t: &str| SlotState::Ok(out(&[t, "x"]));
+        let g = group("g", 5, vec![member("a", ok("1")), member("b", ok("2"))]);
+        let m = model(vec![g]);
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        let slide = |_: &str, _: &Frame| Some(t0 + Duration::from_secs(60));
+        rot.tick(&m, t0, &slide);
+        let due = t0 + Duration::from_secs(5);
+        assert_eq!(rot.next_due(&m, &slide), Some(due));
+        rot.tick(&m, due, &slide);
+        assert_eq!(rot.group_index["g"], 1);
     }
 
     #[test]
@@ -1212,15 +1454,15 @@ mod tests {
         let mut rot = RotationState::default();
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
-        rot.tick(&m, t0);
-        assert_eq!(rot.next_due(&m), Some(at(6)));
-        rot.tick(&m, at(6));
+        rot.tick(&m, t0, &no_slide);
+        assert_eq!(rot.next_due(&m, &no_slide), Some(at(6)));
+        rot.tick(&m, at(6), &no_slide);
         assert_eq!(rot.frame_index["clock"], 1);
         // The group is due at 8 s, not at the clock's next tick (12 s).
-        assert_eq!(rot.next_due(&m), Some(at(8)));
-        rot.tick(&m, at(8));
+        assert_eq!(rot.next_due(&m, &no_slide), Some(at(8)));
+        rot.tick(&m, at(8), &no_slide);
         assert_eq!(rot.group_index["g"], 1);
-        assert_eq!(rot.next_due(&m), Some(at(12)));
+        assert_eq!(rot.next_due(&m, &no_slide), Some(at(12)));
     }
 
     #[test]
@@ -1230,8 +1472,8 @@ mod tests {
             group("solo", 5, vec![member("a", SlotState::Ok(out(&["x"])))]),
         ]);
         let mut rot = RotationState::default();
-        rot.tick(&m, Instant::now());
-        assert_eq!(rot.next_due(&m), None);
+        rot.tick(&m, Instant::now(), &no_slide);
+        assert_eq!(rot.next_due(&m, &no_slide), None);
     }
 
     #[test]
@@ -1249,8 +1491,8 @@ mod tests {
         let m = model(vec![g]);
         let mut rot = RotationState::default();
         let t0 = Instant::now();
-        rot.tick(&m, t0);
-        rot.tick(&m, t0 + Duration::from_secs(2));
+        rot.tick(&m, t0, &no_slide);
+        rot.tick(&m, t0 + Duration::from_secs(2), &no_slide);
         let l = layout(&m, &rot, &metrics(500.0), &Fake);
         let f = l.items[0].frame.as_ref().unwrap();
         assert_eq!((f.instance_id.as_str(), f.frame_index), ("m1", 1));
@@ -1267,7 +1509,7 @@ mod tests {
         let f = l.items[0].frame.as_ref().unwrap();
         assert_eq!(f.instance_id, "a");
         assert!(f.frame_index < 2);
-        rot.tick(&m, Instant::now());
+        rot.tick(&m, Instant::now(), &no_slide);
         assert_eq!(rot.group_index["g"], 0);
         assert!(rot.frame_index["a"] < 2);
     }
@@ -1353,9 +1595,11 @@ mod tests {
         let mut rot = RotationState::default();
         rot.group_index.insert("gone".into(), 1);
         rot.frame_index.insert("gone".into(), 1);
-        rot.tick(&model(vec![btc("s1")]), Instant::now());
+        rot.keys.insert("gone".into(), None);
+        rot.tick(&model(vec![btc("s1")]), Instant::now(), &no_slide);
         assert!(rot.group_index.is_empty());
         assert!(rot.frame_index.is_empty());
+        assert!(!rot.keys.contains_key("gone"));
     }
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {

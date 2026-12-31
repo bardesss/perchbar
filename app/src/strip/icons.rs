@@ -23,6 +23,11 @@ const GLYPHS: &[(&str, char)] = &[
     ("moon", '\u{E708}'),
     ("storm", '\u{E945}'),
     ("fog", '\u{EDA8}'),
+    // The filled player icons: the outlined ones are hard to read this small.
+    ("play", '\u{F5B0}'),
+    ("pause", '\u{F8AE}'),
+    ("next", '\u{F8AD}'),
+    ("previous", '\u{F8AC}'),
 ];
 
 pub fn codepoint(name: &str) -> Option<char> {
@@ -58,6 +63,14 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn player_icons_resolve() {
+        assert_eq!(codepoint("play"), Some('\u{F5B0}'));
+        assert_eq!(codepoint("pause"), Some('\u{F8AE}'));
+        assert_eq!(codepoint("next"), Some('\u{F8AD}'));
+        assert_eq!(codepoint("previous"), Some('\u{F8AC}'));
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! What the taskbar strip shows: one slot per top-level instance or group.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::display::Output;
 
@@ -56,6 +58,9 @@ pub struct Slot {
 pub struct StripModel {
     /// Left to right.
     pub slots: Vec<Slot>,
-    /// Bumped each time `slots` changes.
+    /// Bumped each time `slots` or `ran_at` changes.
     pub generation: u64,
+    /// When the last good run ended, for instances whose output has a moving
+    /// bar.
+    pub ran_at: HashMap<String, Instant>,
 }

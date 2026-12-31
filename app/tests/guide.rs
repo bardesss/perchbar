@@ -158,7 +158,7 @@ fn return_values_in_the_guide_are_valid() {
         .filter_map(|b| serde_json::from_str::<Value>(b).ok())
         .filter(|v| v.get("blocks").is_some() || v.get("frames").is_some())
         .collect();
-    assert_eq!(returned.len(), 2);
+    assert_eq!(returned.len(), 3);
     for v in returned {
         display::parse(v).unwrap();
     }
@@ -188,4 +188,20 @@ fn guide_names_every_manifest_field_and_setting_kind() {
         );
     }
     assert_eq!(schema["properties"]["formatVersion"], json!({ "const": 1 }));
+}
+
+#[test]
+fn the_guide_names_the_drawing_fields() {
+    let guide = read("docs/making-widgets.md");
+    for name in [
+        "perSecond",
+        "scroll",
+        "key",
+        "play",
+        "pause",
+        "next",
+        "previous",
+    ] {
+        assert!(guide.contains(&format!("`{name}`")), "{name} is missing");
+    }
 }
