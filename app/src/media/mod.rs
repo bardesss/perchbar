@@ -1,0 +1,60 @@
+//! What is playing on this PC, for widgets with the `media` permission.
+//!
+//! Titles, artists, albums and covers are private: nothing in here writes
+//! them to the log, and the types that hold them have no `Debug`.
+
+mod changes;
+
+use std::time::Instant;
+
+pub use changes::Changes;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// One player. No `Debug`: it must not end up in a log.
+#[derive(Clone, PartialEq)]
+pub struct Session {
+    /// Stays the same while the player is open.
+    pub id: String,
+    /// The app id Windows gives.
+    pub app: String,
+    /// The name people know; empty when Windows has none.
+    pub app_name: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub status: Status,
+    /// Seconds, at `at`.
+    pub position: f64,
+    /// When Windows last updated `position`.
+    pub at: Instant,
+    /// Seconds, 0 when unknown.
+    pub duration: f64,
+    pub can_play_pause: bool,
+    pub can_next: bool,
+    pub can_previous: bool,
+    /// The id of its cover in `strip::covers`.
+    pub cover: Option<String>,
+}
+
+impl Session {
+    /// The position at `now`: it grows only while playing and stays from 0
+    /// to `duration`, when that is known.
+    pub fn position_at(&self, now: Instant) -> f64 {
+        let played = match self.status {
+            Status::Playing => now.saturating_duration_since(self.at).as_secs_f64(),
+            Status::Paused | Status::Stopped => 0.0,
+        };
+        let position = (self.position + played).max(0.0);
+        if self.duration > 0.0 {
+            position.min(self.duration)
+        } else {
+            position
+        }
+    }
+}
