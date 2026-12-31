@@ -45,7 +45,7 @@ use crate::strip::layout::{
     SPARK_HEIGHT_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
-use crate::strip::motion::Moment;
+use crate::strip::motion::{overflow, Moment, TEXT_SLACK_DIP};
 use crate::strip::theme::{resolve, Palette};
 
 pub use crate::strip::image::ImageCache;
@@ -79,8 +79,6 @@ const ICON_GLYPH_DIP: f32 = 16.0;
 const BADGE_DIP: f32 = 10.0;
 /// Corner radius of the "+N" flyout.
 const FLYOUT_RADIUS_DIP: f32 = 8.0;
-/// Slack added to a text box so rounding never triggers the ellipsis.
-const TEXT_SLACK_DIP: f32 = 0.5;
 
 /// Unbounded box for measuring.
 const MEASURE_BOX_DIP: f32 = 100_000.0;
@@ -852,11 +850,28 @@ impl Renderer {
                 color,
                 size,
                 width,
-                ..
+                scroll,
             } => {
                 let left = max_right - x;
                 let room = width.map_or(left, |w| left.min(w as f32));
-                self.draw_text(ctx, value, *size, (x, cy), room, resolve(color, pal))
+                let color = resolve(color, pal);
+                if *scroll {
+                    let over = overflow(self.text_width(value, *size), room);
+                    if let Some(p) = ctx.moment.slide(&fr.instance_id, over) {
+                        let clip = rect(x, 0.0, x + room, ctx.height);
+                        // SAFETY: inside BeginDraw; popped below.
+                        unsafe {
+                            ctx.rt
+                                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
+                        };
+                        let at = (x - p * over, cy);
+                        let drawn = self.draw_text(ctx, value, *size, at, room + over, color);
+                        // SAFETY: matches the push above.
+                        unsafe { ctx.rt.PopAxisAlignedClip() };
+                        return drawn;
+                    }
+                }
+                self.draw_text(ctx, value, *size, (x, cy), room, color)
             }
             Block::Icon {
                 name,
@@ -1102,9 +1117,11 @@ mod tests {
     use crate::display::{Block, Color, Frame, Output};
     use crate::strip::layout::{layout, px, RotationState};
     use crate::strip::model::{Slot, SlotKind, SlotState};
+    use crate::strip::motion::{slide_total, Motion};
     use crate::strip::theme;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     fn text(s: &str, width: Option<u32>, scroll: bool) -> Block {
         Block::Text {
@@ -1147,7 +1164,8 @@ mod tests {
 
     /// Now, for models in which nothing moves.
     fn still(model: &StripModel) -> Moment<'_> {
-        Moment::new(model, std::time::Instant::now())
+        static STILL: std::sync::LazyLock<Motion> = std::sync::LazyLock::new(Motion::default);
+        Moment::new(model, &STILL, Instant::now())
     }
 
     fn metrics(height_dip: f32, scale: f32) -> Metrics {
@@ -1192,6 +1210,55 @@ mod tests {
                 "scale {scale}"
             );
         }
+    }
+
+    /// Thin letters, then wide ones, so its start and end look different.
+    fn thin_then_wide() -> String {
+        "i".repeat(40) + &"W".repeat(10)
+    }
+
+    /// `model` at rest, and at the end of the slide of `thin_then_wide` in
+    /// `room` DIPs.
+    fn at_rest_and_slid(r: &mut Renderer, model: &StripModel, room: f32) -> (Bitmap, Bitmap) {
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let (m, rot) = (metrics(48.0, 1.0), RotationState::default());
+        let l = layout(model, &rot, &m, r);
+        let mut motion = Motion::new(true);
+        let t = Instant::now();
+        motion.observe(model, &rot, t);
+        let over = r.text_width(&thin_then_wide(), TextSize::Normal) - room;
+        let end = t + slide_total(over) - Duration::from_millis(500);
+        let mut at = |now| {
+            let moment = Moment::new(model, &motion, now);
+            assert_eq!(moment.slide("s1", over), (now != t).then_some(1.0));
+            r.render(&l, model, &m, &pal, None, &moment)
+                .expect("render")
+        };
+        (at(t), at(end))
+    }
+
+    #[test]
+    fn a_slid_text_shows_its_end() {
+        let mut r = Renderer::new().expect("renderer");
+        let model = blocks_model(vec![text(&thin_then_wide(), Some(60), true)]);
+        let (rest, slid) = at_rest_and_slid(&mut r, &model, 60.0);
+        assert_eq!((rest.width, slid.width), (68, 68));
+        assert_ne!(rest, slid);
+        assert!(drawn(&slid, 4, 64));
+        assert!(!drawn(&slid, 0, 4) && !drawn(&slid, 64, 68));
+    }
+
+    #[test]
+    fn a_capped_slot_still_slides_to_the_end() {
+        let mut r = Renderer::new().expect("renderer");
+        let mut model = blocks_model(vec![text(&thin_then_wide(), Some(90), true)]);
+        if let SlotKind::Single { max_width, .. } = &mut model.slots[0].kind {
+            *max_width = Some(48);
+        }
+        let (_, slid) = at_rest_and_slid(&mut r, &model, 40.0);
+        assert_eq!(slid.width, 48);
+        assert!(drawn(&slid, 41, 44));
+        assert!(!drawn(&slid, 44, 48));
     }
 
     #[test]

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use display::{Block, Color, Frame, Output, TextSize};
 use strip::layout::{layout, Metrics, RotationState};
 use strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
-use strip::motion::Moment;
+use strip::motion::{Moment, Motion};
 use strip::render::{Bitmap, Renderer};
 use strip::theme;
 
@@ -246,7 +246,9 @@ fn main() {
     let model = sample(&fixtures);
     let mut r = Renderer::new().expect("renderer");
     let mut rot = RotationState::default();
-    rot.tick(&model, std::time::Instant::now());
+    rot.tick(&model, std::time::Instant::now(), &|_, _| {
+        Default::default()
+    });
     let mut metrics = Metrics {
         vertical: false,
         height_dip: 48.0,
@@ -258,7 +260,8 @@ fn main() {
     let l = layout(&model, &rot, &metrics, &r);
     // Custom icons rasterize in the background: draw once, then wait.
     let (_, sys) = theme::current();
-    let moment = Moment::new(&model, std::time::Instant::now());
+    let motion = Motion::default();
+    let moment = Moment::new(&model, &motion, std::time::Instant::now());
     let _ = r.render(
         &l,
         &model,
