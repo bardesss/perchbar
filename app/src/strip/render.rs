@@ -275,6 +275,15 @@ impl Ctx<'_> {
         }
     }
 
+    /// Makes all of `area` catch the mouse. Windows gives a click on a fully
+    /// transparent pixel to what is behind the strip.
+    fn catch_mouse(&self, area: D2D_RECT_F) -> windows::core::Result<()> {
+        let b = self.brush(NEARLY_CLEAR)?;
+        // SAFETY: inside BeginDraw, with a brush of this target.
+        unsafe { self.rt.FillRectangle(&area, &b) };
+        Ok(())
+    }
+
     /// Fills `area` with round corners, for what the pointer is on.
     fn highlight(&self, area: D2D_RECT_F, color: [u8; 4]) -> windows::core::Result<()> {
         let b = self.brush(color)?;
@@ -620,7 +629,9 @@ impl Renderer {
                 ctx.rt
                     .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
             };
-            let r = self.draw_slot(ctx, slot, model, pointer, false);
+            let r = ctx
+                .catch_mouse(clip)
+                .and_then(|()| self.draw_slot(ctx, slot, model, pointer, false));
             // SAFETY: matches the push above.
             unsafe { ctx.rt.PopAxisAlignedClip() };
             r?;
@@ -661,7 +672,9 @@ impl Renderer {
                 ctx.rt
                     .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             }
-            let drawn = self.draw_slot(&c, &area, model, pointer, true);
+            let drawn = c
+                .catch_mouse(clip)
+                .and_then(|()| self.draw_slot(&c, &area, model, pointer, true));
             // SAFETY: matches the push and the transform above.
             unsafe {
                 ctx.rt.PopAxisAlignedClip();
@@ -684,6 +697,7 @@ impl Renderer {
         at: (f32, f32),
         size: (f32, f32),
     ) -> windows::core::Result<()> {
+        ctx.catch_mouse(rect(at.0, at.1, at.0 + size.0, at.1 + size.1))?;
         let lay = self.text_layout(text, &self.normal, size.0, size.1)?;
         // SAFETY: valid layout.
         unsafe { lay.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
@@ -717,14 +731,6 @@ impl Renderer {
             let (out, stale) = output_for(model, &f.instance_id)?;
             Some((out.frames.get(f.frame_index)?, stale, f))
         });
-        // Windows gives a click on a fully transparent pixel to what is
-        // behind the strip, so a slot with buttons has none.
-        if shown.is_some_and(|(f, ..)| f.blocks.iter().any(|b| b.button().is_some())) {
-            let b = ctx.brush(NEARLY_CLEAR)?;
-            let area = rect(left, 0.0, right, ctx.height);
-            // SAFETY: inside BeginDraw, with a brush of this target.
-            unsafe { ctx.rt.FillRectangle(&area, &b) };
-        }
         let hovered = pointer.slot == Some(slot.slot_id.as_str());
         if hovered {
             let i = HOVER_INSET_DIP;
@@ -1216,7 +1222,9 @@ impl Measure for Renderer {
 mod tests {
     use super::*;
     use crate::display::{Block, Color, Frame, Output};
-    use crate::strip::layout::{flyout_rows, layout, px, Area, ButtonMark, RotationState};
+    use crate::strip::layout::{
+        flyout_rows, layout, Area, ButtonMark, RotationState, SLOT_GAP_DIP,
+    };
     use crate::strip::model::{Slot, SlotKind, SlotState};
     use crate::strip::motion::{slide_total, Motion};
     use crate::strip::theme;
@@ -1344,31 +1352,58 @@ mod tests {
     /// Windows gives a click on a fully transparent pixel to what is behind
     /// the strip.
     #[test]
-    fn no_pixel_of_a_button_is_fully_transparent() {
+    fn slots_and_plus_n_have_no_fully_transparent_pixel() {
         let mut r = Renderer::new().expect("renderer");
         let pal = theme::palette(true, [0, 120, 212, 255]);
-        for (disabled, clickable) in [(Some(false), true), (Some(true), true), (None, false)] {
-            let block = |name| match disabled {
-                Some(d) => button(icon(name), d),
-                None => icon(name),
+        let mut model = blocks_model(vec![text("12:34", None, false), icon("next")]);
+        let first = model.slots[0].clone();
+        for id in ["s2", "s3"] {
+            model.slots.push(Slot {
+                id: id.into(),
+                ..first.clone()
+            });
+        }
+        let mut loading = first.clone();
+        if let SlotKind::Single { state, .. } = &mut loading.kind {
+            *state = SlotState::Loading;
+        }
+        model.slots.insert(1, loading);
+        let rot = RotationState::default();
+        for (vertical, scale) in [(false, 1.0_f32), (false, 1.5), (true, 1.0), (true, 1.5)] {
+            let mut m = Metrics {
+                vertical,
+                ..metrics(48.0, scale)
             };
-            let model = blocks_model(vec![block("previous"), block("next")]);
-            for (vertical, scale) in [(false, 1.0_f32), (false, 1.5), (true, 1.0), (true, 1.5)] {
-                let m = Metrics {
-                    vertical,
-                    ..metrics(48.0, scale)
+            // Too little room for the last one.
+            m.available_dip = layout(&model, &rot, &m, &r).width_dip - 1.0;
+            let l = layout(&model, &rot, &m, &r);
+            let plus = l.overflow_item.as_ref().expect("a +N");
+            assert_eq!(l.items.len(), 3);
+            let b = r
+                .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
+                .expect("render");
+            let clear = |along: i32, across: i32| {
+                let (x, y) = if vertical {
+                    (across, along)
+                } else {
+                    (along, across)
                 };
-                let l = layout(&model, &RotationState::default(), &m, &r);
-                let b = r
-                    .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
-                    .expect("render");
-                // The slot ends between two pixels.
-                let (w, h) = (b.width - 1, b.height - i32::from(vertical));
-                let clear = (0..w * h)
-                    .map(|i| (i % w, i / w))
-                    .any(|(x, y)| b.pixels[((y * b.width + x) * 4 + 3) as usize] == 0);
-                assert_eq!(!clear, clickable, "{disabled:?} {vertical} {scale}");
+                b.pixels[((y * b.width + x) * 4 + 3) as usize] == 0
+            };
+            let thick = px(48.0, scale);
+            let items = l.items.iter().map(|p| (p.x_dip, p.width_dip));
+            for (at, length) in items.chain([(plus.x_dip, plus.width_dip)]) {
+                // It starts and ends between two pixels.
+                let start = (at * scale).ceil() as i32;
+                let end = ((at + length) * scale).floor() as i32;
+                for along in start..end {
+                    let lost = (0..thick).filter(|&across| clear(along, across)).count();
+                    assert_eq!(lost, 0, "at {along}, {vertical} {scale}");
+                }
             }
+            // The space between two slots stays free.
+            let gap = l.items[0].width_dip + SLOT_GAP_DIP / 2.0;
+            assert!((0..thick).all(|across| clear(px(gap, scale), across)));
         }
     }
 
@@ -1537,8 +1572,9 @@ mod tests {
 
     /// Whether any pixel in the columns `from..to` is drawn.
     fn drawn(b: &Bitmap, from: i32, to: i32) -> bool {
-        (0..b.height)
-            .any(|y| (from..to).any(|x| b.pixels[((y * b.width + x) * 4 + 3) as usize] > 0))
+        (0..b.height).any(|y| {
+            (from..to).any(|x| b.pixels[((y * b.width + x) * 4 + 3) as usize] > NEARLY_CLEAR[3])
+        })
     }
 
     #[test]
@@ -1649,7 +1685,7 @@ mod tests {
             let left = 4 + (32 - side) / 2;
             let (right, bottom) = (left + side - 1, top + side - 1);
             for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
-                assert_eq!(at(x, y)[3], 0, "{height}: {x},{y}");
+                assert_eq!(at(x, y)[3], NEARLY_CLEAR[3], "{height}: {x},{y}");
             }
             assert_eq!(at(20, height as i32 / 2), [10, 40, 200, 255]);
             // As high as it should be, and no higher.
@@ -1657,7 +1693,7 @@ mod tests {
                 assert_eq!(at(20, y), [10, 40, 200, 255], "{height}: {y}");
             }
             for y in [top - 1, bottom + 1] {
-                assert_eq!(at(20, y)[3], 0, "{height}: {y}");
+                assert_eq!(at(20, y)[3], NEARLY_CLEAR[3], "{height}: {y}");
             }
         }
     }
@@ -1757,7 +1793,7 @@ mod tests {
         assert_eq!((b.width, b.height), (72, px(l.width_dip, 1.5)));
         // The text is drawn, and stays inside the column's padding.
         let alpha = |x: i32, y: i32| b.pixels[((y * 72 + x) * 4 + 3) as usize];
-        let drawn = |x: i32| (0..b.height).any(|y| alpha(x, y) > 0);
+        let drawn = |x: i32| (0..b.height).any(|y| alpha(x, y) > NEARLY_CLEAR[3]);
         assert!((10..60).any(drawn));
         assert!(!drawn(0) && !drawn(71));
     }
@@ -1785,7 +1821,9 @@ mod tests {
             .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
             .expect("render");
         let row = |y: usize| &b.pixels[y * 48 * 4..(y + 1) * 48 * 4];
-        let drawn = |from: usize, to: usize| (from..to).any(|y| row(y).iter().any(|&p| p > 0));
+        let drawn = |from: usize, to: usize| {
+            (from..to).any(|y| row(y).iter().any(|&p| p > NEARLY_CLEAR[3]))
+        };
         assert!(drawn(0, 24) && drawn(36, 60) && drawn(72, 96));
         assert!(!drawn(24, 36) && !drawn(60, 72));
     }
