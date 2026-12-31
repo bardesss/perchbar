@@ -35,9 +35,9 @@ If you use Notepad, choose **All files** under **Save as type**. Otherwise you g
 ### 2. Put it on the taskbar
 
 1. Click a widget on the taskbar to open the settings window.
-2. Choose **Add widget**, then **Load from folder...**, and pick your folder.
+2. Choose **Load from folder...** and pick your folder.
 3. Perchbar shows what the widget asks for. Choose **Install**.
-4. Your widget is now in the list. Click it to put it on the taskbar.
+4. Your widget is now under **Available widgets**. Switch it on to put it on the taskbar.
 
 After a moment the taskbar says "Hello".
 
