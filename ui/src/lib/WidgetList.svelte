@@ -45,6 +45,8 @@
   let drop: { id: string; zone: DropZone } | null = $state(null);
   /** The row whose "Group with..." choices are open. */
   let menuFor: string | null = $state(null);
+  /** Where a row went with Move up or Move down, for screen readers. */
+  let moved = $state("");
 
   const order = $derived(shownOrder({ ...view, order: pendingOrder ?? view.order }));
   const instances = $derived(new Map(view.instances.map((i) => [i.id, i])));
@@ -123,6 +125,7 @@
     const again = document.querySelector<HTMLButtonElement>(`li[data-id="${CSS.escape(id)}"] [data-move="${name}"]`);
     if (again && !again.disabled) again.focus();
     else row?.querySelector<HTMLButtonElement>("button")?.focus();
+    moved = `${rowName(id)}, ${order.indexOf(id) + 1} of ${order.length}`;
   }
 
   async function toggleMenu(id: string) {
@@ -295,6 +298,7 @@
   </div>
 {/snippet}
 
+<p class="visually-hidden" role="status">{moved}</p>
 {#if order.length === 0}
   <p class="empty muted">Nothing is on your taskbar. Switch on a widget below.</p>
 {:else}
@@ -365,6 +369,13 @@
     border-radius: var(--radius);
     border-top: 2px solid transparent;
     border-bottom: 2px solid transparent;
+  }
+
+  /* A high contrast theme draws transparent borders as well. */
+  @media (forced-colors: active) {
+    .list > li {
+      border-color: Canvas;
+    }
   }
 
   .list > li.drop {
