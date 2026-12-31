@@ -217,11 +217,23 @@
     }
   }
 
-  function installed(id: string) {
+  async function installed(id: string) {
     report = null;
     open({ kind: "widget", id });
     // Its old copies may have come back with it: then one of those.
     reconcilePage();
+    // The dialog gives the focus back to its button; the switch comes next.
+    await tick();
+    document.querySelector<HTMLElement>(ON_PAGE)?.focus();
+  }
+
+  /** What the page was about is gone: the focus goes to what opens instead. */
+  async function removed() {
+    await refresh();
+    await tick();
+    if (document.activeElement !== document.body) return;
+    const rows = document.querySelector("aside .lists");
+    (rows?.querySelector<HTMLElement>("[aria-current]") ?? rows?.querySelector<HTMLElement>(".select"))?.focus();
   }
 
   async function backToSettings() {
@@ -386,7 +398,7 @@
           onchanged={refresh}
           onshow={(on) => setShown(selected.id, on)}
           onadd={() => add(selected.widget, () => ON_PAGE)}
-          onremoved={() => (page = null)}
+          onremoved={removed}
         />
       {/key}
     {:else if page?.kind === "widget" || page?.kind === "missing"}
@@ -397,6 +409,7 @@
           missing={view.missingLocal.find((m) => m.id === id)}
           onchanged={refresh}
           onadd={() => add(id, () => ON_PAGE)}
+          onremoved={removed}
         />
       {/key}
     {:else}
@@ -505,8 +518,6 @@
     margin-left: auto;
     border-radius: 50%;
     background: var(--accent);
-    /* Also there in a high contrast theme, which drops backgrounds. */
-    forced-color-adjust: none;
   }
 
   @media (max-height: 360px) {

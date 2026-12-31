@@ -215,11 +215,13 @@ fn watch(old_pid: u32, mutex: PCWSTR, poll: Duration) -> (Step, u64) {
     let since = started_at(unsafe { GetCurrentProcess() }).unwrap_or(0);
     // While this handle is open, Windows gives the id to no other process.
     let old = open_old(old_pid, since);
+    let closed_off = closed_off_children(old_pid);
     let (mut elapsed, mut alone, mut quiet) = (0, 0, 0);
     loop {
         // In this order: the old Perchbar starts the installer before it ends,
         // and only when it is gone is the mutex that of a new one.
-        let alive = old.as_ref().is_some_and(|p| runs(**p)) || installer_runs(old_pid, since);
+        let alive =
+            old.as_ref().is_some_and(|p| runs(**p)) || installer_runs(old_pid, since, &closed_off);
         let running = exists(mutex);
         alone = if running && !alive { alone + 1 } else { 0 };
         let step = step(running, alive, alone, quiet, elapsed);
@@ -262,22 +264,34 @@ fn started_at(process: HANDLE) -> Option<u64> {
 
 /// Whether a process runs that the old Perchbar started after this helper.
 /// Those it started earlier, such as WebView2, are not the installer. When
-/// Windows does not say, it does: waiting ends anyway.
-fn installer_runs(old_pid: u32, since: u64) -> bool {
+/// Windows does not say, it does, unless the process is in `closed_off`:
+/// waiting ends anyway.
+fn installer_runs(old_pid: u32, since: u64, closed_off: &[u32]) -> bool {
     let Ok(children) = children(old_pid) else {
         return true;
     };
     children
         .into_iter()
+        .map(|p| p.th32ProcessID)
         .filter(|&pid| pid != std::process::id())
         .any(|pid| match open(pid) {
             Ok(p) => runs(*p) && started_at(*p).is_none_or(|at| at > since),
             // Otherwise it ended after the list was made.
-            Err(e) => e.code() == code(ERROR_ACCESS_DENIED),
+            Err(e) => e.code() == code(ERROR_ACCESS_DENIED) && !closed_off.contains(&pid),
         })
 }
 
-fn children(parent: u32) -> windows::core::Result<Vec<u32>> {
+/// The children of the old Perchbar that this helper may not open, so that it
+/// cannot see when they started. Those that are there when the helper starts
+/// are not the installer, which runs as the same user. They can even be
+/// processes of Windows whose own parent had the same id long ago.
+fn closed_off_children(old_pid: u32) -> Vec<u32> {
+    let denied = |pid: &u32| open(*pid).is_err_and(|e| e.code() == code(ERROR_ACCESS_DENIED));
+    let children = children(old_pid).unwrap_or_default().into_iter();
+    children.map(|p| p.th32ProcessID).filter(denied).collect()
+}
+
+fn children(parent: u32) -> windows::core::Result<Vec<PROCESSENTRY32W>> {
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -290,7 +304,7 @@ fn children(parent: u32) -> windows::core::Result<Vec<u32>> {
         let mut next = Process32FirstW(*snapshot, &mut entry);
         while next.is_ok() {
             if entry.th32ParentProcessID == parent {
-                found.push(entry.th32ProcessID);
+                found.push(entry);
             }
             next = Process32NextW(*snapshot, &mut entry);
         }
@@ -317,8 +331,19 @@ fn code(error: windows::Win32::Foundation::WIN32_ERROR) -> HRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
     use std::time::Instant;
-    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, ImpersonateSelf, InitializeSecurityDescriptor, RevertToSelf,
+        SecurityImpersonation, SetKernelObjectSecurity, SetSecurityDescriptorDacl, ACL,
+        ACL_REVISION, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR,
+        TOKEN_ADJUST_PRIVILEGES,
+    };
+    use windows::Win32::System::Threading::{
+        CreateMutexW, GetCurrentThread, OpenThreadToken, TerminateProcess, PROCESS_TERMINATE,
+        PROCESS_WRITE_DAC,
+    };
 
     #[test]
     fn helper_steps() {
@@ -497,15 +522,16 @@ mod tests {
 
     const POLL: Duration = Duration::from_millis(20);
 
-    /// The id of a process that ended, and left nothing behind.
-    fn gone() -> u32 {
+    /// A process that ended, and left nothing behind. No other process gets its
+    /// id while this is held.
+    fn gone() -> Child {
         let mut child = Command::new(system32("hostname.exe"))
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
         child.wait().unwrap();
-        child.id()
+        child
     }
 
     #[test]
@@ -515,14 +541,20 @@ mod tests {
         let exe = small_exe(dir.path(), "perchbar.exe");
         let mut busy = Some(File::options().read(true).share_mode(0).open(&exe).unwrap());
         let mut results = Vec::new();
-        run(gone(), &exe, w!("Local\\Perchbar-test-busy"), POLL, |exe| {
-            let result = start(exe);
-            results.push(result.is_ok());
-            if results.len() == 2 {
-                busy = None;
-            }
-            result
-        });
+        run(
+            gone().id(),
+            &exe,
+            w!("Local\\Perchbar-test-busy"),
+            POLL,
+            |exe| {
+                let result = start(exe);
+                results.push(result.is_ok());
+                if results.len() == 2 {
+                    busy = None;
+                }
+                result
+            },
+        );
         assert_eq!(results, [false, false, true]);
     }
 
@@ -532,7 +564,7 @@ mod tests {
         let exe = dir.path().join("perchbar.exe");
         let mut results = Vec::new();
         run(
-            gone(),
+            gone().id(),
             &exe,
             w!("Local\\Perchbar-test-missing"),
             POLL,
@@ -554,7 +586,7 @@ mod tests {
         let exe = small_exe(dir.path(), "perchbar.exe");
         let name = w!("Local\\Perchbar-test-late");
         let (mut tries, mut running) = (0, None);
-        run(gone(), &exe, name, POLL, |_| {
+        run(gone().id(), &exe, name, POLL, |_| {
             tries += 1;
             if tries == 3 {
                 running = Some(hold(name));
@@ -569,16 +601,20 @@ mod tests {
     fn a_perchbar_is_watched_for_three_polls() {
         let name = w!("Local\\Perchbar-test-three");
         let _running = hold(name);
-        assert_eq!(watch(gone(), name, POLL), (Step::Done, 2));
+        assert_eq!(watch(gone().id(), name, POLL), (Step::Done, 2));
     }
 
     #[test]
     fn another_program_is_never_started() {
         let dir = tempfile::tempdir().unwrap();
         let exe = small_exe(dir.path(), "other.exe");
-        run(gone(), &exe, w!("Local\\Perchbar-test-other"), POLL, |_| {
-            panic!("started")
-        });
+        run(
+            gone().id(),
+            &exe,
+            w!("Local\\Perchbar-test-other"),
+            POLL,
+            |_| panic!("started"),
+        );
     }
 
     #[test]
@@ -591,19 +627,142 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        while children(old.id()).unwrap().is_empty() {
-            std::thread::sleep(POLL);
-        }
-        assert!(installer_runs(old.id(), 0));
+        // Older processes can carry the id of `old` as that of their parent.
+        let since = started_at(HANDLE(old.as_raw_handle())).unwrap();
+        let closed_off = closed_off_children(old.id());
+        assert!(soon(|| installer_runs(old.id(), since, &closed_off)));
         // As for WebView2, which Perchbar started before the helper.
-        assert!(!installer_runs(old.id(), u64::MAX));
+        assert!(!installer_runs(old.id(), u64::MAX, &closed_off));
         old.wait().unwrap();
-        // The console without a window ends a moment after cmd.exe.
+        // Without a console to share, cmd.exe has a conhost.exe that ends a
+        // moment later.
+        let ended = soon(|| !installer_runs(old.id(), since, &closed_off));
+        assert!(ended, "seen as the installer: {}", describe(old.id()));
+    }
+
+    fn describe(parent: u32) -> String {
+        let children = children(parent).unwrap();
+        let lines = children.iter().map(|p| {
+            let state = open(p.th32ProcessID).map(|h| (runs(*h), started_at(*h)));
+            let (name, pid) = (name(p), p.th32ProcessID);
+            format!("{name} {pid}, (runs, started): {state:?}")
+        });
+        lines.collect::<Vec<_>>().join("; ")
+    }
+
+    /// This thread without the privileges of its user. In CI that user is an
+    /// administrator with the debug privilege, which opens any process.
+    struct Unprivileged;
+
+    impl Unprivileged {
+        fn new() -> Unprivileged {
+            // SAFETY: the token goes to a valid place and has one owner.
+            unsafe {
+                ImpersonateSelf(SecurityImpersonation).unwrap();
+                let this = Unprivileged;
+                let mut token = Owned::new(HANDLE::default());
+                OpenThreadToken(
+                    GetCurrentThread(),
+                    TOKEN_ADJUST_PRIVILEGES,
+                    true,
+                    &mut *token,
+                )
+                .unwrap();
+                AdjustTokenPrivileges(*token, true, None, 0, None, None).unwrap();
+                this
+            }
+        }
+    }
+
+    impl Drop for Unprivileged {
+        fn drop(&mut self) {
+            // SAFETY: only ends what `new` began.
+            unsafe { RevertToSelf().unwrap() };
+        }
+    }
+
+    /// Takes away all access to `process`, as Windows does for its own.
+    fn close_off(process: HANDLE) {
+        let mut descriptor = SECURITY_DESCRIPTOR::default();
+        let descriptor = PSECURITY_DESCRIPTOR(&raw mut descriptor as _);
+        let nobody = ACL {
+            AclRevision: ACL_REVISION.0 as u8,
+            AclSize: std::mem::size_of::<ACL>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: both structs outlive the calls, and the caller keeps the
+        // handle open.
+        unsafe {
+            InitializeSecurityDescriptor(descriptor, 1).unwrap();
+            SetSecurityDescriptorDacl(descriptor, true, Some(&nobody), false).unwrap();
+            SetKernelObjectSecurity(process, DACL_SECURITY_INFORMATION, descriptor).unwrap();
+        }
+    }
+
+    /// Windows gives ids out again. A process of Windows itself, whose parent
+    /// ended long ago, can seem to be a child of the old Perchbar.
+    #[test]
+    fn a_closed_off_process_from_before_the_helper_is_not_the_installer() {
+        // The console without a window has a conhost.exe for as long as ping.exe
+        // runs. The outer cmd.exe is its parent, so `old` has only ping.exe.
+        let mut outer = Command::new(system32("cmd.exe"))
+            .args(["/d", "/c", "cmd.exe", "/d", "/c"])
+            .args(["ping.exe", "-n", "60", "127.0.0.1"])
+            .current_dir(system32(""))
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Closed off before it is ready, ping.exe could fail to start.
+        let mut output = outer.stdout.take().unwrap();
+        output.read_exact(&mut [0]).unwrap();
+        let child_of = |parent, exe| {
+            let children = children(parent).unwrap().into_iter();
+            let mut found = children.filter(|p| name(p).eq_ignore_ascii_case(exe));
+            found.next().unwrap().th32ProcessID
+        };
+        let old_pid = child_of(outer.id(), "cmd.exe");
+        let pid = child_of(old_pid, "ping.exe");
+        // SAFETY: the new handles have one owner.
+        let (old, child) = unsafe {
+            let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+            let old = Owned::new(OpenProcess(access, false, old_pid).unwrap());
+            let access = PROCESS_TERMINATE | PROCESS_WRITE_DAC;
+            (old, Owned::new(OpenProcess(access, false, pid).unwrap()))
+        };
+        close_off(*child);
+        let _unprivileged = Unprivileged::new();
+        let refused = open(pid).err().map(|e| e.code());
+        let as_new = installer_runs(old_pid, u64::MAX, &[]);
+        // SAFETY: the handle is open and may end the process.
+        unsafe { TerminateProcess(*old, 0).unwrap() };
+        outer.wait().unwrap();
+        let (end, elapsed) = watch(old_pid, w!("Local\\Perchbar-test-closed"), POLL);
+        // SAFETY: the handle is open and may end the process.
+        unsafe { TerminateProcess(*child, 0).unwrap() };
+        assert_eq!(refused, Some(code(ERROR_ACCESS_DENIED)));
+        assert!(as_new, "one that comes later can be the installer");
+        assert_eq!(end, Step::StartPerchbar);
+        // Not only because the time is over.
+        assert!(elapsed < LIMIT_SECS / 2, "{elapsed}");
+    }
+
+    /// Whether `met` becomes true within a few seconds.
+    fn soon(mut met: impl FnMut() -> bool) -> bool {
         let begin = Instant::now();
-        while installer_runs(old.id(), 0) {
-            assert!(begin.elapsed() < Duration::from_secs(5));
+        while !met() {
+            if begin.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
             std::thread::sleep(POLL);
         }
+        true
+    }
+
+    fn name(process: &PROCESSENTRY32W) -> String {
+        let name = process.szExeFile.iter().take_while(|c| **c != 0);
+        String::from_utf16_lossy(&name.copied().collect::<Vec<_>>())
     }
 
     fn hold(mutex: PCWSTR) -> Owned<HANDLE> {

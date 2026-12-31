@@ -12,6 +12,7 @@
   } from "../api";
   import { widgetMeta } from "./form";
   import { reviewIntro } from "./permissions";
+  import ConfirmRemove from "./ConfirmRemove.svelte";
   import PermissionReview from "./PermissionReview.svelte";
   import ShowSwitch from "./ShowSwitch.svelte";
 
@@ -23,9 +24,11 @@
     onchanged: () => Promise<void>;
     /** Puts a copy on the taskbar. */
     onadd: () => Promise<void>;
+    /** It is gone; resolves once something else is shown. */
+    onremoved: () => Promise<void>;
   }
 
-  let { widget, missing, onchanged, onadd }: Props = $props();
+  let { widget, missing, onchanged, onadd, onremoved }: Props = $props();
 
   const name = $derived(widget?.name ?? missing?.id ?? "");
   const meta = $derived(widget ? widgetMeta(widget) : "");
@@ -34,7 +37,6 @@
   let busy = $state(false);
   let error: string | null = $state(null);
   let reviewError: string | null = $state(null);
-  let confirmRemove = $state(false);
 
   async function allow() {
     if (!widget) return;
@@ -53,18 +55,19 @@
     }
   }
 
-  /** Forgets a local widget; its folder stays. */
-  async function remove() {
+  /** Forgets a local widget; its folder stays. False when that did not work. */
+  async function remove(): Promise<boolean> {
     const id = widget?.id ?? missing?.id;
-    if (!id) return;
+    if (!id) return false;
     busy = true;
     error = null;
     try {
       await removeWidget(id);
-      await onchanged();
+      await onremoved();
+      return true;
     } catch (e) {
       error = (e as CommandError).message;
-      confirmRemove = false;
+      return false;
     } finally {
       busy = false;
     }
@@ -112,15 +115,12 @@
 
   {#if widget?.local || missing}
     <div class="actions">
-      {#if confirmRemove}
-        <span class="confirm" role="group" aria-label="Confirm widget removal">
-          <span>Remove {name}? The folder stays.</span>
-          <button type="button" class="btn accent" disabled={busy} onclick={remove}>Remove widget</button>
-          <button type="button" class="btn" disabled={busy} onclick={() => (confirmRemove = false)}>Cancel</button>
-        </span>
-      {:else}
-        <button type="button" class="btn danger" onclick={() => (confirmRemove = true)}>Remove widget</button>
-      {/if}
+      <ConfirmRemove
+        question={`Remove ${name}? The folder stays.`}
+        label="Remove widget"
+        {busy}
+        onconfirm={remove}
+      />
     </div>
   {/if}
 </article>
@@ -167,12 +167,5 @@
 
   .folder {
     overflow-wrap: anywhere;
-  }
-
-  .confirm {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
   }
 </style>

@@ -116,6 +116,13 @@
     color: var(--text-on-accent);
   }
 
+  /* As the accent button in theme.css. */
+  @media (forced-colors: active) {
+    .available {
+      forced-color-adjust: none;
+    }
+  }
+
   h4 {
     margin: 12px 0 4px;
     font-size: 14px;
