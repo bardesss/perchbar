@@ -59,6 +59,7 @@
       {id}
       class="input"
       value={text}
+      aria-required={field.required || undefined}
       aria-invalid={error ? "true" : undefined}
       aria-describedby={describedBy || undefined}
       onchange={(e) => {
@@ -94,6 +95,7 @@
         maxlength="7"
         placeholder="#rrggbb"
         value={text}
+        aria-required={field.required || undefined}
         aria-invalid={error ? "true" : undefined}
         aria-describedby={describedBy || undefined}
         oninput={inputText}
@@ -110,6 +112,7 @@
       spellcheck={field.kind === "text" ? undefined : "false"}
       autocomplete="off"
       value={text}
+      aria-required={field.required || undefined}
       aria-invalid={error ? "true" : undefined}
       aria-describedby={describedBy || undefined}
       oninput={inputText}
@@ -174,12 +177,15 @@
     border-radius: 2px;
   }
 
+  /* The browser leaves the colors of this one alone. */
+  @media (forced-colors: active) {
+    .swatch {
+      border-color: ButtonBorder;
+    }
+  }
+
   .hex {
     width: 120px;
     font-variant-numeric: tabular-nums;
-  }
-
-  .msg:empty {
-    display: none;
   }
 </style>

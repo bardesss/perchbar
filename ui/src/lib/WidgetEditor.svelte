@@ -2,7 +2,7 @@
   // Settings for one instance. The parent re-creates this per instance, so
   // drafts (typed but not saved) belong to the instance shown. A state
   // refresh updates the saved values but keeps every draft.
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     approvePermissions,
     refreshNow,
@@ -28,6 +28,7 @@
     toWire,
     type FormValue,
   } from "./form";
+  import ConfirmRemove from "./ConfirmRemove.svelte";
   import ListField from "./ListField.svelte";
   import LogView from "./LogView.svelte";
   import { reviewIntro } from "./permissions";
@@ -53,7 +54,8 @@
     onshow: (on: boolean) => Promise<void>;
     /** Adds another copy of the widget. */
     onadd: () => Promise<void>;
-    onremoved: () => void;
+    /** It is gone; resolves once something else is shown. */
+    onremoved: () => Promise<void>;
   }
 
   let { instance, current, widget, missing, label, changes, onchanged, onshow, onadd, onremoved }: Props = $props();
@@ -75,8 +77,7 @@
     saved: false,
   });
   let notice: string | null = $state(null);
-  let confirmRemove = $state(false);
-  let confirmRemoveWidget = $state(false);
+  let page: HTMLElement | undefined = $state();
   let busy = $state(false);
   let reviewError: string | null = $state(null);
 
@@ -174,16 +175,17 @@
     }
   }
 
-  async function remove() {
+  /** False when it did not work. */
+  async function remove(): Promise<boolean> {
     busy = true;
     notice = null;
     try {
       await removeInstance(instance.id);
-      onremoved();
-      await onchanged();
+      await onremoved();
+      return true;
     } catch (e) {
       notice = (e as CommandError).message;
-      confirmRemove = false;
+      return false;
     } finally {
       busy = false;
     }
@@ -197,6 +199,9 @@
     try {
       await approvePermissions(widget.id, widget.permissions);
       await onchanged();
+      await tick();
+      // The review and its button are gone; the switch is what comes next.
+      page?.querySelector<HTMLElement>("[data-page-switch]")?.focus();
     } catch (e) {
       reviewError = (e as CommandError).message;
     } finally {
@@ -206,7 +211,7 @@
 
   /** Reads a local widget's folder again. */
   async function reload() {
-    if (!widget) return;
+    if (!widget || busy) return;
     busy = true;
     notice = null;
     try {
@@ -219,19 +224,22 @@
     }
   }
 
-  /** Removes a local widget and all its instances; the folder stays. */
-  async function uninstall() {
+  /**
+   * Removes a local widget and all its instances; the folder stays. False when
+   * that did not work.
+   */
+  async function uninstall(): Promise<boolean> {
     const id = widget?.id ?? missing?.id;
-    if (!id) return;
+    if (!id) return false;
     busy = true;
     notice = null;
     try {
       await removeWidget(id);
-      onremoved();
-      await onchanged();
+      await onremoved();
+      return true;
     } catch (e) {
       notice = (e as CommandError).message;
-      confirmRemoveWidget = false;
+      return false;
     } finally {
       busy = false;
     }
@@ -240,7 +248,7 @@
   const status = $derived(statusLine(instance));
 </script>
 
-<article class="editor" aria-labelledby="editor-title">
+<article class="editor" aria-labelledby="editor-title" bind:this={page}>
   <header>
     <h2 id="editor-title">{label}</h2>
     {#if widget?.description}<p class="muted">{widget.description}</p>{/if}
@@ -366,30 +374,20 @@
       </button>
     {/if}
     {#if widget?.local}
-      <button type="button" class="btn" disabled={busy} onclick={reload}>Reload</button>
+      <button type="button" class="btn" aria-disabled={busy || undefined} onclick={reload}>Reload</button>
     {/if}
-    {#if confirmRemove}
-      <span class="confirm" role="group" aria-label="Confirm removal">
-        <span>Remove {label} and its settings?</span>
-        <button type="button" class="btn accent" disabled={busy} onclick={remove}>Remove</button>
-        <button type="button" class="btn" disabled={busy} onclick={() => (confirmRemove = false)}>Cancel</button>
-      </span>
-    {:else}
-      <button type="button" class="btn danger" onclick={() => (confirmRemove = true)}>
+    <ConfirmRemove question={`Remove ${label} and its settings?`} label="Remove" {busy} onconfirm={remove}>
+      {#snippet icon()}
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5" /></svg>
-        Remove
-      </button>
-    {/if}
+      {/snippet}
+    </ConfirmRemove>
     {#if widget?.local || missing}
-      {#if confirmRemoveWidget}
-        <span class="confirm" role="group" aria-label="Confirm widget removal">
-          <span>Remove {widget?.name ?? missing?.id} with all its copies and their settings? The folder stays.</span>
-          <button type="button" class="btn accent" disabled={busy} onclick={uninstall}>Remove widget</button>
-          <button type="button" class="btn" disabled={busy} onclick={() => (confirmRemoveWidget = false)}>Cancel</button>
-        </span>
-      {:else}
-        <button type="button" class="btn danger" onclick={() => (confirmRemoveWidget = true)}>Remove widget</button>
-      {/if}
+      <ConfirmRemove
+        question={`Remove ${widget?.name ?? missing?.id} with all its copies and their settings? The folder stays.`}
+        label="Remove widget"
+        {busy}
+        onconfirm={uninstall}
+      />
     {/if}
   </div>
 
@@ -470,19 +468,8 @@
     width: 160px;
   }
 
-  .msg:empty {
-    display: none;
-  }
-
   .actions {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-  }
-
-  .confirm {
-    display: inline-flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;

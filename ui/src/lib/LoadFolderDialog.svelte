@@ -19,6 +19,7 @@
   let { report, onchanged, oninstalled, onclose }: Props = $props();
 
   let dialog: HTMLDialogElement | undefined = $state();
+  let title: HTMLElement | undefined = $state();
   let error: string | null = $state(null);
   let busy = $state(false);
 
@@ -27,6 +28,8 @@
     if (report && !dialog.open) {
       error = null;
       dialog.showModal();
+      // Not on Install: what the widget asks for comes before it.
+      title?.focus();
     } else if (!report && dialog.open) {
       dialog.close();
     }
@@ -49,7 +52,7 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="load-title" {onclose}>
-  <h2 id="load-title">Load from folder</h2>
+  <h2 id="load-title" tabindex="-1" bind:this={title}>Load from folder</h2>
   {#if report}
     <div class="report">
       {#if report.name}
@@ -104,6 +107,9 @@
     font-size: 20px;
     line-height: 28px;
     font-weight: 600;
+    /* It takes the focus, but does nothing. */
+    outline: none;
+    box-shadow: none;
   }
 
   .report {

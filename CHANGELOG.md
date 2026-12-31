@@ -16,6 +16,12 @@ What changed for people who use Perchbar, newest version first. The format follo
 - **Add another** on the page of a widget puts a second copy on the taskbar.
 - A widget that you switch off or hide leaves its rotation group.
 
+### Fixed
+
+- With a high contrast theme of Windows, the settings window shows which widget or page is selected, and no longer draws double lines between the widgets.
+- With a screen reader or the keyboard, you keep your place in the settings window while Perchbar checks for updates, and after you remove, allow or reload a widget. Messages such as **Saved** are read out, and so is the new place of a widget that you move.
+- The review of a widget folder starts at its title and no longer at **Install**, so pressing Enter right away does not install the widget.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

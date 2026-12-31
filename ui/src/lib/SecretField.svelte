@@ -35,6 +35,7 @@
   );
 
   async function save() {
+    if (busy) return;
     const problem = checkField(field, value);
     if (problem) {
       error = problem;
@@ -65,6 +66,7 @@
   }
 
   async function remove() {
+    if (busy) return;
     busy = true;
     let ok = false;
     try {
@@ -90,10 +92,12 @@
     input?.focus();
   }
 
-  function cancel() {
+  async function cancel() {
     replacing = false;
     value = "";
     error = null;
+    await tick();
+    replaceButton?.focus();
   }
 </script>
 
@@ -111,6 +115,7 @@
         autocomplete="off"
         spellcheck="false"
         bind:value
+        aria-required={field.required || undefined}
         aria-invalid={error || coreError ? "true" : undefined}
         aria-describedby={`${id}-msg`}
         onkeydown={(e) => {
@@ -118,11 +123,20 @@
             e.preventDefault();
             void save();
           } else if (e.key === "Escape" && replacing) {
-            cancel();
+            void cancel();
           }
         }}
       />
-      <button type="button" class="btn accent" disabled={busy || value === ""} onclick={save}>Save</button>
+      <button
+        type="button"
+        class="btn accent"
+        disabled={value === ""}
+        aria-disabled={busy || undefined}
+        aria-label={`Save ${field.label}`}
+        onclick={save}
+      >
+        Save
+      </button>
       {#if replacing}
         <button type="button" class="btn" disabled={busy} onclick={cancel}>Cancel</button>
       {/if}
@@ -133,10 +147,25 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>
         Saved
       </span>
-      <button type="button" class="btn" bind:this={replaceButton} disabled={busy} onclick={startReplace}>
+      <button
+        type="button"
+        class="btn"
+        bind:this={replaceButton}
+        disabled={busy}
+        aria-label={`Replace ${field.label}`}
+        onclick={startReplace}
+      >
         Replace
       </button>
-      <button type="button" class="btn" disabled={busy} onclick={remove}>Remove</button>
+      <button
+        type="button"
+        class="btn"
+        aria-disabled={busy || undefined}
+        aria-label={`Remove ${field.label}`}
+        onclick={remove}
+      >
+        Remove
+      </button>
     </div>
   {/if}
   <span id={`${id}-msg`} class="msg" aria-live="polite">
@@ -186,9 +215,5 @@
   .msg {
     font-size: 12px;
     line-height: 16px;
-  }
-
-  .msg:empty {
-    display: none;
   }
 </style>

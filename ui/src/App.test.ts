@@ -101,16 +101,17 @@ test("a request for the update waits for the state", async () => {
   await waitFor(() => expect(document.activeElement).toBe(button));
 });
 
-test("a request for the update during a check focuses the button after it", async () => {
+test("a request for the update during a check focuses the button", async () => {
   let update: UpdateView = { ...AVAILABLE, phase: "checking" };
   await mount(() => state(update));
   await emit(FOCUS, "@update");
   const button = await checkButton();
   await waitFor(() => expect(scrolled).toHaveBeenCalled());
-  expect(document.activeElement).toBe(document.body);
+  await waitFor(() => expect(document.activeElement).toBe(button));
   update = AVAILABLE;
   await emit("perchbar://state-changed");
-  await waitFor(() => expect(document.activeElement).toBe(button));
+  await screen.findByText("Version 0.5.0 is available.");
+  expect(document.activeElement).toBe(button);
 });
 
 test("a request for the update opens only the settings in the Store version", async () => {
@@ -744,4 +745,140 @@ test.each([
   await user.click(await loadFolder());
   expect((await screen.findByRole("alert")).textContent).toBe(message);
   expect(editor("Clock")).toBeTruthy();
+});
+
+/** What a screen reader and the keyboard are left with. */
+const focused = () => document.activeElement;
+const buttonIn = (name: string) => within(screen.getByRole("main")).getByRole("button", { name });
+
+/** A button that keeps the focus while its command runs. */
+function waiting(button: HTMLElement) {
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  // Chromium takes the focus from a button that becomes disabled.
+  expect((button as HTMLButtonElement).disabled).toBe(false);
+  expect(focused()).toBe(button);
+}
+
+test("the question before removing takes the focus, and Cancel gives it back", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await row(/^Remove$/));
+  const question = screen.getByRole("group", { name: "Remove Clock and its settings?" });
+  const cancel = within(question).getByRole("button", { name: "Cancel" });
+  await waitFor(() => expect(focused()).toBe(cancel));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(focused()).toBe(buttonIn("Remove")));
+  expect(saved.calls).toEqual([]);
+});
+
+test("a widget that cannot be removed says why and keeps the focus there", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.fail = "remove_instance";
+  await user.click(await row(/^Remove$/));
+  await user.click(buttonIn("Remove"));
+  expect((await screen.findByRole("alert")).textContent).toBe("Disk full");
+  await waitFor(() => expect(focused()).toBe(buttonIn("Remove")));
+  expect(screen.queryByRole("group", { name: /^Remove Clock/ })).toBeNull();
+});
+
+test("after removing a widget the focus is on the one that opens", async () => {
+  const { user } = await backend(twoWidgets());
+  await user.click(await row(/^Remove$/));
+  await user.click(buttonIn("Remove"));
+  await waitFor(() => expect(editor("Weather")).toBeTruthy());
+  await waitFor(() => expect(focused()).toBe(onTaskbar().getByRole("button", { name: /^Weather/ })));
+});
+
+test("after removing the last widget the focus is still in the lists", async () => {
+  const { user } = await backend(withWidgets(["a"]));
+  await user.click(await row(/^Remove$/));
+  await user.click(buttonIn("Remove"));
+  await waitFor(() => expect(focused()).toBe(available().getByRole("button", { name: /^Clock/ })));
+});
+
+test("allowing a widget from the page of a copy moves on to its switch", async () => {
+  const start = withWidgets(["a"]);
+  start.widgets[0].blocked = REVIEW;
+  const { user, saved } = await backend(start);
+  let release = () => {};
+  saved.gate = new Promise<void>((done) => (release = done));
+  await user.click(await row(/^Allow$/));
+  waiting(buttonIn("Allow"));
+  await user.click(buttonIn("Allow"));
+  release();
+  const box = screen.getByRole("switch", { name: "Show on the taskbar" });
+  await waitFor(() => expect(focused()).toBe(box));
+  expect(saved.calls).toHaveLength(1);
+});
+
+test("an approval that fails keeps the focus on Allow", async () => {
+  const { user, saved } = await backend(neverAdded({ blocked: REVIEW, firstReview: true }));
+  saved.fail = "approve_permissions";
+  await user.click(available().getByRole("button", { name: new RegExp(REVIEW) }));
+  await user.click(buttonIn("Allow"));
+  expect((await screen.findByRole("alert")).textContent).toBe("Disk full");
+  expect(focused()).toBe(buttonIn("Allow"));
+});
+
+test("Reload keeps the focus", async () => {
+  const start = withWidgets(["a"]);
+  start.widgets[0].local = true;
+  const { user, saved } = await backend(start);
+  let release = () => {};
+  saved.gate = new Promise<void>((done) => (release = done));
+  await user.click(await row(/^Reload$/));
+  waiting(buttonIn("Reload"));
+  release();
+  await waitFor(() => expect(buttonIn("Reload").getAttribute("aria-disabled")).toBeNull());
+});
+
+test("the review of a folder starts at its title and ends at the switch", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog"));
+  // Not on Install, which would skip what the widget asks for.
+  expect(focused()).toBe(dialog.getByRole("heading", { name: "Load from folder" }));
+  await user.click(dialog.getByRole("button", { name: "Install" }));
+  await waitFor(() => expect(editor("Mine")).toBeTruthy());
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("switch", { name: "Show on the taskbar" })));
+});
+
+test("moving a widget says where it is now", async () => {
+  const { user, saved } = await backend(twoWidgets());
+  const said = screen.getByRole("status");
+  expect(said.textContent).toBe("");
+  // The mock does not keep an order by itself.
+  saved.view.order = ["b", "a"];
+  await user.click(await row(/^Move Clock down$/));
+  await waitFor(() => expect(said.textContent).toBe("Clock, 2 of 2"));
+});
+
+test("a secret names its field on every button and keeps the focus", async () => {
+  const start = withWidgets(["a"]);
+  start.widgets[0].settings = [
+    { key: "key", label: "API key", kind: "secret", default: null, options: [], required: true },
+  ];
+  start.instances[0].secretsSet = ["key"];
+  const { user } = await backend(start);
+  buttonIn("Remove API key");
+  await user.click(buttonIn("Replace API key"));
+  const field = screen.getByLabelText(/^API key/);
+  expect(field.getAttribute("aria-required")).toBe("true");
+  await waitFor(() => expect(focused()).toBe(field));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(focused()).toBe(buttonIn("Replace API key")));
+});
+
+test("required settings say so, and a list says what is wrong with it", async () => {
+  const start = withWidgets(["a"]);
+  const text = { key: "city", label: "City", kind: "text" as const, default: null, options: [], required: true };
+  start.widgets[0].settings = [text, { ...text, key: "coins", label: "Coins", kind: "list", default: ["btc"] }];
+  const { user } = await backend(start);
+  expect(screen.getByLabelText(/^City/).getAttribute("aria-required")).toBe("true");
+  screen.getByRole("group", { name: /^Coins.*required$/ });
+  const entry = screen.getByLabelText("Coins, entry 1");
+  expect(entry.getAttribute("aria-describedby")).toBeNull();
+  await user.type(entry, "x".repeat(201));
+  const id = entry.getAttribute("aria-describedby");
+  expect(document.getElementById(id!)?.textContent).toBe("Each entry is at most 200 characters");
 });
