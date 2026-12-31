@@ -181,13 +181,18 @@ impl Drop for Saver {
 }
 
 /// Wait before the next run: `refresh` seconds with no failures, otherwise
-/// `refresh * 2^failures` capped at 600 seconds.
-pub fn next_delay(refresh: u32, consecutive_failures: u32) -> Duration {
+/// `refresh * 2^failures` capped at 600 seconds. The cap never brings a run
+/// forward: a service that refuses a widget with a longer `refresh` must not
+/// be asked more often. Only when the last run was `offline`, so no service
+/// was asked anything, may it come back sooner than `refresh`.
+pub fn next_delay(refresh: u32, consecutive_failures: u32, offline: bool) -> Duration {
     if consecutive_failures == 0 {
         return Duration::from_secs(u64::from(refresh));
     }
     let factor = 1u64 << consecutive_failures.min(20);
-    Duration::from_secs((u64::from(refresh) * factor).min(MAX_BACKOFF_SECS))
+    let backoff = (u64::from(refresh) * factor).min(MAX_BACKOFF_SECS);
+    let least = if offline { 0 } else { u64::from(refresh) };
+    Duration::from_secs(backoff.max(least))
 }
 
 /// One installed widget as the scheduler sees it.
@@ -590,6 +595,7 @@ async fn instance_loop(
         })
         .await
         .unwrap_or_else(|e| Err(RunError::Script(format!("run aborted: {e}"))));
+        let offline = matches!(result, Err(RunError::Offline(_)));
         // A widget can put a secret into its error message; hide it before
         // the message reaches the log, the log book or the tooltip.
         let failure = result
@@ -629,7 +635,7 @@ async fn instance_loop(
                 *slot = state;
             }
         });
-        wait = next_delay(refresh, failures);
+        wait = next_delay(refresh, failures, offline);
     }
 }
 
@@ -1084,12 +1090,61 @@ mod tests {
 
     #[test]
     fn backoff_doubles_and_caps() {
-        assert_eq!(next_delay(60, 0), Duration::from_secs(60));
-        assert_eq!(next_delay(60, 1), Duration::from_secs(120));
-        assert_eq!(next_delay(60, 3), Duration::from_secs(480));
-        assert_eq!(next_delay(60, 4), Duration::from_secs(600));
-        assert_eq!(next_delay(10, 10), Duration::from_secs(600));
-        assert_eq!(next_delay(10, 1000), Duration::from_secs(600));
+        for offline in [false, true] {
+            let secs = |refresh, failures| next_delay(refresh, failures, offline).as_secs();
+            assert_eq!(secs(60, 0), 60);
+            assert_eq!(secs(60, 1), 120);
+            assert_eq!(secs(60, 3), 480);
+            assert_eq!(secs(60, 4), 600);
+            assert_eq!(secs(10, 10), 600);
+            assert_eq!(secs(10, 1000), 600);
+            assert_eq!(secs(600, 1), 600);
+            assert_eq!(secs(3600, 0), 3600);
+        }
+    }
+
+    #[test]
+    fn a_failed_run_never_comes_back_sooner_than_refresh_unless_offline() {
+        for failures in [1, 2, 1000] {
+            assert_eq!(next_delay(3600, failures, false).as_secs(), 3600);
+            assert_eq!(next_delay(601, failures, false).as_secs(), 601);
+            assert_eq!(next_delay(3600, failures, true).as_secs(), 600);
+        }
+    }
+
+    /// How often a widget with a refresh of an hour runs in the first
+    /// `secs` seconds when every run fails with `error`.
+    async fn hourly_runs(secs: u64, error: fn() -> RunError) -> usize {
+        let hourly = serde_json::from_value(json!({
+            "id": "w", "name": "W", "formatVersion": 1, "refresh": 3600
+        }))
+        .unwrap();
+        let widget = WidgetEntry::bundled(Arc::new(hourly), PathBuf::from("wdir"));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let count = runs.clone();
+        let _rig = Rig::start_full(
+            HashMap::from([("w".to_string(), widget)]),
+            data(vec![inst(1, false)]),
+            Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move { Err(error()) })
+            }),
+        );
+        advance(secs).await;
+        runs.load(Ordering::SeqCst)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offline_run_is_tried_again_within_ten_minutes() {
+        let offline = || RunError::Offline(Box::new(RunError::Script("no price".into())));
+        assert_eq!(hourly_runs(610, offline).await, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_run_waits_for_the_normal_refresh() {
+        let refused = || RunError::Script("Open-Meteo answered 429".into());
+        assert_eq!(hourly_runs(3590, refused).await, 1);
+        assert_eq!(hourly_runs(3610, refused).await, 2);
     }
 
     #[tokio::test(start_paused = true)]

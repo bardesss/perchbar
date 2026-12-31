@@ -10,7 +10,8 @@ use perchbar::display::{Block, Color, Output};
 use perchbar::logbook::LogBook;
 use perchbar::manifest::{self, Manifest};
 use perchbar::sandbox::{
-    self, HttpClient, HttpFuture, HttpRequest, HttpResponse, Limits, RunContext, RunError,
+    self, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, Limits, RunContext,
+    RunError,
 };
 use perchbar::setup;
 
@@ -35,7 +36,7 @@ impl HttpClient for FakeHttp {
         self.urls.lock().unwrap().push(req.url.clone());
         let body = self.bodies.lock().unwrap().pop_front();
         Box::pin(async move {
-            let body = body.ok_or("no more fake responses")?;
+            let body = body.ok_or(HttpError::Other("no more fake responses".into()))?;
             Ok(HttpResponse {
                 status: 200,
                 headers: vec![("Content-Type".into(), "application/json".into())],
