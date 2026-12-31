@@ -285,7 +285,7 @@ impl HttpClient for RoutedHttp {
         let answer = self.answers.iter().find(|a| req.url.ends_with(a.0));
         self.requests.lock().unwrap().push(req);
         Box::pin(async move {
-            let (_, status, body) = answer.ok_or("no connection")?;
+            let (_, status, body) = answer.ok_or(HttpError::Offline("no connection".into()))?;
             Ok(HttpResponse {
                 status: *status,
                 headers: vec![("Content-Type".into(), "application/json".into())],
@@ -485,8 +485,8 @@ async fn prices_template_keeps_the_last_price_of_a_failed_request() {
 
     // Nothing answers: the run fails, so Perchbar keeps what it showed.
     match run(RoutedHttp::with(&[])).await {
-        Err(RunError::Script(m)) => assert!(m.contains("no connection"), "{m}"),
-        other => panic!("expected Script error, got {other:?}"),
+        Err(RunError::Offline(e)) => assert!(e.to_string().contains("no connection"), "{e}"),
+        other => panic!("expected Offline error, got {other:?}"),
     }
 }
 
