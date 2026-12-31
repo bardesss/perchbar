@@ -221,13 +221,8 @@ async fn bitcoin_template_reports_missing_price_clearly() {
             .run("bitcoin-price", json!({}), FakeHttp::with(&[body]))
             .await;
         match res {
-            Err(RunError::Script(m)) => {
-                assert!(
-                    m.contains("Coinbase sent no price for BTC-USD"),
-                    "{body}: {m}"
-                )
-            }
-            other => panic!("{body}: expected Script error, got {other:?}"),
+            Err(e) => assert_eq!(e.shown(), "Coinbase sent no price for BTC-USD", "{body}"),
+            other => panic!("{body}: expected an error, got {other:?}"),
         }
     }
 }
@@ -695,7 +690,10 @@ async fn world_clock_bad_timezone_is_error() {
         )
         .await;
     match res {
-        Err(RunError::Script(m)) => assert!(m.contains("Mars/Base"), "{m}"),
+        Err(e) => assert_eq!(
+            e.shown(),
+            "Unknown time zone \"Mars/Base\" in \"X|Mars/Base\""
+        ),
         other => panic!("expected Script error, got {other:?}"),
     }
 }
@@ -829,8 +827,11 @@ async fn weather_template_reports_errors_clearly() {
             )
             .await;
         match res {
-            Err(RunError::Script(m)) => assert!(m.contains(message), "{m}"),
-            other => panic!("{message}: expected Script error, got {other:?}"),
+            Err(e) => {
+                assert!(e.shown().contains(message), "{e}");
+                assert!(!e.shown().contains("script error"), "{e}");
+            }
+            other => panic!("{message}: expected an error, got {other:?}"),
         }
     }
 }

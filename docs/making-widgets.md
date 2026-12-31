@@ -282,9 +282,9 @@ To see the log, open the widget's settings and open **Log** at the bottom. It ho
 | `Waiting for permission review` | Open the widget's settings and choose **Allow**. |
 | `host not allowed` | Add the website to `permissions`, then **Reload** and **Allow**. |
 | `bad output` | Compare what you return with [What it returns](#what-it-returns). A number in a `text` block has to be text: `String(5)`, not `5`. |
-| `script error` | Your code stopped. The rest of the message says why. |
+| `script error` | There is a mistake in your code. The rest of the message says what and on which line of `widget.js`. |
 
-Give people a clear message yourself with `throw new Error("Add a city in the settings")`.
+Give people a clear message yourself with `throw new Error("Add a city in the settings")`. The settings window and the tooltip then show only that text. The log has the line in `widget.js` as well.
 
 ## Let an AI assistant write it
 
