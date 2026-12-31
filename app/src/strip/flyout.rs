@@ -96,6 +96,8 @@ pub(super) struct Flyout {
     pub key: Option<FlyoutKey>,
     geometry: Option<FlyoutGeometry>,
     rows: Vec<String>,
+    /// The instances in the rows on screen.
+    instances: Vec<String>,
     /// When it last closed because it lost the focus.
     deactivated_at: Option<Instant>,
 }
@@ -123,6 +125,14 @@ impl Flyout {
                 None
             }
         }
+    }
+
+    /// Takes over the instances its rows show now. Returns those that were
+    /// not there before: all of them when it just opened.
+    pub fn appeared(&mut self, instances: Vec<String>) -> Vec<String> {
+        let before = std::mem::replace(&mut self.instances, instances);
+        let new = self.instances.iter().filter(|id| !before.contains(id));
+        new.cloned().collect()
     }
 
     /// Records what was just drawn.
@@ -160,6 +170,7 @@ impl Flyout {
         self.key = None;
         self.geometry = None;
         self.rows.clear();
+        self.instances.clear();
     }
 
     /// Closes it and destroys the window.

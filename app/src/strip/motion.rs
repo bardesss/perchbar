@@ -196,6 +196,13 @@ impl Motion {
         (total > Duration::ZERO).then(|| *start + total)
     }
 
+    /// Starts the slide of an instance again: it was not on screen before.
+    pub fn restart(&mut self, instance_id: &str, now: Instant) {
+        if let Some((_, start)) = self.started.get_mut(instance_id) {
+            *start = now;
+        }
+    }
+
     /// Calls `f` with the overflow of every text in the frame that does not
     /// fit and may slide.
     fn each_slide(
@@ -209,7 +216,7 @@ impl Motion {
         if !self.enabled || !frame.blocks.iter().flat_map(parts).any(slides) {
             return;
         }
-        let mut visit = |block: &Block, left: f32| {
+        self.each_drawn(instance_id, frame, m, |block, left| {
             if let Block::Text {
                 value,
                 size,
@@ -223,7 +230,18 @@ impl Motion {
                     f(over);
                 }
             }
-        };
+        });
+    }
+
+    /// Calls `visit` with every block that is drawn, a stack as its two
+    /// blocks, and the room from its left edge to where the slot ends.
+    fn each_drawn(
+        &self,
+        instance_id: &str,
+        frame: &Frame,
+        m: &dyn Measure,
+        mut visit: impl FnMut(&Block, f32),
+    ) {
         match self.rooms.get(instance_id) {
             Some(Room::Column(width)) => {
                 for line in lines(frame, *width, m) {
@@ -376,8 +394,9 @@ impl<'a> Moment<'a> {
 
     fn moving(&self, instance_id: &str, frame: &Frame, scale: f32, m: &dyn Measure) -> Vec<Moving> {
         let mut found = Vec::new();
-        if self.ran_at.contains_key(instance_id) {
-            for block in frame.blocks.iter().flat_map(parts) {
+        let moves = |b: &Block| matches!(b, Block::Bar { per_second, .. } if *per_second != 0.0);
+        if self.ran_at.contains_key(instance_id) && frame.blocks.iter().flat_map(parts).any(moves) {
+            self.motion.each_drawn(instance_id, frame, m, |block, _| {
                 if let Block::Bar {
                     value, per_second, ..
                 } = block
@@ -390,7 +409,7 @@ impl<'a> Moment<'a> {
                         });
                     }
                 }
-            }
+            });
         }
         if let Some(elapsed) = self.sliding_for(instance_id) {
             self.motion
@@ -550,6 +569,47 @@ mod tests {
         let woken = Moment::new(&model, &STILL, t + secs(8.0 * 3600.0));
         assert_eq!(woken.bar("a", 0.2, 0.004), 1.0);
         assert_eq!(woken.next_change("a", &bar(0.2, 0.004), 1.0, &Fake), None);
+    }
+
+    #[test]
+    fn a_bar_that_is_not_drawn_does_not_move() {
+        let t = Instant::now();
+        let model = ran(t);
+        let mut motion = Motion::default();
+        // 40 of text and a gap of 4, then the bar.
+        let mut f = bar(0.0, 0.01);
+        f.blocks.insert(0, sliding("four", 40).blocks.remove(0));
+        let stacked = Frame {
+            blocks: vec![
+                f.blocks[0].clone(),
+                Block::Stack {
+                    top: Box::new(f.blocks[0].clone()),
+                    bottom: Box::new(f.blocks[1].clone()),
+                },
+            ],
+            ..f.clone()
+        };
+        for f in [&f, &stacked] {
+            for (room, moves) in [(200.0, true), (45.0, true), (44.0, false), (20.0, false)] {
+                motion.rooms.insert("a".into(), Room::Row(room));
+                let moment = Moment::new(&model, &motion, t);
+                let wait = moment.next_change("a", f, 1.0, &Fake);
+                assert_eq!(wait.is_some(), moves, "{room}");
+                assert_eq!(moment.pixels("a", f, 1.0, &Fake).len(), usize::from(moves));
+            }
+        }
+    }
+
+    /// A column 48 wide draws a bar of 100 in 44.
+    #[test]
+    fn a_bar_in_a_column_waits_for_a_pixel_of_its_own_width() {
+        let t = Instant::now();
+        let model = ran(t);
+        let mut motion = Motion::default();
+        motion.rooms.insert("a".into(), Room::Column(48.0));
+        let moment = Moment::new(&model, &motion, t);
+        let wait = moment.next_change("a", &bar(0.0, 0.01), 1.0, &Fake);
+        assert!(close(wait.unwrap().as_secs_f64(), 100.0 / 44.0), "{wait:?}");
     }
 
     #[test]

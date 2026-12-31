@@ -211,7 +211,7 @@ These need Perchbar 0.6.0 or newer:
 
 - **`perSecond`** in a `bar` makes it move by itself between two runs. It is how much `value` changes each second, from -1 to 1: with `1 / 240` an empty bar is full after four minutes. The bar stops at 0 and 1.
 - **`width`** in a `text` gives the text a fixed width, a whole number from 20 to 300, so the widget keeps its size when the text changes. Text that does not fit ends in `…`.
-- **`scroll`**, with the value `true`, slides text that does not fit past once instead, each time its frame is shown. It only works together with `width`. The frame stays until the end of the text has been shown, also when that takes longer than `rotate`. In a group, the next widget does not wait for it. Sliding uses more of the processor than anything else a widget can show, so make it a setting that is off by default.
+- **`scroll`**, with the value `true`, slides text that does not fit past once instead, each time its frame is shown. For a widget behind "+N", that starts when someone opens the "+N" button. It only works together with `width`. The frame stays until the end of the text has been shown, also when that takes longer than `rotate`. In a group, the next widget does not wait for it. Sliding uses more of the processor than anything else a widget can show, so make it a setting that is off by default.
 - **`key`** goes next to `blocks` or `frames`, and is a text of at most 300 characters. When it differs from the last run, the widget starts again at its first frame. Use it for what the widget is about, such as the name of a song. Without a `key`, or with the same one, the frames keep taking turns as they were.
 
 ```json

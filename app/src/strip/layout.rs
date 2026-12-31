@@ -35,6 +35,9 @@ pub const RING_DIP: f32 = 16.0;
 pub const IMAGE_DIP: f32 = 32.0;
 /// The least a button takes, so that it is easy to hit.
 pub const BUTTON_MIN_DIP: f32 = 24.0;
+/// The least room the highlight of a button has left and right of its text:
+/// half of the space to the next block.
+const BUTTON_TEXT_ROOM_DIP: f32 = BLOCK_GAP_DIP / 2.0;
 /// Room above and below the highlight of a slot, like taskbar buttons.
 pub const HOVER_INSET_DIP: f32 = 4.0;
 pub const DEFAULT_BAR_WIDTH_DIP: f32 = 32.0;
@@ -652,6 +655,15 @@ pub struct ButtonArea {
     pub target: Area,
 }
 
+/// How far the highlight of `b` goes beyond `width`, on each side: text
+/// needs [`BUTTON_TEXT_ROOM_DIP`], unless it has that inside.
+fn highlight_reach(b: &Block, width: f32, m: &dyn Measure) -> f32 {
+    match b {
+        Block::Text { .. } => (BUTTON_TEXT_ROOM_DIP - content_inset(b, width, m)).max(0.0),
+        _ => 0.0,
+    }
+}
+
 /// The buttons of a slot `width` x `height` DIPs. `column`: on a vertical
 /// taskbar, where its blocks are lines; `rotating`: it has dots below them.
 pub fn button_areas(
@@ -672,12 +684,19 @@ pub fn button_areas(
         for line in &lines {
             let bottom = y + line.height;
             if line.block.button().is_some() {
+                // As wide as the highlight of the slot, or wider for its text.
+                let reach = highlight_reach(&line.block, line.width, m);
+                let left = match line.block {
+                    Block::Text { .. } => (width - line.width) / 2.0 - reach,
+                    _ => HOVER_INSET_DIP,
+                };
+                let left = left.clamp(0.0, HOVER_INSET_DIP);
                 areas.push(ButtonArea {
                     index: line.index,
                     drawn: Area {
-                        left: HOVER_INSET_DIP,
+                        left,
                         top: y,
-                        right: width - HOVER_INSET_DIP,
+                        right: width - left,
                         bottom,
                     },
                     target: Area {
@@ -698,20 +717,23 @@ pub fn button_areas(
         if x >= end {
             break;
         }
-        let right = x + block_width(block, m);
+        let wide = block_width(block, m);
+        let right = x + wide;
         if block.button().is_some() {
+            let reach = highlight_reach(block, wide, m);
+            let drawn_right = right.min(end) + reach;
             areas.push(ButtonArea {
                 index,
                 drawn: Area {
-                    left: x,
+                    left: x - reach,
                     top: HOVER_INSET_DIP,
-                    right: right.min(end),
+                    right: drawn_right,
                     bottom: height - HOVER_INSET_DIP,
                 },
                 target: Area {
                     left: x - BLOCK_GAP_DIP / 2.0,
                     top: 0.0,
-                    right: (right + BLOCK_GAP_DIP / 2.0).min(end),
+                    right: (right + BLOCK_GAP_DIP / 2.0).min(end).max(drawn_right),
                     bottom: height,
                 },
             });
@@ -1294,6 +1316,56 @@ mod tests {
         assert_eq!(areas[1].drawn, area(32.0, 4.0, 36.0, 44.0));
         let areas = button_areas(&with_two_buttons(), 32.0, 48.0, false, false, &Fake);
         assert_eq!(areas.len(), 1);
+    }
+
+    /// The highlight has room beside the text, and the pointer is on the
+    /// button everywhere in it.
+    #[test]
+    fn the_highlight_of_a_text_button_has_room_around_the_text() {
+        let f = frame(vec![
+            button(icon()),
+            button(text("abcd")),
+            button(text("efgh")),
+        ]);
+        let areas = button_areas(&f, 96.0, 48.0, false, false, &Fake);
+        // The icon has room already.
+        assert_eq!(areas[0].drawn, area(4.0, 4.0, 28.0, 44.0));
+        assert_eq!(areas[1].drawn, area(30.0, 4.0, 62.0, 44.0));
+        assert_eq!(areas[1].target, area(30.0, 0.0, 62.0, 48.0));
+        // Up to the padding at the end of the slot.
+        assert_eq!(areas[2].drawn, area(62.0, 4.0, 94.0, 44.0));
+        assert_eq!(areas[2].target, area(62.0, 0.0, 94.0, 48.0));
+        // Cut off in the middle of the second text.
+        let areas = button_areas(&f, 84.0, 48.0, false, false, &Fake);
+        assert_eq!(areas[2].drawn, area(62.0, 4.0, 82.0, 44.0));
+        assert_eq!(areas[2].target, area(62.0, 0.0, 82.0, 48.0));
+    }
+
+    #[test]
+    fn a_short_text_button_keeps_the_highlight_of_an_icon() {
+        // 14 wide in the middle of 24.
+        let f = frame(vec![button(text("ab"))]);
+        let areas = button_areas(&f, 32.0, 48.0, false, false, &Fake);
+        assert_eq!(areas[0].drawn, area(4.0, 4.0, 28.0, 44.0));
+        // 23 of 24: half a pixel of room on each side is there.
+        let mut wide = button(text("ab"));
+        if let Block::Text { width, .. } = &mut wide {
+            *width = Some(23);
+        }
+        let areas = button_areas(&frame(vec![wide]), 32.0, 48.0, false, false, &Fake);
+        assert_eq!(areas[0].drawn, area(2.5, 4.0, 29.5, 44.0));
+    }
+
+    #[test]
+    fn a_wide_text_button_in_a_column_has_room_too() {
+        let drawn = |s: &str| {
+            let f = frame(vec![button(text(s))]);
+            button_areas(&f, 48.0, 32.0, false, true, &Fake)[0].drawn
+        };
+        assert_eq!(drawn("ab"), area(4.0, 4.0, 44.0, 28.0));
+        // 42 wide, and as wide as a line can be: up to the edge.
+        assert_eq!(drawn("abcdef"), area(1.0, 4.0, 47.0, 28.0));
+        assert_eq!(drawn("several quite longwords"), area(0.0, 4.0, 48.0, 28.0));
     }
 
     #[test]
