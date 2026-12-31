@@ -248,9 +248,7 @@ fn main() {
     let model = sample(&fixtures);
     let mut r = Renderer::new().expect("renderer");
     let mut rot = RotationState::default();
-    rot.tick(&model, std::time::Instant::now(), &|_, _| {
-        Default::default()
-    });
+    rot.tick(&model, std::time::Instant::now(), &|_, _| None);
     let mut metrics = Metrics {
         vertical: false,
         height_dip: 48.0,

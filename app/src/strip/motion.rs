@@ -187,6 +187,14 @@ impl Motion {
         longest
     }
 
+    /// When the text in the shown frame has slid past; `None` when nothing in
+    /// it slides.
+    pub fn slide_end(&self, instance_id: &str, frame: &Frame, m: &dyn Measure) -> Option<Instant> {
+        let (_, start) = self.started.get(instance_id)?;
+        let total = self.frame_slide(instance_id, frame, m);
+        (total > Duration::ZERO).then(|| *start + total)
+    }
+
     /// Calls `f` with the overflow of every text in the frame that does not
     /// fit and may slide.
     fn each_slide(

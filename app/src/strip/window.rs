@@ -503,7 +503,7 @@ impl State {
     /// frames (one-shot: `rotate` re-arms it), or stops it when nothing
     /// rotates.
     fn update_rotation_timer(&mut self) {
-        let slide = |id: &str, f: &Frame| self.motion.frame_slide(id, f, &self.renderer);
+        let slide = |id: &str, f: &Frame| self.motion.slide_end(id, f, &self.renderer);
         let next = self.rot.next_due(&self.model, &slide);
         // SAFETY: timers on our own window; SetTimer replaces an existing one.
         unsafe {
@@ -525,11 +525,23 @@ impl State {
     /// Steps every slot that is due and redraws. The timer comes last: how
     /// long a frame stays depends on the room the refresh gave it.
     fn rotate(&mut self) {
-        let slide = |id: &str, f: &Frame| self.motion.frame_slide(id, f, &self.renderer);
-        self.rot
-            .tick(&self.model, Instant::now() + ROTATE_SLACK, &slide);
-        self.refresh();
+        self.rotate_at(Instant::now());
+    }
+
+    fn rotate_at(&mut self, now: Instant) {
+        // Text that just changed starts its slide before anyone asks when
+        // that ends.
+        self.motion.observe(&self.model, &self.rot, now);
+        let slide = |id: &str, f: &Frame| self.motion.slide_end(id, f, &self.renderer);
+        self.rot.tick(&self.model, now + ROTATE_SLACK, &slide);
+        self.refresh_at(now);
         self.update_rotation_timer();
+    }
+
+    /// Something on screen moved a pixel, or a slide is over: then the next
+    /// frame comes at once, not after another look at the start of the text.
+    fn animate_at(&mut self, now: Instant) {
+        self.rotate_at(now);
     }
 
     /// Follows "Animation effects" in the Windows settings.
@@ -808,10 +820,13 @@ impl State {
     /// Redraws when the key changed, then moves, shows or hides the strip,
     /// then does the same for an open flyout.
     fn refresh(&mut self) {
-        let now = Instant::now();
+        self.refresh_at(Instant::now());
+    }
+
+    fn refresh_at(&mut self, now: Instant) {
         self.motion.observe(&self.model, &self.rot, now);
         self.refresh_strip(now);
-        self.refresh_flyout();
+        self.refresh_flyout(now);
     }
 
     fn refresh_strip(&mut self, now: Instant) {
@@ -940,9 +955,9 @@ impl State {
     }
 
     /// Brings an open flyout up to date, then waits for the next pixel that
-    /// moves on it or on the strip.
-    fn refresh_flyout(&mut self) {
-        let now = Instant::now();
+    /// moves on it or on the strip. Only for `refresh_at`: with a strip drawn
+    /// at another moment, the last step on it would be missed.
+    fn refresh_flyout(&mut self, now: Instant) {
         self.draw_flyout(now);
         self.arm_animation(now);
     }
@@ -1106,7 +1121,7 @@ impl State {
         self.hide_tooltip();
         self.flyout.open = true;
         self.flyout.key = None;
-        self.refresh_flyout();
+        self.refresh();
         if !self.flyout.open {
             return;
         }
@@ -1170,7 +1185,7 @@ impl State {
             self.update_pause();
             self.hide_tooltip();
             self.arm_tooltip(self.flyout.hover.is_some());
-            self.refresh_flyout();
+            self.refresh();
         }
     }
 
@@ -1222,7 +1237,7 @@ impl State {
                 // The row under the pointer is now another one; the drawn
                 // rows move first so the hit test sees them.
                 self.set_flyout_hover(None);
-                self.refresh_flyout();
+                self.refresh();
                 let hover = self.flyout.row_at(x, y);
                 self.set_flyout_hover(hover);
             }
@@ -2108,7 +2123,7 @@ unsafe extern "system" fn ctl_proc(
                     with_state(State::rotate);
                 }
                 T_ANIMATE => {
-                    with_state(State::refresh);
+                    with_state(|s| s.animate_at(Instant::now()));
                 }
                 T_TOOLTIP => {
                     // SAFETY: our own timer.
@@ -3053,11 +3068,87 @@ mod tests {
             rig.send([StripEvent::Model(titled(title, max))]);
             assert_eq!(rig.state.animate_in.is_some(), slides, "{max:?}");
             let state = &rig.state;
-            let slide = |id: &str, f: &Frame| state.motion.frame_slide(id, f, &state.renderer);
+            let slide = |id: &str, f: &Frame| state.motion.slide_end(id, f, &state.renderer);
             let due = state.rot.next_due(&state.model, &slide).unwrap();
             let wait = due.saturating_duration_since(Instant::now());
             assert_eq!(wait > Duration::from_secs(3), slides, "{max:?}: {wait:?}");
         }
+    }
+
+    fn slid(rig: &Rig) -> i32 {
+        rig.state.key.as_ref().unwrap().moving[0].1[0]
+    }
+
+    /// Shows `titled` in little room at the returned moment, and how long its
+    /// title needs to slide past.
+    fn sliding_title(rig: &mut Rig) -> (Instant, Duration) {
+        rig.state.motion.enabled = true;
+        rig.state.model = titled("A title of some length", Some(48));
+        let t = Instant::now();
+        rig.state.rotate_at(t);
+        let s = &rig.state;
+        let SlotKind::Single { state, .. } = &s.model.slots[0].kind else {
+            unreachable!()
+        };
+        let frame = &layout::state_output(state).unwrap().frames[0];
+        let total = s.motion.frame_slide("w1", frame, &s.renderer);
+        assert!(total > Duration::from_secs(4), "{total:?}");
+        (t, total)
+    }
+
+    #[test]
+    fn a_title_does_not_jump_back_before_the_next_frame() {
+        let mut rig = Rig::new();
+        let (mut now, _) = sliding_title(&mut rig);
+        let mut furthest = -1;
+        while rig.state.rot.frame_index["w1"] == 0 {
+            assert!(slid(&rig) >= furthest, "back from {furthest}");
+            furthest = slid(&rig);
+            now += rig.state.animate_in.expect("it still moves");
+            rig.state.animate_at(now);
+        }
+        assert!(furthest > 30, "{furthest}");
+    }
+
+    #[test]
+    fn a_title_that_changes_gets_its_whole_slide() {
+        let mut rig = Rig::new();
+        let (t, total) = sliding_title(&mut rig);
+        let later = t + total - Duration::from_secs(1);
+        rig.state.model = titled("Another title as long", Some(48));
+        rig.state.model.generation = 3;
+        rig.state.rotate_at(later);
+        rig.state.rotate_at(t + total);
+        assert_eq!(rig.state.rot.frame_index["w1"], 0);
+        rig.state.rotate_at(later + total + Duration::from_secs(1));
+        assert_eq!(rig.state.rot.frame_index["w1"], 1);
+    }
+
+    #[test]
+    fn a_title_picked_by_hand_gets_its_whole_slide() {
+        let mut rig = Rig::new();
+        let (t, total) = sliding_title(&mut rig);
+        rig.state.rotate_at(t + total);
+        assert_eq!(rig.state.rot.frame_index["w1"], 1);
+        let picked = t + total + Duration::from_secs(1);
+        assert!(rig.state.rot.advance("w1", -1, &rig.state.model));
+        rig.state.refresh_at(picked);
+        rig.state
+            .rotate_at(picked + total - Duration::from_millis(500));
+        assert_eq!(rig.state.rot.frame_index["w1"], 0);
+        rig.state.rotate_at(picked + total);
+        assert_eq!(rig.state.rot.frame_index["w1"], 1);
+    }
+
+    #[test]
+    fn the_last_step_is_not_missed_by_the_flyout() {
+        let mut rig = Rig::new();
+        rig.send([StripEvent::Model(moving(0.999, 0.01, 2))]);
+        let before = slid(&rig);
+        // The bar reaches its end between the strip's drawing and this.
+        std::thread::sleep(Duration::from_millis(150));
+        rig.state.set_flyout_hover(Some("w1".into()));
+        assert!(rig.state.animate_in.is_some() || slid(&rig) > before);
     }
 
     #[test]

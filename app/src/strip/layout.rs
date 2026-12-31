@@ -174,22 +174,18 @@ fn due(
     }
 }
 
-/// How long a frame shows: `rotate`, or longer when its text needs that to
-/// slide past.
-fn frame_period(id: &str, out: &Output, index: usize, slide: &SlideTime) -> Duration {
+/// How long a frame shows, apart from the time its text needs to slide past.
+fn frame_period(out: &Output) -> Duration {
     let secs = out.rotate.unwrap_or(DEFAULT_ROTATE_SECS).max(1);
-    let slide = out
-        .frames
-        .get(index)
-        .map_or(Duration::ZERO, |f| slide(id, f));
-    Duration::from_secs(u64::from(secs)).max(slide)
+    Duration::from_secs(u64::from(secs))
 }
 
-/// The time the long text in a frame of an instance needs to slide past.
-pub type SlideTime<'a> = dyn Fn(&str, &Frame) -> Duration + 'a;
+/// When the long text in the shown frame of an instance has slid past. The
+/// next frame waits for that. `None` when nothing slides.
+pub type SlideEnd<'a> = dyn Fn(&str, &Frame) -> Option<Instant> + 'a;
 
 impl RotationState {
-    pub fn tick(&mut self, model: &StripModel, now: Instant, slide: &SlideTime) {
+    pub fn tick(&mut self, model: &StripModel, now: Instant, slide: &SlideEnd) {
         for slot in &model.slots {
             let paused = self.paused_slot.as_deref() == Some(slot.id.as_str());
             match &slot.kind {
@@ -265,37 +261,39 @@ impl RotationState {
     /// last advance plus its period, as of the last `tick`. `None` when
     /// nothing rotates. Arming one timer for this instant lets an 8 s group
     /// next to a 6 s clock rotate at 8 s, not at the clock's 12 s tick.
-    pub fn next_due(&self, model: &StripModel, slide: &SlideTime) -> Option<Instant> {
+    pub fn next_due(&self, model: &StripModel, slide: &SlideEnd) -> Option<Instant> {
         let mut due: Option<Instant> = None;
-        let mut note = |at: Option<&Instant>, period: Duration| {
+        let mut note = |at: Option<&Instant>, period: Duration, slide: Option<Instant>| {
             if let Some(t) = at {
-                let d = *t + period;
+                let d = (*t + period).max(slide.unwrap_or(*t));
                 due = Some(due.map_or(d, |cur| cur.min(d)));
             }
         };
-        let frames_period = |id: &str, out: Option<&Output>| {
+        let frame_times = |id: &str, out: Option<&Output>| {
             let out = out.filter(|o| o.frames.len() > 1)?;
             let index = self.frame_index.get(id).copied().unwrap_or(0) % out.frames.len();
-            Some(frame_period(id, out, index, slide))
+            Some((frame_period(out), slide(id, &out.frames[index])))
         };
         for slot in &model.slots {
             match &slot.kind {
                 SlotKind::Single {
                     instance_id, state, ..
                 } => {
-                    if let Some(period) = frames_period(instance_id, state_output(state)) {
-                        note(self.frame_at.get(instance_id), period);
+                    if let Some((period, slide)) = frame_times(instance_id, state_output(state)) {
+                        note(self.frame_at.get(instance_id), period, slide);
                     }
                 }
                 SlotKind::Group { interval, members } if !members.is_empty() => {
                     if members.len() > 1 {
                         let period = Duration::from_secs(u64::from((*interval).max(1)));
-                        note(self.group_at.get(&slot.id), period);
+                        note(self.group_at.get(&slot.id), period, None);
                     }
                     let idx = self.group_index.get(&slot.id).copied().unwrap_or(0) % members.len();
                     let m = &members[idx];
-                    if let Some(period) = frames_period(&m.instance_id, state_output(&m.state)) {
-                        note(self.frame_at.get(&m.instance_id), period);
+                    if let Some((period, slide)) =
+                        frame_times(&m.instance_id, state_output(&m.state))
+                    {
+                        note(self.frame_at.get(&m.instance_id), period, slide);
                     }
                 }
                 SlotKind::Group { .. } => {}
@@ -310,7 +308,7 @@ impl RotationState {
         out: Option<&Output>,
         now: Instant,
         paused: bool,
-        slide: &SlideTime,
+        slide: &SlideEnd,
     ) {
         if let Some(o) = out {
             let last = self.keys.insert(id.to_string(), o.key.clone());
@@ -321,11 +319,15 @@ impl RotationState {
         }
         let Some(out) = out.filter(|o| o.frames.len() > 1) else {
             self.frame_index.remove(id);
+            self.frame_at.remove(id);
             return;
         };
         let n = out.frames.len();
         let mut idx = self.frame_index.get(id).copied().unwrap_or(0) % n;
-        let period = frame_period(id, out, idx, slide);
+        let period = match slide(id, &out.frames[idx]) {
+            Some(end) if end > now => Duration::MAX,
+            _ => frame_period(out),
+        };
         if due(&mut self.frame_at, id, now, period, paused) {
             idx = (idx + 1) % n;
         }
@@ -846,8 +848,8 @@ mod tests {
         }
     }
 
-    fn no_slide(_: &str, _: &Frame) -> Duration {
-        Duration::ZERO
+    fn no_slide(_: &str, _: &Frame) -> Option<Instant> {
+        None
     }
 
     fn dir() -> Arc<PathBuf> {
@@ -1387,16 +1389,30 @@ mod tests {
     }
 
     #[test]
+    fn a_second_frame_that_comes_later_waits_its_turn() {
+        let (mut rot, t) = on_the_second_frame();
+        let one = |key: &str| Output {
+            key: Some(key.into()),
+            ..out(&["title"])
+        };
+        let m = keyed_model(SlotState::Ok(one("b")));
+        rot.tick(&m, t + Duration::from_secs(1), &no_slide);
+        let m = keyed_model(SlotState::Ok(keyed(["title", "artist"], "b")));
+        rot.tick(&m, t + Duration::from_secs(30), &no_slide);
+        assert_eq!(rot.frame_index["s"], 0);
+    }
+
+    #[test]
     fn a_frame_waits_for_its_slide() {
         let m = keyed_model(SlotState::Ok(keyed(["long", "short"], "a")));
-        let slide = |id: &str, f: &Frame| {
-            assert_eq!(id, "s");
-            let long = matches!(&f.blocks[0], Block::Text { value, .. } if value == "long");
-            Duration::from_secs(if long { 9 } else { 0 })
-        };
         let mut rot = RotationState::default();
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
+        let slide = |id: &str, f: &Frame| {
+            assert_eq!(id, "s");
+            let long = matches!(&f.blocks[0], Block::Text { value, .. } if value == "long");
+            long.then(|| at(9))
+        };
         rot.tick(&m, t0, &slide);
         assert_eq!(rot.next_due(&m, &slide), Some(at(9)));
         rot.tick(&m, at(8), &slide);
@@ -1412,9 +1428,9 @@ mod tests {
         let ok = |t: &str| SlotState::Ok(out(&[t, "x"]));
         let g = group("g", 5, vec![member("a", ok("1")), member("b", ok("2"))]);
         let m = model(vec![g]);
-        let slide = |_: &str, _: &Frame| Duration::from_secs(60);
         let mut rot = RotationState::default();
         let t0 = Instant::now();
+        let slide = |_: &str, _: &Frame| Some(t0 + Duration::from_secs(60));
         rot.tick(&m, t0, &slide);
         let due = t0 + Duration::from_secs(5);
         assert_eq!(rot.next_due(&m, &slide), Some(due));
