@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterBuilder, UpdaterExt};
 
 use crate::notify;
 use crate::prefs::{self, AppPrefs};
+use crate::proxy::Proxies;
 use crate::sandbox::describe;
 use crate::settings_window::{self, StateBridge, FOCUS_UPDATE};
 use crate::strip::{self, StripEvent};
@@ -24,6 +25,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const CHECK_FAILED: &str = "Cannot reach GitHub to check for updates";
+const PROXY_FAILED: &str = "Cannot reach GitHub through the proxy set in Windows";
 const UNUSABLE_ANSWER: &str = "GitHub gave no usable answer. Try again later";
 const DOWNLOAD_FAILED: &str = "The download failed";
 const BAD_SIGNATURE: &str = "The update is not signed by Perchbar and was not installed";
@@ -34,6 +36,7 @@ const NOT_STARTED: &str = "The installer did not start";
 /// `tauri.conf.json`; its plugin must be registered.
 pub struct TauriBackend {
     app: AppHandle,
+    proxies: Option<Proxies>,
     /// What the last good check found. Never held while waiting.
     found: Mutex<Option<Update>>,
     handover: Arc<Handover>,
@@ -63,6 +66,7 @@ impl TauriBackend {
         };
         TauriBackend {
             app,
+            proxies: Proxies::windows(),
             found: Mutex::new(None),
             handover: Arc::new(Handover::new(close, ends)),
         }
@@ -74,9 +78,7 @@ impl TauriBackend {
 
     async fn ask(&self) -> Result<Option<Update>, Error> {
         let handover = self.handover.clone();
-        let updater = self
-            .app
-            .updater_builder()
+        let updater = with_proxy(self.app.updater_builder(), self.proxies.clone())
             .timeout(CHECK_TIMEOUT)
             // An `Update` keeps the hook of the updater that found it.
             .on_before_exit(move || handover.before_exit())
@@ -85,11 +87,24 @@ impl TauriBackend {
     }
 }
 
+/// Makes the check use the proxy, and the download of what it finds.
+fn with_proxy(builder: UpdaterBuilder, proxies: Option<Proxies>) -> UpdaterBuilder {
+    let Some(proxies) = proxies else {
+        return builder;
+    };
+    builder.configure_client(move |client| {
+        let proxies = proxies.clone();
+        client.proxy(updater_reqwest::Proxy::custom(move |url| {
+            proxies.proxy_for(url)
+        }))
+    })
+}
+
 impl Backend for TauriBackend {
     fn check(&self) -> Fut<'_, Option<Found>> {
         Box::pin(async {
             let update = self.ask().await.map_err(|e| {
-                let text = check_error(&e);
+                let text = check_error(&e, self.proxies.as_ref());
                 log::warn!("cannot check for updates: {}", cause(e));
                 text.to_string()
             })?;
@@ -335,15 +350,21 @@ fn percent(done: u64, total: u64) -> u8 {
 }
 
 /// What the user reads about a failed check.
-fn check_error(e: &Error) -> &'static str {
+fn check_error(e: &Error, proxies: Option<&Proxies>) -> &'static str {
     match e {
         Error::ReleaseNotFound
         | Error::Serialization(_)
         | Error::TargetNotFound(_)
         | Error::TargetsNotFound(_) => UNUSABLE_ANSWER,
         Error::Reqwest(e) if from_json(e) => UNUSABLE_ANSWER,
+        Error::Reqwest(e) if e.is_connect() && uses_proxy(e.url(), proxies) => PROXY_FAILED,
         _ => CHECK_FAILED,
     }
+}
+
+fn uses_proxy(url: Option<&url::Url>, proxies: Option<&Proxies>) -> bool {
+    url.zip(proxies)
+        .is_some_and(|(url, p)| p.proxy_for(url).is_some())
 }
 
 /// Whether bad JSON is behind `e`. reqwest's `is_decode` does not tell: it is
@@ -492,6 +513,7 @@ fn idle_between(last_input: u32, now: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then};
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -737,6 +759,76 @@ mod tests {
         assert!(dir.path().join("perchbar.exe").exists());
     }
 
+    /// The updater of a Perchbar that is older than any release.
+    fn updater(proxies: Option<Proxies>) -> tauri_plugin_updater::Updater {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().version = Some("0.0.1".into());
+        let plugins = serde_json::json!({ "updater": config["plugins"]["updater"] });
+        context.config_mut().plugins = serde_json::from_value(plugins).unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        with_proxy(app.updater_builder(), proxies)
+            .timeout(CHECK_TIMEOUT)
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_check_goes_through_the_proxy() {
+        // A website that is not GitHub, so the check ends at the certificate.
+        let site = TestSite::start(&["github.com"], "").await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let proxies = proxy.proxies();
+        let e = updater(Some(proxies.clone())).check().await.err().unwrap();
+        assert_eq!(proxy.asked(), ["CONNECT github.com:443 HTTP/1.1"]);
+        // Nothing else than who asks, as PRIVACY.md says.
+        let head = proxy.heads.lock().unwrap()[0].clone();
+        let rest: Vec<&str> = head.lines().skip(1).collect();
+        assert_eq!(rest[0], "Host: github.com:443");
+        assert!(
+            rest[1].starts_with("user-agent: tauri-plugin-updater/"),
+            "{head}"
+        );
+        assert_eq!(rest[2..], [""]);
+        // 22 is the start of a TLS handshake.
+        assert_eq!(*proxy.first_bytes.lock().unwrap(), [22]);
+        let text = cause(e);
+        assert!(text.contains("certificate"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_cannot_be_reached_is_named() {
+        let proxies = Proxies::fixed(&closed_port().await.to_string(), "");
+        let e = updater(Some(proxies.clone())).check().await.err().unwrap();
+        assert_eq!(check_error(&e, Some(&proxies)), PROXY_FAILED);
+        assert_eq!(check_error(&e, None), CHECK_FAILED);
+        let except = Proxies::fixed("proxy:1", "github.com");
+        assert_eq!(check_error(&e, Some(&except)), CHECK_FAILED);
+    }
+
+    /// Checks and downloads the newest release from GitHub. Installs nothing.
+    #[tokio::test]
+    #[ignore = "uses the network"]
+    async fn the_download_goes_through_the_proxy_too() {
+        let proxy = TestProxy::start(Then::JoinAsked).await;
+        let update = updater(Some(proxy.proxies())).check().await.unwrap();
+        let update = update.expect("a newer version");
+        let checked = proxy.asked().len();
+        let bytes = update.download(|_, _| {}, || {}).await.unwrap();
+        assert!(bytes.len() > 1_000_000, "{}", bytes.len());
+        let asked = proxy.asked();
+        assert_eq!(asked[0], "CONNECT github.com:443 HTTP/1.1");
+        assert_eq!(asked[checked], "CONNECT github.com:443 HTTP/1.1");
+        assert!(
+            asked.len() >= checked + 2,
+            "the download servers: {asked:?}"
+        );
+    }
+
     /// Wraps an error the way reqwest does.
     #[derive(Debug, thiserror::Error)]
     #[error("error decoding response body")]
@@ -755,10 +847,10 @@ mod tests {
             Error::TargetNotFound("windows-aarch64".into()),
             Error::TargetsNotFound(vec!["windows-aarch64".into()]),
         ] {
-            assert_eq!(check_error(&e), UNUSABLE_ANSWER, "{e}");
+            assert_eq!(check_error(&e, None), UNUSABLE_ANSWER, "{e}");
         }
         let offline = Error::Io(std::io::ErrorKind::TimedOut.into());
-        assert_eq!(check_error(&offline), CHECK_FAILED);
+        assert_eq!(check_error(&offline, None), CHECK_FAILED);
     }
 
     #[test]
