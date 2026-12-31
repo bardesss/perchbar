@@ -1,6 +1,7 @@
 <script lang="ts">
   // The Settings page, for Perchbar itself: Start with Windows and where the
   // strip goes, then version and updates, then the log folder and Quit.
+  import { onDestroy, untrack } from "svelte";
   import {
     openLogFolder,
     quitApp,
@@ -27,6 +28,8 @@
     version: string;
     onchanged: () => Promise<void>;
     onwhatsnew: () => void;
+    /** Why a setting was not saved, when that comes out after this page went. */
+    onlost?: (message: string) => void;
   }
 
   let {
@@ -40,7 +43,21 @@
     version,
     onchanged,
     onwhatsnew,
+    onlost,
   }: Props = $props();
+
+  // Kept apart: a prop cannot be read safely once the page is gone.
+  const lost = untrack(() => onlost);
+  let gone = false;
+
+  function tellLost(what: string, why: string | null) {
+    if (gone && why) lost?.(`${what} was not saved. ${why}`);
+  }
+
+  onDestroy(() => {
+    gone = true;
+    tellLost("Extra space at the edge", offsetError);
+  });
 
   let updates: UpdateSection | undefined = $state();
   let section: HTMLElement | undefined = $state();
@@ -80,6 +97,7 @@
       await setAutostart(box.checked);
     } catch (err) {
       error = (err as CommandError).message;
+      tellLost("Start with Windows", error);
     }
     // Show what Windows has now, whichever way it went.
     await onchanged();
@@ -102,6 +120,7 @@
         await setSide(picked);
       } catch (err) {
         failed = (err as CommandError).message;
+        tellLost("Position on the taskbar", failed);
       }
       await onchanged();
       // A newer pick is still waiting: leave it on screen.
@@ -125,6 +144,7 @@
         await setEdgeOffset(dip);
       } catch (err) {
         offsetError = (err as CommandError).message;
+        tellLost("Extra space at the edge", offsetError);
         return;
       }
       await onchanged();

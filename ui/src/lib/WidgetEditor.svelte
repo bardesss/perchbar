@@ -2,6 +2,7 @@
   // Settings for one instance. The parent re-creates this per instance, so
   // drafts (typed but not saved) belong to the instance shown. A state
   // refresh updates the saved values but keeps every draft.
+  import { untrack } from "svelte";
   import {
     approvePermissions,
     refreshNow,
@@ -38,6 +39,8 @@
 
   interface Props {
     instance: InstanceView;
+    /** An instance as stored now, or undefined once it is gone. */
+    current: (id: string) => InstanceView | undefined;
     widget: WidgetView | undefined;
     /** Set when the widget is a local one whose folder is missing. */
     missing?: MissingLocalView;
@@ -53,7 +56,10 @@
     onremoved: () => void;
   }
 
-  let { instance, widget, missing, label, changes, onchanged, onshow, onadd, onremoved }: Props = $props();
+  let { instance, current, widget, missing, label, changes, onchanged, onshow, onadd, onremoved }: Props = $props();
+
+  // A save can wait until this page is gone, and `instance` is then another one.
+  const own = untrack(() => instance.id);
 
   const fields = $derived(widget?.settings ?? []);
   const model = $derived(toFormModel(fields, instance.settings));
@@ -114,16 +120,17 @@
       errors[key] = problem;
       return;
     }
+    const all = fields;
     save(
       `setting:${key}`,
       settingSlot(key),
       value,
       () =>
-        updateSettings(instance.id, settingsPayload(fields, instance.settings, { [key]: toWire(field, value) })),
+        updateSettings(own, settingsPayload(all, current(own)?.settings ?? {}, { [key]: toWire(field, value) })),
       (err) => {
         // Problems in other fields (a missing secret too) show there.
         for (const [k, message] of Object.entries(errorsByKey(err))) if (k !== "") errors[k] = message;
-        errors[key] = saveErrorMessage(fields, key, err);
+        errors[key] = saveErrorMessage(all, key, err);
       },
     );
   }
@@ -148,9 +155,14 @@
       "maxWidth",
       widthSlot,
       raw,
-      () => setMaxWidth(instance.id, value),
+      () => setMaxWidth(own, value),
       (err) => (width.error = err.message),
     );
+  }
+
+  function addAnother(e: MouseEvent) {
+    // The page of the new copy has the same button in the same place.
+    if (e.detail < 2) void onadd();
   }
 
   async function refresh() {
@@ -349,7 +361,9 @@
       </button>
     {/if}
     {#if widget}
-      <button type="button" class="btn" disabled={widget.blocked !== null} onclick={onadd}>Add another</button>
+      <button type="button" class="btn" disabled={widget.blocked !== null} onclick={addAnother}>
+        Add another
+      </button>
     {/if}
     {#if widget?.local}
       <button type="button" class="btn" disabled={busy} onclick={reload}>Reload</button>

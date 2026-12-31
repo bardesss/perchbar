@@ -351,10 +351,10 @@ const REVIEW = "Waiting for permission review";
  * named command refuse; `calls` has every command but the reads.
  */
 async function backend(start: StateView) {
-  const saved = { view: start, fail: null as string | null, calls: [] as [string, Args][], picked: null as string | null, report: REPORT };
+  const saved = { view: start, fail: null as string | null, calls: [] as [string, Args][], picked: null as string | null, report: REPORT, gate: null as Promise<void> | null, slow: "", finish: () => {} };
   let ready = false;
   mockIPC(
-    (cmd, payload) => {
+    async (cmd, payload) => {
       if (cmd === "get_state") return structuredClone(saved.view);
       if (cmd === "get_logs") return [];
       if (cmd === "plugin:dialog|open") {
@@ -364,6 +364,8 @@ async function backend(start: StateView) {
       }
       const args = payload as Args;
       saved.calls.push([cmd, args]);
+      if (cmd === saved.slow) return new Promise<void>((done) => (saved.finish = done));
+      if (saved.gate) await saved.gate;
       if (cmd === saved.fail) throw { message: "Disk full" };
       const view = saved.view;
       if (cmd === "set_hidden") {
@@ -371,6 +373,12 @@ async function backend(start: StateView) {
         const returns = inst.hidden && !args.hidden;
         inst.hidden = args.hidden as boolean;
         if (returns) view.order = [...view.order.filter((o) => o !== inst.id), inst.id];
+        // As `normalize` in instances.rs: hidden is never in a group.
+        for (const g of view.groups) {
+          if (!inst.hidden || !g.members.includes(inst.id)) continue;
+          g.members = g.members.filter((m) => m !== inst.id);
+          view.order.push(inst.id);
+        }
       }
       if (cmd === "add_instance") {
         const made = withWidgets(["new"]).instances[0];
@@ -556,7 +564,113 @@ test("switching off a member of a group opens that widget", async () => {
   await user.click(onTaskbar().getByRole("button", { name: /^Group of 3/ }));
   await user.click(rowSwitch());
   await waitFor(() => expect(available().getByRole("switch", { name: CLOCK })).toBeTruthy());
+  expect(onTaskbar().queryByRole("switch", { name: CLOCK })).toBeNull();
+  expect(onTaskbar().getByRole("button", { name: /^Group of 2/ })).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(rowSwitch()));
   expect(editor("Clock")).toBeTruthy();
+});
+
+test("moving a widget sends only what is on the taskbar", async () => {
+  const start = twoWidgets();
+  start.instances.push({ ...start.instances[0], id: "off", hidden: true });
+  start.order = ["a", "off", "b"];
+  const { user, saved } = await backend(start);
+  await user.click(await row(/^Move Clock down$/));
+  await waitFor(() => expect(saved.calls).toEqual([["set_order", { order: ["b", "a"] }]]));
+});
+
+test("a double click on Add another adds one copy", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await row(/^Add another$/));
+  await waitFor(() => expect(editor("Clock 2")).toBeTruthy());
+  // The second click lands on the button of the new page.
+  (await row(/^Add another$/)).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  await new Promise((done) => setTimeout(done));
+  expect(saved.calls).toHaveLength(1);
+});
+
+test("the second click of a double click leaves the next row alone", async () => {
+  const { saved } = await backend(twoWidgets());
+  rowSwitch().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }));
+  await new Promise((done) => setTimeout(done));
+  expect(saved.calls).toEqual([]);
+  expect(rowSwitch().checked).toBe(true);
+});
+
+test("a widget on the taskbar says that its folder is missing", async () => {
+  const start = withWidgets(["a"]);
+  start.widgets = [];
+  start.instances[0].status = { state: "error", text: null, message: "This widget is not installed" };
+  start.missingLocal = [{ id: "clock", folder: "C:\\clock" }];
+  await backend(start);
+  expect(onTaskbar().getByText("Its folder is missing")).toBeTruthy();
+});
+
+test("a wrong setting that is left behind is told on the next page", async () => {
+  const { user } = await backend(withWidgets(["a"]));
+  await user.click(gear());
+  const field = screen.getByLabelText("Extra space at the edge");
+  await user.clear(field);
+  await user.type(field, "9999");
+  await user.click(onTaskbar().getByRole("button", { name: /^Clock/ }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Extra space at the edge was not saved. Use a whole number from 0 to 2000",
+  );
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("a setting that fails after its page is gone still says so", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(gear());
+  saved.fail = "set_side";
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  saved.gate = held;
+  await user.selectOptions(screen.getByLabelText("Position on the taskbar"), "left");
+  await user.click(onTaskbar().getByRole("button", { name: /^Clock/ }));
+  release();
+  expect((await screen.findByRole("alert")).textContent).toBe("Position on the taskbar was not saved. Disk full");
+});
+
+test("a save that waits goes to its own widget after the page changes", async () => {
+  const start = twoWidgets();
+  const text = { key: "city", label: "City", kind: "text" as const, default: null, options: [], required: false };
+  start.widgets[0].settings = [text, { ...text, key: "note", label: "Note" }];
+  start.widgets[1].settings = [text];
+  const { user, saved } = await backend(start);
+  saved.slow = "update_settings";
+  await user.type(await screen.findByLabelText("City"), "Oslo");
+  await user.type(screen.getByLabelText("Note"), "Work");
+  await user.click(onTaskbar().getByRole("button", { name: /^Weather/ }));
+  saved.slow = "";
+  saved.finish();
+  const saves = () => saved.calls.filter(([cmd]) => cmd === "update_settings");
+  await waitFor(() => expect(saves()).toHaveLength(2));
+  expect(saves().map(([, args]) => args.id)).toEqual(["a", "a"]);
+  expect((saves()[1][1].settings as Args).note).toBe("Work");
+});
+
+test("a change to a group that waits goes to that group after the page changes", async () => {
+  const start = withWidgets(["a", "b", "c", "d"]);
+  start.groups = [
+    { id: "g1", members: ["a", "b"], interval: 8 },
+    { id: "g2", members: ["c", "d"], interval: 8 },
+  ];
+  start.order = ["g1", "g2"];
+  const { user, saved } = await backend(start);
+  const groups = () => onTaskbar().getAllByRole("button", { name: /^Group of 2/ });
+  await user.click(groups()[0]);
+  saved.slow = "update_group";
+  await user.click(within(screen.getByRole("main")).getByRole("button", { name: "Move Clock down" }));
+  const interval = screen.getByLabelText("Rotate every");
+  await user.clear(interval);
+  await user.type(interval, "20");
+  await user.click(groups()[1]);
+  saved.slow = "";
+  saved.finish();
+  const sent = () => saved.calls.filter(([cmd]) => cmd === "update_group");
+  await waitFor(() => expect(sent()).toHaveLength(2));
+  expect(sent().map(([, args]) => args.id)).toEqual(["g1", "g1"]);
 });
 
 const PICK = "plugin:dialog|open";

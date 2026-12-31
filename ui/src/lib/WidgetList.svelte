@@ -49,6 +49,9 @@
   const order = $derived(shownOrder({ ...view, order: pendingOrder ?? view.order }));
   const instances = $derived(new Map(view.instances.map((i) => [i.id, i])));
   const groups = $derived(new Map(view.groups.map((g) => [g.id, g])));
+  const missing = $derived(
+    new Set(view.missingLocal.map((m) => m.id).filter((id) => !view.widgets.some((w) => w.id === id))),
+  );
   const singles = $derived(order.filter((id) => !groups.has(id)));
   const groupIds = $derived(order.filter((id) => groups.has(id)));
   const isGroup = (id: string) => groups.has(id);
@@ -197,8 +200,8 @@
     <ListRow
       {id}
       name={labels[id] ?? inst.widget}
-      line={statusLine(inst)}
-      attention={inst.status.state === "error" || inst.status.state === "blocked"}
+      line={missing.has(inst.widget) ? "Its folder is missing" : statusLine(inst)}
+      attention={missing.has(inst.widget) || inst.status.state === "error" || inst.status.state === "blocked"}
       selected={selectedId === id}
       {nested}
       on={!inst.hidden}

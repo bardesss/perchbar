@@ -345,6 +345,7 @@
         version={view.version}
         onchanged={refresh}
         onwhatsnew={showNews}
+        onlost={(m) => (notice = m)}
       />
     {:else if page?.kind === "news"}
       {#key news}
@@ -377,6 +378,7 @@
       {#key selected.id}
         <WidgetEditor
           instance={selected}
+          current={(id) => view?.instances.find((i) => i.id === id)}
           widget={selectedWidget}
           missing={view.missingLocal.find((m) => m.id === selected.widget)}
           label={labels[selected.id] ?? selected.widget}

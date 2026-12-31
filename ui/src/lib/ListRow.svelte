@@ -52,6 +52,10 @@
     data-switch={id}
     checked={on}
     disabled={locked}
+    onclick={(e) => {
+      // The row under the pointer is another one by the second click.
+      if (e.detail > 1) e.preventDefault();
+    }}
     aria-label={`Show ${name} on the taskbar`}
     onchange={toggle}
   />
