@@ -46,6 +46,7 @@ pub const BUNDLED: &[Template] = &[
     template!("bitcoin-price"),
     template!("world-clock"),
     template!("current-weather"),
+    template!("rotating-prices"),
 ];
 
 /// Widgets a first run starts with, in strip order.
@@ -359,7 +360,7 @@ mod tests {
 
         assert_eq!(
             install_bundled(&widgets).unwrap(),
-            ["bitcoin-price", "current-weather"]
+            ["bitcoin-price", "current-weather", "rotating-prices"]
         );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
         assert_eq!(
@@ -387,7 +388,7 @@ mod tests {
         std::fs::write(dir.path().join(".bitcoin-price.partial"), "x").unwrap();
         assert_eq!(
             install_bundled(dir.path()).unwrap(),
-            ["world-clock", "current-weather"]
+            ["world-clock", "current-weather", "rotating-prices"]
         );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
         assert!(!dir.path().join("bitcoin-price").exists());
@@ -411,7 +412,15 @@ mod tests {
         .unwrap();
         let mut ids: Vec<String> = load_widgets(dir.path()).into_keys().collect();
         ids.sort();
-        assert_eq!(ids, ["bitcoin-price", "current-weather", "world-clock"]);
+        assert_eq!(
+            ids,
+            [
+                "bitcoin-price",
+                "current-weather",
+                "rotating-prices",
+                "world-clock"
+            ]
+        );
     }
 
     #[test]

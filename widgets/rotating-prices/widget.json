@@ -1,0 +1,50 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "rotating-prices",
+  "name": "Rotating Prices",
+  "description": "Coins from Coinbase, US stocks from Finnhub and European stocks from Sparcero, taking turns in one spot.",
+  "author": "Perchbar",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 60,
+  "settings": [
+    {
+      "key": "coins",
+      "label": "Coins, such as BTC",
+      "kind": "list",
+      "default": ["BTC", "ETH", "SOL"]
+    },
+    {
+      "key": "currency",
+      "label": "Currency for coins",
+      "kind": "select",
+      "options": ["USD", "EUR", "GBP"],
+      "default": "USD"
+    },
+    {
+      "key": "stocks",
+      "label": "Stocks, such as AAPL (US) or ASML.AS (Amsterdam)",
+      "kind": "list",
+      "default": []
+    },
+    {
+      "key": "finnhubKey",
+      "label": "Finnhub API key, for US stocks (free at finnhub.io)",
+      "kind": "secret"
+    },
+    {
+      "key": "sparceroKey",
+      "label": "Sparcero API key, for European stocks (free at sparcero.com)",
+      "kind": "secret"
+    },
+    {
+      "key": "rotate",
+      "label": "Seconds per price",
+      "kind": "number",
+      "default": 6
+    }
+  ],
+  "permissions": {
+    "network": ["api.exchange.coinbase.com", "finnhub.io", "mapper.sparcero.com", "mifid.sparcero.com"]
+  }
+}
