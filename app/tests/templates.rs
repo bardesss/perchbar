@@ -84,7 +84,7 @@ impl Installed {
         &self,
         id: &str,
         overrides: Value,
-        http: Arc<FakeHttp>,
+        http: Arc<dyn HttpClient>,
     ) -> Result<Output, RunError> {
         sandbox::run(RunContext {
             manifest: Arc::new(self.manifest(id)),
@@ -245,6 +245,408 @@ async fn bitcoin_template_tooltip_has_four_decimals_below_one() {
         .unwrap();
     let tooltip = out.frames[0].tooltip.as_deref().unwrap();
     assert!(tooltip.starts_with("DOGE-USD $0.1235 \u{b7} "), "{tooltip}");
+}
+
+const BTC: (&str, u16, &str) = (
+    "/products/BTC-USD/stats",
+    200,
+    r#"{"open":"66000.00","last":"67120.41"}"#,
+);
+const ETH: (&str, u16, &str) = (
+    "/products/ETH-USD/stats",
+    200,
+    r#"{"open":"2000","last":"1950"}"#,
+);
+const AAPL: (&str, u16, &str) = (
+    "symbol=AAPL",
+    200,
+    r#"{"c":338.58,"d":-4.82,"dp":-1.4036,"h":343.18,"l":338.12,"o":342,"pc":343.4,"t":1798657011}"#,
+);
+const KEY: &str = "test-key-123456";
+
+/// Answers by the end of the URL, for widgets with several requests at a
+/// time. A URL without an answer fails like a lost connection.
+struct RoutedHttp {
+    answers: Vec<(&'static str, u16, &'static str)>,
+    requests: Mutex<Vec<HttpRequest>>,
+}
+
+impl RoutedHttp {
+    fn with(answers: &[(&'static str, u16, &'static str)]) -> Arc<RoutedHttp> {
+        Arc::new(RoutedHttp {
+            answers: answers.to_vec(),
+            requests: Mutex::default(),
+        })
+    }
+}
+
+impl HttpClient for RoutedHttp {
+    fn send(&self, req: HttpRequest) -> HttpFuture<'_> {
+        let answer = self.answers.iter().find(|a| req.url.ends_with(a.0));
+        self.requests.lock().unwrap().push(req);
+        Box::pin(async move {
+            let (_, status, body) = answer.ok_or("no connection")?;
+            Ok(HttpResponse {
+                status: *status,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: body.to_string(),
+            })
+        })
+    }
+}
+
+/// Each frame's texts joined by spaces, with the color of the last one.
+fn frame_texts(out: &Output) -> Vec<(String, Color)> {
+    out.frames
+        .iter()
+        .map(|f| {
+            let mut color = Color::Default;
+            let mut words = Vec::new();
+            for b in &f.blocks {
+                match b {
+                    Block::Text {
+                        value, color: c, ..
+                    } => {
+                        words.push(value.clone());
+                        color = *c;
+                    }
+                    Block::Icon { name: Some(n), .. } => words.push(format!("<{n}>")),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            (words.join(" "), color)
+        })
+        .collect()
+}
+
+fn tooltip(out: &Output, frame: usize) -> &str {
+    out.frames[frame].tooltip.as_deref().unwrap()
+}
+
+#[tokio::test]
+async fn prices_template_rotates_coins_without_a_key() {
+    let w = Installed::new();
+    let http = RoutedHttp::with(&[BTC, ETH]);
+    let out = w
+        .run(
+            "rotating-prices",
+            json!({"coins": [" btc ", "ETH", "BTC", ""]}),
+            http.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        frame_texts(&out),
+        [
+            ("BTC $67,120 +1.7%".into(), Color::Up),
+            ("ETH $1,950 -2.5%".into(), Color::Down)
+        ]
+    );
+    assert_eq!(out.rotate, Some(6));
+    assert!(
+        tooltip(&out, 0).starts_with("BTC $67,120.41 \u{b7} +1.7% in 24 hours\nUpdated "),
+        "{}",
+        tooltip(&out, 0)
+    );
+    for r in http.requests.lock().unwrap().iter() {
+        assert!(
+            r.url.starts_with("https://api.exchange.coinbase.com/"),
+            "{}",
+            r.url
+        );
+        assert!(r.headers.is_empty(), "{:?}", r.headers);
+    }
+}
+
+#[tokio::test]
+async fn prices_template_adds_stocks_with_the_key_in_a_header() {
+    let w = Installed::new();
+    let http = RoutedHttp::with(&[BTC, AAPL]);
+    let out = w
+        .run(
+            "rotating-prices",
+            json!({"coins": ["BTC"], "stocks": ["aapl"], "finnhubKey": KEY, "rotate": 9}),
+            http.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        frame_texts(&out),
+        [
+            ("BTC $67,120 +1.7%".into(), Color::Up),
+            ("AAPL $338.58 -1.4%".into(), Color::Down)
+        ]
+    );
+    assert_eq!(out.rotate, Some(9));
+    assert!(
+        tooltip(&out, 1).contains("-1.4% since the previous close"),
+        "{}",
+        tooltip(&out, 1)
+    );
+    // The key goes to Finnhub only, never in a URL, and is not shown.
+    for r in http.requests.lock().unwrap().iter() {
+        assert!(!r.url.contains(KEY), "{}", r.url);
+        let sent = r.headers.iter().any(|(_, v)| v == KEY);
+        assert_eq!(sent, r.url.starts_with("https://finnhub.io/"), "{}", r.url);
+    }
+    assert!(!serde_json::to_string(&out).unwrap().contains(KEY));
+}
+
+#[tokio::test]
+async fn prices_template_without_a_key_keeps_the_coins() {
+    let w = Installed::new();
+    for (key, answers) in [
+        (json!(" "), vec![BTC]),
+        (
+            json!(KEY),
+            vec![BTC, ("symbol=AAPL", 401, r#"{"error":"Invalid API key"}"#)],
+        ),
+    ] {
+        let http = RoutedHttp::with(&answers);
+        let out = w
+            .run(
+                "rotating-prices",
+                json!({"coins": ["BTC"], "stocks": ["AAPL"], "finnhubKey": key}),
+                http.clone(),
+            )
+            .await
+            .unwrap();
+        let t = frame_texts(&out);
+        assert_eq!(t[0].0, "BTC $67,120 +1.7%");
+        assert!(t[1].0.ends_with(" <warning>"), "{t:?}");
+        assert!(tooltip(&out, 1).contains("API key"), "{}", tooltip(&out, 1));
+        assert!(!tooltip(&out, 1).contains(KEY));
+        assert_eq!(http.requests.lock().unwrap().len(), answers.len());
+    }
+}
+
+#[tokio::test]
+async fn prices_template_marks_only_the_wrong_tickers() {
+    let w = Installed::new();
+    let http = RoutedHttp::with(&[
+        ("/products/NOPE-USD/stats", 404, r#"{"message":"NotFound"}"#),
+        BTC,
+        (
+            "symbol=ZZZZ",
+            200,
+            r#"{"c":0,"d":null,"dp":null,"h":0,"l":0,"o":0,"pc":0,"t":0}"#,
+        ),
+        ("symbol=ASML.AX", 403, r#"{"error":"no access"}"#),
+        AAPL,
+    ]);
+    let out = w
+        .run(
+            "rotating-prices",
+            json!({"coins": ["NOPE", "BTC"], "stocks": ["ZZZZ", "ASML.AX", "AAPL"], "finnhubKey": KEY}),
+            http,
+        )
+        .await
+        .unwrap();
+    let t: Vec<String> = frame_texts(&out).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(
+        t,
+        [
+            "NOPE <warning>",
+            "BTC $67,120 +1.7%",
+            "ZZZZ <warning>",
+            "ASML.AX <warning>",
+            "AAPL $338.58 -1.4%"
+        ]
+    );
+    assert_eq!(tooltip(&out, 0), "Coinbase has no price for NOPE in USD");
+    assert_eq!(tooltip(&out, 2), "Finnhub has no US stock ZZZZ");
+    assert!(tooltip(&out, 3).contains("with your plan"));
+}
+
+#[tokio::test]
+async fn prices_template_keeps_the_last_price_of_a_failed_request() {
+    let w = Installed::new();
+    let settings = json!({"coins": ["BTC", "ETH"]});
+    let run = |http| w.run("rotating-prices", settings.clone(), http);
+    // Never fetched before: a warning with the reason.
+    let busy = ("/products/ETH-USD/stats", 503, "busy");
+    let out = run(RoutedHttp::with(&[BTC, busy])).await.unwrap();
+    assert_eq!(frame_texts(&out)[1].0, "ETH <warning>");
+    assert_eq!(tooltip(&out, 1), "Coinbase returned HTTP 503");
+
+    run(RoutedHttp::with(&[BTC, ETH])).await.unwrap();
+    // Twice: the old price survives more than one failure.
+    for _ in 0..2 {
+        let out = run(RoutedHttp::with(&[BTC])).await.unwrap();
+        let t = frame_texts(&out);
+        assert_eq!(t[0], ("BTC $67,120 +1.7%".into(), Color::Up));
+        assert_eq!(t[1], ("ETH $1,950 -2.5%".into(), Color::Muted));
+        let tip = tooltip(&out, 1);
+        assert!(
+            tip.contains("Not updated since ") && tip.contains("no connection"),
+            "{tip}"
+        );
+    }
+
+    // Nothing answers: the run fails, so Perchbar keeps what it showed.
+    match run(RoutedHttp::with(&[])).await {
+        Err(RunError::Script(m)) => assert!(m.contains("no connection"), "{m}"),
+        other => panic!("expected Script error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn prices_template_shows_small_prices_and_at_most_twelve() {
+    let w = Installed::new();
+    let shib = (
+        "/products/SHIB-EUR/stats",
+        200,
+        r#"{"open":"0.00000285","last":"0.00000285"}"#,
+    );
+    let doge = (
+        "/products/DOGE-EUR/stats",
+        200,
+        r#"{"open":"0","last":"0.03623"}"#,
+    );
+    let mut coins = vec!["SHIB".to_string(), "DOGE".into()];
+    coins.extend((0..11).map(|i| format!("C{i}")));
+    let out = w
+        .run(
+            "rotating-prices",
+            json!({"coins": coins, "currency": "EUR"}),
+            RoutedHttp::with(&[shib, doge]),
+        )
+        .await
+        .unwrap();
+    let t = frame_texts(&out);
+    assert_eq!(t.len(), 12);
+    assert_eq!(
+        t[0],
+        ("SHIB \u{20ac}0.00000285 0.0%".into(), Color::Default)
+    );
+    assert_eq!(t[1].0, "DOGE \u{20ac}0.0362 0.0%");
+    assert!(tooltip(&out, 0).ends_with("Only the first 12 of 13 are shown"));
+}
+
+#[tokio::test]
+async fn prices_template_without_items_asks_for_one() {
+    let w = Installed::new();
+    let http = RoutedHttp::with(&[]);
+    let out = w
+        .run("rotating-prices", json!({"coins": []}), http.clone())
+        .await
+        .unwrap();
+    assert_eq!(tooltip(&out, 0), "Add a coin or a stock in the settings");
+    assert!(http.requests.lock().unwrap().is_empty());
+}
+
+const EU_KEY: &str = "test-eu-key-987654";
+const ASML_ISIN: (&str, u16, &str) = (
+    "/ticker/ASML?mic=XAMS",
+    200,
+    r#"{"ticker":"ASML","mic":"XAMS","count":1,"isins":["NL0010273215"],"ambiguous":false}"#,
+);
+const EU_PRICES: (&str, u16, &str) = (
+    "/last-prices-pc/?pairs=XAMS:NL0010273215,XETR:DE0007164600",
+    200,
+    r#"{"NL0010273215":{"XAMS":{"EUR":{"p":1294.6,"t":1798648783.1,"pcp":1297.2,"pcpt":1798562383.0}}},
+        "DE0007164600":{"XETR":{"EUR":{"p":195.5,"t":1798636099.2,"pcp":193.16,"pcpt":1798550000.0}}}}"#,
+);
+
+#[tokio::test]
+async fn prices_template_shows_european_stocks() {
+    let w = Installed::new();
+    let http = RoutedHttp::with(&[
+        ASML_ISIN,
+        (
+            "/ticker/SAP?mic=XETR",
+            200,
+            r#"{"count":1,"isins":["DE0007164600"]}"#,
+        ),
+        ("/ticker/ZZZZ?mic=XAMS", 200, r#"{"count":0,"isins":[]}"#),
+        EU_PRICES,
+        BTC,
+        AAPL,
+    ]);
+    let settings = json!({"coins": ["BTC"], "stocks": ["asml.as", "ZZZZ.AS", "SAP.XETR", "AAPL"],
+        "finnhubKey": KEY, "sparceroKey": EU_KEY});
+    for _ in 0..2 {
+        let out = w
+            .run("rotating-prices", settings.clone(), http.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            frame_texts(&out),
+            [
+                ("BTC $67,120 +1.7%".into(), Color::Up),
+                ("ASML.AS \u{20ac}1,295 -0.2%".into(), Color::Down),
+                ("ZZZZ.AS <warning>".into(), Color::Default),
+                ("SAP.XETR \u{20ac}195.50 +1.2%".into(), Color::Up),
+                ("AAPL $338.58 -1.4%".into(), Color::Down)
+            ]
+        );
+        assert!(tooltip(&out, 1).starts_with("ASML.AS \u{20ac}1,294.60 "));
+        assert!(tooltip(&out, 1).ends_with("Data by Sparcero"));
+        assert_eq!(
+            tooltip(&out, 2),
+            "Sparcero knows no stocks called ZZZZ on XAMS"
+        );
+    }
+    let requests = http.requests.lock().unwrap();
+    let count = |end: &str| requests.iter().filter(|r| r.url.ends_with(end)).count();
+    // A known stock is looked up once; prices come in one request per run.
+    assert_eq!(count(ASML_ISIN.0), 1);
+    assert_eq!(count(EU_PRICES.0), 2);
+    // Each key goes to its own service only, in a header.
+    for r in requests.iter() {
+        assert!(!r.url.contains(KEY) && !r.url.contains(EU_KEY), "{}", r.url);
+        let host = url::Url::parse(&r.url).unwrap();
+        let expected: Vec<(String, String)> = match host.host_str().unwrap() {
+            "finnhub.io" => vec![("X-Finnhub-Token".into(), KEY.into())],
+            "api.exchange.coinbase.com" => vec![],
+            _ => vec![("Authorization".into(), format!("Bearer {EU_KEY}"))],
+        };
+        assert_eq!(r.headers, expected, "{}", r.url);
+    }
+}
+
+#[tokio::test]
+async fn prices_template_without_sparcero_keeps_the_rest() {
+    let w = Installed::new();
+    let run = |key: &str, http| {
+        w.run(
+            "rotating-prices",
+            json!({"coins": ["BTC"], "stocks": ["ASML.AS"], "sparceroKey": key}),
+            http,
+        )
+    };
+    // No key: no request to Sparcero, and a hint that names the site.
+    let http = RoutedHttp::with(&[BTC]);
+    let out = run("", http.clone()).await.unwrap();
+    assert_eq!(frame_texts(&out)[1].0, "EU stocks <warning>");
+    assert!(tooltip(&out, 1).contains("sparcero.com"));
+    assert_eq!(http.requests.lock().unwrap().len(), 1);
+
+    let refused = (
+        "/ticker/ASML?mic=XAMS",
+        401,
+        r#"{"error":"invalid_api_key"}"#,
+    );
+    let out = run(EU_KEY, RoutedHttp::with(&[BTC, refused]))
+        .await
+        .unwrap();
+    assert_eq!(frame_texts(&out)[0].0, "BTC $67,120 +1.7%");
+    assert!(tooltip(&out, 1).contains("does not accept the API key"));
+
+    // Found, but the prices do not come: the old price stays, in gray.
+    let one = (
+        "/last-prices-pc/?pairs=XAMS:NL0010273215",
+        200,
+        r#"{"NL0010273215":{"XAMS":{"EUR":{"p":1294.6,"t":1,"pcp":1297.2,"pcpt":1}}}}"#,
+    );
+    run(EU_KEY, RoutedHttp::with(&[BTC, ASML_ISIN, one]))
+        .await
+        .unwrap();
+    let out = run(EU_KEY, RoutedHttp::with(&[BTC])).await.unwrap();
+    assert_eq!(
+        frame_texts(&out)[1],
+        ("ASML.AS \u{20ac}1,295 -0.2%".into(), Color::Muted)
+    );
 }
 
 #[tokio::test]
@@ -441,12 +843,20 @@ fn line_count(path: &Path) -> usize {
 fn bundled_templates_pass_manifest_validation() {
     let w = Installed::new();
     let ids: Vec<&str> = setup::BUNDLED.iter().map(|t| t.id).collect();
-    assert_eq!(ids, ["bitcoin-price", "world-clock", "current-weather"]);
+    assert_eq!(
+        ids,
+        [
+            "bitcoin-price",
+            "world-clock",
+            "current-weather",
+            "rotating-prices"
+        ]
+    );
     for id in ids {
         let dir = w.widget_dir(id);
         let m = manifest::load(&dir).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert_eq!(m.id, id);
-        assert!(line_count(&dir.join("widget.js")) < 60, "{id}/widget.js");
+        assert!(line_count(&dir.join("widget.js")) < 130, "{id}/widget.js");
         let readme = line_count(&dir.join("README.md"));
         assert!(
             (5..=10).contains(&readme),

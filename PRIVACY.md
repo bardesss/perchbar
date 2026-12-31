@@ -25,6 +25,7 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - **Bitcoin Price** comes with Perchbar and is on from the first start. It asks Coinbase (`api.coinbase.com`) for the price of the coin and currency you picked, about once a minute. To stop this, remove the widget from your taskbar in the settings window.
 - **Weather** comes with Perchbar and does nothing until you add it and fill in a place. It sends the place you typed to Open-Meteo (`geocoding-api.open-meteo.com`) to find its coordinates, which it remembers. It sends the coordinates, rounded to about a kilometer, to `api.open-meteo.com` about every hour. [Open-Meteo says](https://open-meteo.com/en/terms) its logs can hold IP addresses and coordinates and are deleted after 90 days. To stop this, remove the widget.
 - **World Clock** also comes with Perchbar and contacts no websites.
+- **Rotating Prices** comes with Perchbar and does nothing until you add it. About once a minute it asks Coinbase (`api.exchange.coinbase.com`) for the price of each coin in your list, in the currency you picked. If you enter your own API key for [Finnhub](https://finnhub.io), it sends that key and the US stocks in your list to `finnhub.io`. If you enter your own key for [Sparcero](https://sparcero.com), it sends that key and the European stocks in your list to `mapper.sparcero.com`, to look each one up, and to `mifid.sparcero.com` for the prices. With a key, these services can link the requests to your account. To stop this, remove the widget, or only the stocks or the key.
 
 The settings window uses Microsoft Edge WebView2, which is part of Windows 11. Microsoft may collect diagnostic data about it. See the [Microsoft privacy statement](https://www.microsoft.com/privacy/privacystatement) and the privacy settings in Windows.
 
@@ -45,7 +46,7 @@ The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.
 
 When a new version is installed, its installer and a temporary copy of Perchbar are put in your temp folder (`%TEMP%`). Perchbar deletes them when it starts and once more 10 minutes later. It leaves a folder alone if anything else is in it.
 
-Perchbar can show a Windows notification with the version number when the daily check finds a new version that it will not install automatically, when automatic downloads of a version keep failing, after an update, and when it gives up on installing one automatically. Windows keeps notifications in its own list.
+Perchbar can show a Windows notification with the version number when the daily check finds a new version that it will not install automatically, when automatic downloads of a version keep failing, after an update, and when it gives up on installing one automatically. Windows keeps notifications in its own list. A click on one opens a `perchbar://` link, which the installer registers in Windows and the uninstaller removes. Such a link can only open the settings window at the update or at What's new.
 
 If **Start with Windows** is on, Windows also keeps an entry that starts Perchbar when you sign in.
 

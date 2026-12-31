@@ -5,6 +5,7 @@ pub mod approvals;
 pub mod commands;
 pub mod display;
 pub mod instances;
+pub mod link;
 pub mod logbook;
 pub mod logger;
 pub mod manifest;

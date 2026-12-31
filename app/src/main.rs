@@ -11,6 +11,7 @@ use tauri::Manager;
 use windows::core::PCWSTR;
 
 use perchbar::commands::AppState;
+use perchbar::link::View;
 use perchbar::prefs::{self, Autostart, NoAutostart, Registration, RegistryAutostart};
 use perchbar::sandbox::ReqwestClient;
 use perchbar::scheduler::Scheduler;
@@ -151,15 +152,18 @@ async fn clean_up(updates: Arc<UpdateService>) {
 fn main() {
     // Before anything else: a helper has no log, no mutex and no window.
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == helper::FLAG) {
+    let first = args.next();
+    if first.as_ref().is_some_and(|a| a == helper::FLAG) {
         helper::main(args);
         return;
     }
+    // Started by a click on a notification.
+    let mut view = first.and_then(|a| View::from_arg(&a));
     if !first_instance() {
         // Started again: the user is looking for it, and the strip may be
         // hidden for lack of room. The first one may still be starting up.
         for _ in 0..50 {
-            if strip::open_running_settings() {
+            if strip::open_running_settings(view) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -299,7 +303,12 @@ fn main() {
     }
     settings_window::spawn_state_bridge(app.handle(), bridge_rx);
 
-    app.run(move |_app, event| match event {
+    app.run(move |app, event| match event {
+        tauri::RunEvent::Ready => {
+            if let Some(view) = view.take() {
+                settings_window::open(app, Some(view.focus().to_string()));
+            }
+        }
         // Closing the settings window must not end Perchbar; only an
         // explicit exit (code Some) quits.
         tauri::RunEvent::ExitRequested { api, code, .. }
