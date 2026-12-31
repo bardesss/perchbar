@@ -7,6 +7,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 ### Added
 
 - For people who make widgets: bars that move by themselves, text with a fixed width that can slide past, icons for play, pause, next and previous, and a `key` that starts the frames again. See [Making your own widget](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#moving-bars-and-long-text).
+- For people who make widgets: buttons. A click on a text or icon runs the widget with the `action` of that button. See [Buttons](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#buttons).
 
 ### Changed
 

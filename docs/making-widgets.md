@@ -155,7 +155,7 @@ Use `secret` for API keys and passwords. A secret cannot have a `default`. Perch
 The file exports one function. Perchbar calls it for every run and shows what it returns:
 
 ```js
-export default async function update({ settings, storage, log, time }) {
+export default async function update({ settings, storage, log, time, action }) {
   // ...
 }
 ```
@@ -180,14 +180,14 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 
 | Block | Fields | Shows |
 |---|---|---|
-| `text` | `value` (text), `size`: `"normal"` or `"small"`, `color`, `width`\*, `scroll`\* | Text |
-| `icon` | `name` or `src`, `tint`, `color` | A built-in icon or your own |
+| `text` | `value` (text), `size`: `"normal"` or `"small"`, `color`, `width`\*, `scroll`\*, `action`\*, `label`\*, `disabled`\* | Text |
+| `icon` | `name` or `src`, `tint`, `color`, `action`\*, `label`\*, `disabled`\* | A built-in icon or your own |
 | `bar` | `value` from 0 to 1, `width` (whole number, 32 by default, at most 200), `color`, `perSecond`\* | A progress bar |
 | `ring` | `value` from 0 to 1, `color` | A round progress bar |
 | `spark` | `values` (2 to 60 numbers), `color` | A small line chart, 32 pixels wide, drawn from the lowest to the highest value |
 | `stack` | `top` and `bottom`, each one block | Two blocks above each other |
 
-\* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text).
+\* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text) and [Buttons](#buttons).
 
 - **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
 - **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`. Any other name shows a dot.
@@ -224,6 +224,35 @@ These need Perchbar 0.6.0 or newer:
 }
 ```
 
+#### Buttons
+
+A `text` or `icon` block becomes a button when you give it an `action`. This needs Perchbar 0.6.0 or newer:
+
+- **`action`** is the name your code gets when someone clicks the button, from 1 to 64 characters.
+- **`label`** says what the button does, in at most 120 characters. People see it when they point at the button. Every button needs one.
+- **`disabled`**, with the value `true`, is for a button that cannot be used now. It keeps its place but looks faded, and a click on it does nothing.
+
+A click runs the widget right away, with the name of the button in `action`. In every other run `action` is `null`. This widget counts up and down:
+
+```js
+export default async function update({ action, storage }) {
+  let count = storage.get("count") ?? 0;
+  if (action === "add") count += 1;
+  if (action === "less" && count > 0) count -= 1;
+  storage.set("count", count);
+
+  return {
+    blocks: [
+      { type: "icon", name: "down", action: "less", label: "Count down", disabled: count === 0 },
+      { type: "text", value: String(count) },
+      { type: "icon", name: "up", action: "add", label: "Count up" },
+    ],
+  };
+}
+```
+
+Every click is one run. A click during a run waits until that run is done, so a widget that takes long to run also reacts late to its buttons. A click next to the buttons does what it does in every widget: it opens the settings, or shows the next widget of a group. A button inside a `stack` is an error.
+
 ### What you can use
 
 **`fetch(url, options)`** gets something from a website. `options` can have `method`, `headers` and `body` (text). The answer has `ok`, `status`, `headers` (an object with lowercase names), `text()` and `json()`. When there is no connection, `fetch` throws an error. If a proxy is set in Windows, `fetch` uses it by itself. For example, with a setting `apiKey` of kind `secret`:
@@ -252,7 +281,9 @@ const data = await res.json();
 
 **`log("text", value)`** writes to the widget's log. `console.log`, `console.warn` and `console.error` do the same with a level.
 
-`fetch`, `format` and `console` always exist. `settings`, `storage`, `log` and `time` come in through `update({ ... })`.
+**`action`** is the name of the button that was clicked, or `null` when the run did not start with a click. See [Buttons](#buttons).
+
+`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time` and `action` come in through `update({ ... })`.
 
 ## Websites and approval
 
@@ -283,7 +314,9 @@ A widget cannot read files on the PC or start programs. An older `widget.json` m
 | 64 KB of storage | `storage.set` fails and keeps the old value |
 | 16 frames, 8 blocks per frame | The run fails: `bad output` |
 | 128 KB of returned data | The run fails: `output too large` |
-| 120 characters per text, 500 per tooltip | The text is cut off |
+| 120 characters per text or `label`, 500 per tooltip | The text is cut off |
+| 64 characters per `action` | The run fails: `bad output` |
+| 5 clicks waiting for their run | More clicks are dropped |
 | 60 values in a `spark` | The last 60 are used |
 | 200 log lines per run, 1 KB per line | More lines are dropped, longer lines are cut off |
 | 64 KB for `widget.json`, 1 MB for `widget.js` | The widget does not load |
