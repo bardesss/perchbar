@@ -841,15 +841,16 @@ impl Renderer {
         let pal = ctx.pal;
         match block {
             Block::Text {
-                value, color, size, ..
-            } => self.draw_text(
-                ctx,
                 value,
-                *size,
-                (x, cy),
-                max_right - x,
-                resolve(color, pal),
-            ),
+                color,
+                size,
+                width,
+                ..
+            } => {
+                let left = max_right - x;
+                let room = width.map_or(left, |w| left.min(w as f32));
+                self.draw_text(ctx, value, *size, (x, cy), room, resolve(color, pal))
+            }
             Block::Icon {
                 name,
                 src,
@@ -1104,16 +1105,24 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    fn text(s: &str, width: Option<u32>, scroll: bool) -> Block {
+        Block::Text {
+            value: s.into(),
+            color: Color::Default,
+            size: TextSize::Normal,
+            width,
+            scroll,
+        }
+    }
+
     fn text_model(s: &str) -> StripModel {
+        blocks_model(vec![text(s, None, false)])
+    }
+
+    fn blocks_model(blocks: Vec<Block>) -> StripModel {
         let out = Output {
             frames: vec![Frame {
-                blocks: vec![Block::Text {
-                    value: s.into(),
-                    color: Color::Default,
-                    size: TextSize::Normal,
-                    width: None,
-                    scroll: false,
-                }],
+                blocks,
                 tooltip: None,
                 key: None,
             }],
@@ -1131,6 +1140,48 @@ mod tests {
                 },
             }],
             generation: 1,
+        }
+    }
+
+    fn metrics(height_dip: f32, scale: f32) -> Metrics {
+        Metrics {
+            vertical: false,
+            height_dip,
+            scale,
+            available_dip: 500.0,
+        }
+    }
+
+    /// Whether any pixel in the columns `from..to` is drawn.
+    fn drawn(b: &Bitmap, from: i32, to: i32) -> bool {
+        (0..b.height)
+            .any(|y| (from..to).any(|x| b.pixels[((y * b.width + x) * 4 + 3) as usize] > 0))
+    }
+
+    #[test]
+    fn long_text_stays_in_its_width() {
+        let mut r = Renderer::new().expect("renderer");
+        let bar = Block::Bar {
+            value: 1.0,
+            color: Color::Up,
+            width: None,
+            per_second: 0.0,
+        };
+        let model = blocks_model(vec![text(&"Wm".repeat(30), Some(90), false), bar]);
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        for scale in [1.0_f32, 2.0] {
+            let m = metrics(48.0, scale);
+            let l = layout(&model, &RotationState::default(), &m, &r);
+            let b = r.render(&l, &model, &m, &pal, None).expect("render");
+            assert!(drawn(&b, px(74.0, scale), px(94.0, scale)), "scale {scale}");
+            assert!(
+                !drawn(&b, px(94.0, scale), px(98.0, scale)),
+                "scale {scale}"
+            );
+            assert!(
+                drawn(&b, px(98.0, scale), px(130.0, scale)),
+                "scale {scale}"
+            );
         }
     }
 
