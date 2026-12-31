@@ -513,7 +513,13 @@ pub(crate) mod testing {
 
         /// Asks `read` each time.
         pub fn reading(read: impl Fn() -> Option<Settings> + Send + Sync + 'static) -> Proxies {
-            Proxies::new(read, script::ask)
+            Proxies::new(read, ask_in_turn)
+        }
+
+        /// Asks Windows without waiting for a turn, to see how long Perchbar
+        /// itself waits.
+        pub fn asking_at_once(settings: Settings) -> Proxies {
+            Proxies::new(move || Some(settings.clone()), script::ask)
         }
 
         /// The proxy at `addr`, of one of `KINDS`.
@@ -550,6 +556,51 @@ pub(crate) mod testing {
         }),
         ("script: SOCKS", |host| format!("SOCKS4a {host}:443")),
     ];
+
+    /// How many setup scripts the tests on this PC let Windows run at a time.
+    const TURNS: usize = 8;
+
+    /// One of the turns that all runs of the tests on this PC share. Windows
+    /// runs the setup scripts of all programs in one service. With 80 questions
+    /// at a time it took longer than [`ANSWER_LIMIT`], with 8 half a second.
+    ///
+    /// It is a locked file: Windows unlocks it when a test program crashes.
+    pub struct Turn(#[allow(dead_code)] std::fs::File);
+
+    impl Turn {
+        fn wait() -> Turn {
+            let folder = std::env::temp_dir().join("perchbar-tests");
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(60) {
+                if let Some(turn) = Turn::take(&folder) {
+                    return turn;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no turn to run a setup script: does a test program hang?");
+        }
+
+        /// None if all turns are taken.
+        pub fn take(folder: &std::path::Path) -> Option<Turn> {
+            std::fs::create_dir_all(folder).unwrap();
+            (0..TURNS).find_map(|n| {
+                let path = folder.join(format!("script-turn-{n}"));
+                let file = std::fs::File::create(path).unwrap();
+                file.try_lock().ok().map(|()| Turn(file))
+            })
+        }
+    }
+
+    /// [`script::ask`], after waiting for a turn. Perchbar starts to count its 3
+    /// seconds when this returns, so they are only for Windows and Perchbar.
+    pub fn ask_in_turn(settings: &Settings, host: &str, done: Done) {
+        let turn = Turn::wait();
+        let done = move |answer| {
+            drop(turn);
+            done(answer);
+        };
+        script::ask(settings, host, Box::new(done));
+    }
 
     /// Offers a setup script to Windows until the tests end. It has threads of
     /// its own, so that a test may wait for it without letting tokio go on.
@@ -960,6 +1011,48 @@ mod tests {
             ("a*a", "https://a/"),
         ] {
             assert!(!direct(exceptions, url), "{exceptions:?} {url}");
+        }
+    }
+
+    /// Set for the test program that `a_crash_gives_the_turns_back` starts.
+    const TURNS_IN: &str = "PERCHBAR_TEST_TURNS_IN";
+
+    #[test]
+    fn a_crash_gives_the_turns_back() {
+        use std::io::Read;
+        use std::os::windows::process::CommandExt;
+
+        let take_all = |folder: &std::path::Path| -> Vec<_> {
+            std::iter::from_fn(|| testing::Turn::take(folder)).collect()
+        };
+        if let Some(folder) = std::env::var_os(TURNS_IN) {
+            let _turns = take_all(folder.as_ref());
+            eprintln!("taken");
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("proxy::tests::a_crash_gives_the_turns_back")
+            .env(TURNS_IN, folder.path())
+            .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = [0; 5];
+        let read = other.stderr.take().unwrap().read_exact(&mut said);
+        let left = take_all(folder.path()).len();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        read.unwrap();
+        assert_eq!((&said, left), (b"taken", 0));
+        // Windows may need a moment to unlock the files.
+        let begin = Instant::now();
+        while take_all(folder.path()).is_empty() {
+            assert!(begin.elapsed() < Duration::from_secs(10), "still taken");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
