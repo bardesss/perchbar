@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { InstanceView, StateView, UpdateView, WidgetView } from "./api";
+import type { FolderReport, InstanceView, StateView, UpdateView, WidgetView } from "./api";
 import App from "./App.svelte";
 
 const FOCUS = "perchbar://focus";
@@ -21,6 +21,14 @@ const AVAILABLE: UpdateView = {
 const scrolled = vi.fn();
 
 beforeEach(() => {
+  // jsdom has no modal dialogs.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
   // jsdom does not lay out, so it has none.
   Element.prototype.scrollIntoView = scrolled;
 });
@@ -220,20 +228,12 @@ test.each(["a", "@update"])("a request for %s closes What's new", async (id) => 
 });
 
 test("adding a widget closes What's new", async () => {
-  const { user, saved } = await openNews(["a"]);
-  // jsdom has no modal dialogs.
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
-  await user.click(await row(/^Add widget$/));
-  saved.view = withWidgets(["a", "c"]);
-  const dialog = await screen.findByRole("dialog");
-  await user.click(dialog.querySelector<HTMLElement>("button.pick")!);
-  await waitFor(() => expect(title()).toBeNull());
-  await waitFor(() => expect(editor("Clock 2")).toBeTruthy());
+  const { user } = await backend(neverAdded());
+  await emit(FOCUS, "@whats-new");
+  await waitFor(() => expect(title()).toBeTruthy());
+  await user.click(rowSwitch());
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  expect(title()).toBeNull();
 });
 
 test("What's new stays open when the selected widget goes", async () => {
@@ -332,6 +332,18 @@ test("a failed read keeps what is typed in the settings", async () => {
 
 type Args = Record<string, unknown>;
 
+const REPORT: FolderReport = {
+  folder: "C:\\mine",
+  id: "mine",
+  name: "Mine",
+  version: "1.0.0",
+  author: "Ann",
+  description: "",
+  permissions: { network: ["example.com"] },
+  replaces: null,
+  errors: [],
+};
+
 const REVIEW = "Waiting for permission review";
 
 /**
@@ -339,13 +351,17 @@ const REVIEW = "Waiting for permission review";
  * named command refuse; `calls` has every command but the reads.
  */
 async function backend(start: StateView) {
-  const saved = { view: start, fail: null as string | null, calls: [] as [string, Args][] };
+  const saved = { view: start, fail: null as string | null, calls: [] as [string, Args][], picked: null as string | null, report: REPORT };
   let ready = false;
   mockIPC(
     (cmd, payload) => {
       if (cmd === "get_state") return structuredClone(saved.view);
       if (cmd === "get_logs") return [];
-      if (cmd.startsWith("plugin:")) return null;
+      if (cmd === "plugin:dialog|open") {
+        saved.calls.push([cmd, {}]);
+        if (cmd === saved.fail) throw new Error("no picker");
+        return saved.picked;
+      }
       const args = payload as Args;
       saved.calls.push([cmd, args]);
       if (cmd === saved.fail) throw { message: "Disk full" };
@@ -368,6 +384,12 @@ async function backend(start: StateView) {
       }
       if (cmd === "remove_widget") {
         view.missingLocal = view.missingLocal.filter((m) => m.id !== args.id);
+      }
+      if (cmd === "inspect_folder") return saved.report;
+      if (cmd === "install_local") {
+        const made = withWidgets([]).widgets[0];
+        view.widgets.push({ ...made, id: "mine", name: "Mine", local: true });
+        return "mine";
       }
       if (cmd === "approve_permissions") {
         const widget = view.widgets.find((w) => w.id === args.id)!;
@@ -534,5 +556,78 @@ test("switching off a member of a group opens that widget", async () => {
   await user.click(onTaskbar().getByRole("button", { name: /^Group of 3/ }));
   await user.click(rowSwitch());
   await waitFor(() => expect(available().getByRole("switch", { name: CLOCK })).toBeTruthy());
+  expect(editor("Clock")).toBeTruthy();
+});
+
+const PICK = "plugin:dialog|open";
+const loadFolder = () => row(/^Load from folder\.\.\.$/);
+
+test("Load from folder opens the picker at once", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await loadFolder());
+  await waitFor(() => expect(saved.calls).toEqual([[PICK, {}]]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("cancelling the picker changes nothing", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  await user.click(await loadFolder());
+  await new Promise((done) => setTimeout(done));
+  expect(saved.calls).toEqual([[PICK, {}]]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(editor("Clock")).toBeTruthy();
+});
+
+test("a folder is installed after approval", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog", { name: "Load from folder" }));
+  expect(dialog.getByText("example.com")).toBeTruthy();
+  expect(saved.calls.map(([cmd]) => cmd)).toEqual([PICK, "inspect_folder"]);
+  await user.click(dialog.getByRole("button", { name: "Install" }));
+  await waitFor(() => expect(editor("Mine")).toBeTruthy());
+  expect(saved.calls.at(-1)).toEqual([
+    "install_local",
+    { path: "C:\\mine", permissions: { network: ["example.com"] }, replace: false },
+  ]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("Cancel in the review installs nothing", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog"));
+  await user.click(dialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(saved.calls.map(([cmd]) => cmd)).toEqual([PICK, "inspect_folder"]);
+  // And it can be opened again.
+  await user.click(await loadFolder());
+  await screen.findByRole("dialog");
+});
+
+test("a folder with errors cannot be installed", async () => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  saved.report = { ...REPORT, errors: ["widget.js is missing"] };
+  await user.click(await loadFolder());
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByRole("alert").textContent).toContain("widget.js is missing");
+  expect(dialog.queryByRole("button", { name: /Install/ })).toBeNull();
+  await user.click(dialog.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test.each([
+  [PICK, "Cannot open the folder picker"],
+  ["inspect_folder", "Disk full"],
+])("a failed %s shows above the page", async (cmd, message) => {
+  const { user, saved } = await backend(withWidgets(["a"]));
+  saved.picked = "C:\\mine";
+  saved.fail = cmd;
+  await user.click(await loadFolder());
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
   expect(editor("Clock")).toBeTruthy();
 });

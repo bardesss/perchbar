@@ -5,14 +5,16 @@
     FOCUS_UPDATE,
     FOCUS_WHATS_NEW,
     getState,
+    inspectFolder,
     onFocus,
     onStateChanged,
+    pickFolder,
     sendReady,
     setHidden,
     type CommandError,
+    type FolderReport,
     type StateView,
   } from "./api";
-  import AddWidgetDialog from "./lib/AddWidgetDialog.svelte";
   import type { AvailableRow } from "./lib/available";
   import AvailableList from "./lib/AvailableList.svelte";
   import AppSettings from "./lib/AppSettings.svelte";
@@ -20,6 +22,7 @@
   import { instanceLabels } from "./lib/form";
   import { latestRefresher } from "./lib/latest";
   import type { Page } from "./lib/page";
+  import LoadFolderDialog from "./lib/LoadFolderDialog.svelte";
   import { keyedSavers } from "./lib/saving";
   import WidgetEditor from "./lib/WidgetEditor.svelte";
   import WidgetList from "./lib/WidgetList.svelte";
@@ -33,7 +36,10 @@
   let page: Page | null = $state(null);
   /** Goes up on every state change; open logs refetch on it. */
   let changes = $state(0);
-  let adding = $state(false);
+  /** The picked widget folder under review. */
+  let report: FolderReport | null = $state(null);
+  /** Between the click on Load from folder and the review. */
+  let loading = false;
   /** Counts up each time What's new is asked for, so it starts at the top again. */
   let news = $state(0);
   /** What's new takes the focus when asked for, not after a failed read. */
@@ -44,6 +50,11 @@
   $effect(() => {
     void [page, news];
     if (main) main.scrollTop = 0;
+  });
+
+  // A message is at the top.
+  $effect(() => {
+    if (notice && main) main.scrollTop = 0;
   });
 
   /** What's new belongs to the settings. */
@@ -190,6 +201,29 @@
     return row.kind === "instance" ? switchInList(row.id, true) : add(row.id, inList);
   }
 
+  async function loadFolder() {
+    if (loading) return;
+    loading = true;
+    notice = null;
+    try {
+      const path = await pickFolder().catch(() => {
+        throw { message: "Cannot open the folder picker" };
+      });
+      if (path !== null) report = await inspectFolder(path);
+    } catch (e) {
+      notice = (e as CommandError).message;
+    } finally {
+      loading = false;
+    }
+  }
+
+  function installed(id: string) {
+    report = null;
+    open({ kind: "widget", id });
+    // Its old copies may have come back with it: then one of those.
+    reconcilePage();
+  }
+
   async function backToSettings() {
     open({ kind: "settings" });
     await tick();
@@ -268,11 +302,8 @@
         <AvailableList {view} {labels} {page} onselect={open} onshow={showRow} />
       {/if}
     </div>
-    <div class="add">
-      <button type="button" class="btn" disabled={!view} onclick={() => (adding = true)}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
-        Add widget
-      </button>
+    <div class="load">
+      <button type="button" class="btn" disabled={!view} onclick={loadFolder}>Load from folder...</button>
     </div>
     <div class="bottom">
       <button
@@ -372,20 +403,12 @@
   </main>
 </div>
 
-{#if view}
-  <AddWidgetDialog
-    open={adding}
-    widgets={view.widgets}
-    missing={view.missingLocal}
-    onchanged={refresh}
-    onclose={() => (adding = false)}
-    onadded={(id) => {
-      adding = false;
-      wantedId = id;
-      void refresh();
-    }}
-  />
-{/if}
+<LoadFolderDialog
+  {report}
+  onchanged={refresh}
+  oninstalled={installed}
+  onclose={() => (report = null)}
+/>
 
 <style>
   .layout {
@@ -419,7 +442,7 @@
     scrollbar-gutter: stable;
   }
 
-  .add {
+  .load {
     padding: 8px 12px 12px;
   }
 
@@ -489,7 +512,7 @@
       padding-block: 8px 4px;
     }
 
-    .add,
+    .load,
     .bottom {
       padding-block: 4px;
     }
