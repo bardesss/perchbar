@@ -257,7 +257,7 @@ Every click is one run. A click during a run waits until that run is done, so a 
 
 ### What you can use
 
-**`fetch(url, options)`** gets something from a website. `options` can have `method`, `headers` and `body` (text). The answer has `ok`, `status`, `headers` (an object with lowercase names), `text()` and `json()`. When there is no connection, `fetch` throws an error. If a proxy is set by hand in Windows, also a SOCKS proxy, `fetch` uses it by itself. For example, with a setting `apiKey` of kind `secret`:
+**`fetch(url, options)`** gets something from a website. `options` can have `method`, `headers` and `body` (text). The answer has `ok`, `status`, `headers` (an object with lowercase names), `text()` and `json()`. When there is no connection, `fetch` throws an error. If a proxy is set in Windows, by hand or with a setup script, `fetch` uses it by itself. Finding it can take up to 3 seconds of the 10 that a run has. For example, with a setting `apiKey` of kind `secret`:
 
 ```js
 if (!settings.apiKey) throw new Error("Fill in the API key in the settings");

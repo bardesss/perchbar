@@ -3,11 +3,11 @@
 //! Each is installed as a hidden `__host_*` global that `prelude.js` captures
 //! and deletes before widget code runs. Values cross the boundary as JSON text.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Offset, TimeZone, Timelike};
 use rquickjs::{Ctx, Exception, Function};
@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 
 use super::{permissions, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse};
 use crate::logbook::{LogBook, LogLevel};
-use crate::proxy::Proxies;
+use crate::proxy::{no_connection, Proxies};
 use crate::secrets::Redactor;
 
 /// Maximum serialized size of one instance's storage object.
@@ -30,9 +30,9 @@ tokio::task_local! {
     /// policy runs inside the polling task, so it reads the list from here.
     /// Unset means nothing is allowed.
     static ALLOWED_HOSTS: Vec<String>;
-    /// Whether the request being sent on this task was redirected, so a
-    /// server has answered it.
-    static REDIRECTED: Cell<bool>;
+    /// Where the request being sent on this task was redirected to last. If it
+    /// was, a server has answered it.
+    static REDIRECTED: RefCell<Option<url::Url>>;
 }
 
 /// The real HTTPS client: rustls, a 10 s timeout, a 2 MB body cap, and a
@@ -53,7 +53,7 @@ impl ReqwestClient {
         configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
     ) -> Self {
         let policy = reqwest::redirect::Policy::custom(|attempt| {
-            let _ = REDIRECTED.try_with(|r| r.set(true));
+            let _ = REDIRECTED.try_with(|r| r.replace(Some(attempt.url().clone())));
             let mut chain = attempt.previous().to_vec();
             chain.push(attempt.url().clone());
             if policy_decision(&chain) {
@@ -81,6 +81,34 @@ impl ReqwestClient {
         ReqwestClient { client, proxies }
     }
 
+    /// Finds the proxy first. If a setup script names several and the first
+    /// cannot be reached, it tries once more with the next: nothing was sent.
+    async fn send_request(
+        &self,
+        request: reqwest::RequestBuilder,
+        allowed: &[String],
+    ) -> Result<reqwest::Response, HttpError> {
+        let proxies = self.proxies.as_ref();
+        let again = request.try_clone();
+        if let Some(proxies) = proxies {
+            proxies.prepare(allowed.iter().map(String::as_str)).await;
+        }
+        let sent = Instant::now();
+        let e = match request.send().await {
+            Ok(resp) => return Ok(resp),
+            Err(e) => e,
+        };
+        let error = send_error(&e, proxies);
+        if e.is_connect() && no_connection(&e) {
+            let next = failed_url(&e).zip(proxies);
+            let next = next.is_some_and(|(url, p)| p.set_aside(&url, sent));
+            if let Some(again) = again.filter(|_| next && !redirected()) {
+                return again.send().await.map_err(|e| send_error(&e, proxies));
+            }
+        }
+        Err(error)
+    }
+
     async fn fetch(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| HttpError::Other(format!("invalid method {:?}", req.method)))?;
@@ -91,10 +119,7 @@ impl ReqwestClient {
         if let Some(body) = req.body {
             builder = builder.body(body);
         }
-        let mut resp = builder
-            .send()
-            .await
-            .map_err(|e| send_error(&e, self.proxies.as_ref()))?;
+        let mut resp = self.send_request(builder, &req.allowed_hosts).await?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
@@ -122,35 +147,38 @@ impl ReqwestClient {
     }
 }
 
-/// How hyper-util ends its error when it cannot connect to a SOCKS proxy.
-const NO_SOCKS_CONNECTION: &str = "failed to create underlying connection";
+/// Whether the request on this task was redirected. True outside any scope.
+fn redirected() -> bool {
+    REDIRECTED
+        .try_with(|r| r.borrow().is_some())
+        .unwrap_or(true)
+}
 
-/// Offline only when no connection was made at all: the name lookup or the
-/// TCP connection failed with an error from Windows. `is_connect` alone is too
-/// wide, because it includes a TLS handshake that a server broke off. With a
-/// proxy, the connection is the one to the proxy.
+/// The address that could not be reached: the error itself names the first one,
+/// also after a redirect.
+fn failed_url(e: &reqwest::Error) -> Option<url::Url> {
+    let redirect = REDIRECTED.try_with(|r| r.borrow().clone()).ok().flatten();
+    redirect.or(e.url().cloned())
+}
+
+/// Offline only when no connection was made at all. `is_connect` alone is too
+/// wide, because it includes a TLS handshake that a server broke off.
 fn send_error(e: &reqwest::Error, proxies: Option<&Proxies>) -> HttpError {
-    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
-    let redirected = REDIRECTED.try_with(Cell::get).unwrap_or(true);
-    let mut causes = std::iter::successors(std::error::Error::source(e), |e| e.source());
-    let no_connection = causes.any(|e| match e.downcast_ref::<std::io::Error>() {
-        Some(e) => {
-            e.raw_os_error().is_some() && !matches!(e.kind(), ConnectionAborted | ConnectionReset)
-        }
-        // For a SOCKS proxy hyper-util does not pass on the error from Windows.
-        None => e.to_string().ends_with(NO_SOCKS_CONNECTION),
-    });
-    let through_proxy = e.is_connect()
-        && e.url()
-            .zip(proxies)
-            .is_some_and(|(url, p)| p.proxy_for(url).is_some());
+    let no_connection = no_connection(e);
+    let url = failed_url(e).filter(|_| e.is_connect());
+    let asked = url.as_ref().zip(proxies);
+    let through_proxy = asked.is_some_and(|(url, p)| p.proxy_for(url).is_some());
     // Without the proxy's address: a widget has no need to know it.
     let text = match (through_proxy, no_connection) {
         (true, true) => format!("cannot reach the proxy set in Windows: {}", describe(e)),
         (true, false) => format!("through the proxy set in Windows: {}", describe(e)),
         (false, _) => describe(e),
     };
-    if e.is_connect() && no_connection && !redirected {
+    let text = match asked.is_some_and(|(url, p)| p.script_failed(url)) {
+        true => format!("the proxy setup script set in Windows could not be used; {text}"),
+        false => text,
+    };
+    if e.is_connect() && no_connection && !redirected() {
         HttpError::Offline(text)
     } else {
         HttpError::Other(text)
@@ -173,7 +201,7 @@ impl Default for ReqwestClient {
 impl HttpClient for ReqwestClient {
     fn send(&self, req: HttpRequest) -> HttpFuture<'_> {
         let allowed = req.allowed_hosts.clone();
-        let fetch = REDIRECTED.scope(Cell::new(false), self.fetch(req));
+        let fetch = REDIRECTED.scope(RefCell::default(), self.fetch(req));
         Box::pin(ALLOWED_HOSTS.scope(allowed, fetch))
     }
 }
@@ -410,7 +438,7 @@ mod tests {
     use super::super::RunContext;
     use super::*;
     use crate::display::Block;
-    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then, KINDS};
+    use crate::proxy::testing::{closed_port, ScriptServer, TestProxy, TestSite, Then, KINDS};
     use crate::proxy::Settings;
 
     /// Serves one canned raw HTTP response to each of `n` connections.
@@ -581,12 +609,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_proxy_a_request_goes_direct() {
         let site = TestSite::start(&["api.example.com"], HI).await;
-        let cert = reqwest::Certificate::from_der(&site.cert).unwrap();
-        let client = ReqwestClient::build(Some(Proxies::reading(|| None)), |c| {
-            c.add_root_certificate(cert)
-                .resolve("api.example.com", site.addr)
-        });
-        let url = format!("https://api.example.com:{}/", site.addr.port());
+        let (client, url) = direct(&site, Proxies::reading(|| None));
         let resp = client.send(get(&url, &["api.example.com"])).await.unwrap();
         assert_eq!(resp.body, "hi");
     }
@@ -643,8 +666,8 @@ mod tests {
     #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_offline() {
         for (kind, _) in KINDS {
-            let servers = format!("{kind}{}", closed_port().await);
-            let client = ReqwestClient::build(Some(Proxies::fixed(&servers, "")), |c| c);
+            let proxies = Proxies::at(kind, closed_port().await);
+            let client = ReqwestClient::build(Some(proxies), |c| c);
             let req = get("https://api.example.com/", &["api.example.com"]);
             let err = client.send(req).await.unwrap_err();
             assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
@@ -703,7 +726,7 @@ mod tests {
         let proxy = TestProxy::start(Then::Join(site.addr)).await;
         let now = Arc::new(Mutex::new(Some(Settings {
             servers: closed_port().await.to_string(),
-            exceptions: String::new(),
+            ..Default::default()
         })));
         let read = now.clone();
         let proxies = Proxies::reading(move || read.lock().unwrap().clone());
@@ -712,6 +735,122 @@ mod tests {
         assert!(client.send(req()).await.is_err());
         now.lock().unwrap().as_mut().unwrap().servers = proxy.addr.to_string();
         assert_eq!(client.send(req()).await.unwrap().body, "hi");
+    }
+
+    /// A client that finds `api.example.com` at `site` without a proxy, and the
+    /// address to ask for.
+    fn direct(site: &TestSite, proxies: Proxies) -> (ReqwestClient, String) {
+        let cert = reqwest::Certificate::from_der(&site.cert).unwrap();
+        let client = ReqwestClient::build(Some(proxies), |c| {
+            c.add_root_certificate(cert)
+                .resolve("api.example.com", site.addr)
+        });
+        let url = format!("https://api.example.com:{}/", site.addr.port());
+        (client, url)
+    }
+
+    #[tokio::test]
+    async fn detection_that_finds_nothing_goes_direct() {
+        let site = TestSite::start(&["api.example.com"], HI).await;
+        let detect = Settings {
+            detect: true,
+            ..Default::default()
+        };
+        let (client, url) = direct(&site, Proxies::of(detect));
+        let resp = client.send(get(&url, &["api.example.com"])).await.unwrap();
+        assert_eq!(resp.body, "hi");
+    }
+
+    #[tokio::test]
+    async fn a_silent_script_server_costs_3_seconds_at_most() {
+        let site = TestSite::start(&["api.example.com"], HI).await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let script = format!(
+            "function FindProxyForURL(url, host) {{ return 'PROXY {}'; }}",
+            proxy.addr
+        );
+        let server = ScriptServer::answering("200 OK", &script, Duration::from_secs(5));
+        let (client, url) = direct(&site, Proxies::of(server.settings()));
+        // Other hosts of the widget are asked for at the same time.
+        let allowed = ["api.example.com", "b.example.com", "c.example.com"];
+        let started = Instant::now();
+        let resp = client.send(get(&url, &allowed)).await.unwrap();
+        assert_eq!(resp.body, "hi");
+        let waited = started.elapsed().as_millis();
+        assert!((2_900..4_500).contains(&waited), "{waited}");
+        assert!(proxy.asked().is_empty(), "direct for now");
+        // The answer came later, and is there for a next run.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let resp = client.send(get(&url, &allowed)).await.unwrap();
+        assert_eq!(resp.body, "hi");
+        assert_eq!(proxy.asked().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_script_is_named_when_the_request_fails_too() {
+        let server = ScriptServer::answering("404 Not Found", "", Duration::ZERO);
+        let nowhere = TestSite {
+            addr: closed_port().await,
+            cert: TestSite::start(&["api.example.com"], HI).await.cert,
+        };
+        let (client, url) = direct(&nowhere, Proxies::of(server.settings()));
+        let err = client.send(get(&url, &[])).await.unwrap_err();
+        assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("the proxy setup script set in Windows could not be used"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_next_proxy_of_a_script_is_tried_once() {
+        let site = TestSite::start(&["api.example.com"], HI).await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let closed = closed_port().await;
+        let says = format!("PROXY {closed}; PROXY {}", proxy.addr);
+        let client = trusting(&site, Proxies::of(ScriptServer::says(&says).settings()));
+        let mut req = get("https://api.example.com/", &["api.example.com"]);
+        req.method = "POST".into();
+        req.body = Some("once".into());
+        assert_eq!(client.send(req).await.unwrap().body, "hi");
+        assert_eq!(proxy.asked().len(), 1);
+
+        let says = format!(
+            "PROXY {closed}; PROXY {}; PROXY {}",
+            closed_port().await,
+            proxy.addr
+        );
+        let client = trusting(&site, Proxies::of(ScriptServer::says(&says).settings()));
+        let req = get("https://api.example.com/", &["api.example.com"]);
+        let err = client.send(req).await.unwrap_err();
+        assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
+        assert_eq!(proxy.asked().len(), 1, "not a third time");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_was_redirected_is_not_sent_again() {
+        let to =
+            "HTTP/1.1 302 Found\r\nLocation: https://b.example.com/\r\nContent-Length: 0\r\n\r\n";
+        let hosts = ["a.example.com", "b.example.com"];
+        let site = TestSite::start(&hosts, to).await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let server = ScriptServer::start(&format!(
+            "function FindProxyForURL(url, host) {{
+                if (host == 'a.example.com') return 'PROXY {0}';
+                return 'PROXY {1}; PROXY {0}';
+            }}",
+            proxy.addr,
+            closed_port().await
+        ));
+        let client = trusting(&site, Proxies::of(server.settings()));
+        let send = || client.send(get("https://a.example.com/", &hosts));
+        assert!(send().await.is_err());
+        assert_eq!(proxy.asked(), ["CONNECT a.example.com:443 HTTP/1.1"]);
+        // The next request knows that the first proxy does not work.
+        let _ = send().await;
+        let b = "CONNECT b.example.com:443 HTTP/1.1".to_string();
+        assert!(proxy.asked().contains(&b), "{:?}", proxy.asked());
     }
 
     /// Runs the Bitcoin Price widget that comes with Perchbar.
