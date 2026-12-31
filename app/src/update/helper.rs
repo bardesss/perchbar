@@ -335,11 +335,14 @@ mod tests {
     use std::os::windows::io::AsRawHandle;
     use std::time::Instant;
     use windows::Win32::Security::{
-        InitializeSecurityDescriptor, SetKernelObjectSecurity, SetSecurityDescriptorDacl, ACL,
+        AdjustTokenPrivileges, ImpersonateSelf, InitializeSecurityDescriptor, RevertToSelf,
+        SecurityImpersonation, SetKernelObjectSecurity, SetSecurityDescriptorDacl, ACL,
         ACL_REVISION, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR,
+        TOKEN_ADJUST_PRIVILEGES,
     };
     use windows::Win32::System::Threading::{
-        CreateMutexW, TerminateProcess, PROCESS_TERMINATE, PROCESS_WRITE_DAC,
+        CreateMutexW, GetCurrentThread, OpenThreadToken, TerminateProcess, PROCESS_TERMINATE,
+        PROCESS_WRITE_DAC,
     };
 
     #[test]
@@ -644,6 +647,37 @@ mod tests {
         lines.collect::<Vec<_>>().join("; ")
     }
 
+    /// This thread without the privileges of its user. In CI that user is an
+    /// administrator with the debug privilege, which opens any process.
+    struct Unprivileged;
+
+    impl Unprivileged {
+        fn new() -> Unprivileged {
+            // SAFETY: the token goes to a valid place and has one owner.
+            unsafe {
+                ImpersonateSelf(SecurityImpersonation).unwrap();
+                let this = Unprivileged;
+                let mut token = Owned::new(HANDLE::default());
+                OpenThreadToken(
+                    GetCurrentThread(),
+                    TOKEN_ADJUST_PRIVILEGES,
+                    true,
+                    &mut *token,
+                )
+                .unwrap();
+                AdjustTokenPrivileges(*token, true, None, 0, None, None).unwrap();
+                this
+            }
+        }
+    }
+
+    impl Drop for Unprivileged {
+        fn drop(&mut self) {
+            // SAFETY: only ends what `new` began.
+            unsafe { RevertToSelf().unwrap() };
+        }
+    }
+
     /// Takes away all access to `process`, as Windows does for its own.
     fn close_off(process: HANDLE) {
         let mut descriptor = SECURITY_DESCRIPTOR::default();
@@ -687,6 +721,7 @@ mod tests {
             Owned::new(OpenProcess(access, false, pid).unwrap())
         };
         close_off(*child);
+        let _unprivileged = Unprivileged::new();
         let refused = open(pid).err().map(|e| e.code());
         let as_new = installer_runs(old.id(), u64::MAX, &[]);
         old.kill().unwrap();
