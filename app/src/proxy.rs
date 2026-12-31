@@ -2,9 +2,10 @@
 //!
 //! Not reqwest's `system-proxy` feature: that takes `https=proxy:81` for the
 //! name of a computer, skips some exceptions and reads the settings only when a
-//! client is built. A setup script, automatic detection, a SOCKS proxy and a
-//! proxy that asks for a sign-in are not supported here either.
+//! client is built. A setup script, automatic detection and a proxy that asks
+//! for a sign-in are not supported here either.
 
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use url::{Host, Url};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// `proxy:8080` for everything, or one per kind of address:
-    /// `http=proxy:80;https=proxy:81`.
+    /// `http=proxy:80;https=proxy:81`. `socks=` is for all kinds.
     pub servers: String,
     /// Addresses that do not go through the proxy: `*.example.com;<local>`.
     pub exceptions: String,
@@ -53,17 +54,23 @@ impl Settings {
         if url.scheme() != "https" || self.is_exception(url) {
             return None;
         }
-        let mut for_all = None;
+        let (mut for_all, mut socks) = (None, None);
         for entry in split(&self.servers) {
             match entry.split_once('=') {
                 Some((kind, server)) if kind.eq_ignore_ascii_case("https") => {
-                    return server_url(server);
+                    return server_url(server, "http");
+                }
+                Some((kind, server)) if kind.eq_ignore_ascii_case("socks") => {
+                    socks = socks.or(server_url(server, "socks"));
                 }
                 Some(_) => {}
                 None => for_all = for_all.or(Some(entry)),
             }
         }
-        server_url(for_all?)
+        match for_all {
+            Some(server) => server_url(server, "http"),
+            None => socks,
+        }
     }
 
     fn is_exception(&self, url: &Url) -> bool {
@@ -116,14 +123,23 @@ fn split(list: &str) -> impl Iterator<Item = &str> {
         .filter(|entry| !entry.is_empty())
 }
 
-/// None for a kind of proxy that Perchbar cannot use, such as SOCKS.
-fn server_url(server: &str) -> Option<Url> {
-    let url = match server.contains("://") {
-        true => Url::parse(server),
-        false => Url::parse(&format!("http://{server}")),
+/// The address in the form reqwest knows. `plain` is the kind of proxy when
+/// `server` does not say it. None for a kind that Perchbar cannot use.
+fn server_url(server: &str, plain: &str) -> Option<Url> {
+    let (kind, address) = server.split_once("://").unwrap_or((plain, server));
+    // With SOCKS the proxy looks up the host name, also where Windows means the
+    // plain version 4: reqwest would send that only the first address of a
+    // website, and it cannot hold an IPv6 address.
+    let scheme = match kind.to_ascii_lowercase().as_str() {
+        "http" => "http",
+        "https" => "https",
+        "socks" | "socks4" | "socks4a" => "socks4a",
+        "socks5" | "socks5h" => "socks5h",
+        _ => return None,
     };
-    url.ok()
-        .filter(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+    Url::parse(&format!("{scheme}://{address}"))
+        .ok()
+        .filter(|u| u.host_str().is_some_and(|h| !h.is_empty()))
 }
 
 /// Splits `host:81`. An IPv6 address holds colons of its own.
@@ -165,7 +181,11 @@ impl Proxies {
     /// The proxy set in Windows. None if an environment variable sets one:
     /// reqwest uses that by itself, and it comes first.
     pub fn windows() -> Option<Proxies> {
-        let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        Self::unless_in(|name| std::env::var_os(name))
+    }
+
+    fn unless_in(environment: impl Fn(&str) -> Option<OsString>) -> Option<Proxies> {
+        let set = |name| environment(name).is_some_and(|v| !v.is_empty());
         // Windows ignores the case of these names.
         if ["HTTPS_PROXY", "ALL_PROXY"].into_iter().any(set) {
             return None;
@@ -213,9 +233,21 @@ pub(crate) mod testing {
         Say(&'static str),
     }
 
+    /// A kind of proxy: what Windows writes before its address, and what the
+    /// first line in `heads` says when a client asks for `host:443`.
+    type Kind = (&'static str, fn(&str) -> String);
+
+    pub const KINDS: [Kind; 3] = [
+        ("", |host| format!("CONNECT {host}:443 HTTP/1.1")),
+        ("socks=", |host| format!("SOCKS4a {host}:443")),
+        ("socks5://", |host| format!("SOCKS5 {host}:443")),
+    ];
+
+    /// Speaks HTTP, SOCKS 4a and SOCKS 5: the first byte tells which.
     pub struct TestProxy {
         pub addr: SocketAddr,
-        /// Everything clients sent before the tunnel was open.
+        /// Everything clients sent before the tunnel was open. For SOCKS a
+        /// line that says what was asked, then the bytes.
         pub heads: Arc<Mutex<Vec<String>>>,
         /// The first byte each client sent through the tunnel.
         pub first_bytes: Arc<Mutex<Vec<u8>>>,
@@ -242,7 +274,12 @@ pub(crate) mod testing {
         }
 
         pub fn proxies(&self) -> Proxies {
-            Proxies::fixed(&self.addr.to_string(), "")
+            self.proxies_as("")
+        }
+
+        /// `kind` is the first part of one of `KINDS`.
+        pub fn proxies_as(&self, kind: &str) -> Proxies {
+            Proxies::fixed(&format!("{kind}{}", self.addr), "")
         }
 
         /// The first line of each request to the proxy.
@@ -259,7 +296,16 @@ pub(crate) mod testing {
         heads: &Mutex<Vec<String>>,
         first_bytes: &Mutex<Vec<u8>>,
     ) -> std::io::Result<()> {
-        let head = read_head(&mut client).await?;
+        let mut version = [0];
+        client.peek(&mut version).await?;
+        let (head, opened) = match version[0] {
+            4 => read_socks4(&mut client).await?,
+            5 => read_socks5(&mut client).await?,
+            _ => {
+                let head = read_head(&mut client).await?;
+                (head, &b"HTTP/1.1 200 OK\r\n\r\n"[..])
+            }
+        };
         heads.lock().unwrap().push(head.clone());
         let asked = head.split_whitespace().nth(1).unwrap_or_default();
         let mut site = match then {
@@ -267,12 +313,65 @@ pub(crate) mod testing {
             Then::JoinAsked => TcpStream::connect(asked).await?,
             Then::Say(answer) => return client.write_all(answer.as_bytes()).await,
         };
-        client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+        client.write_all(opened).await?;
         let first = client.read_u8().await?;
         first_bytes.lock().unwrap().push(first);
         site.write_u8(first).await?;
         tokio::io::copy_bidirectional(&mut client, &mut site).await?;
         Ok(())
+    }
+
+    /// What was asked, and the answer that opens the tunnel.
+    type Asked = std::io::Result<(String, &'static [u8])>;
+
+    async fn read_socks4(client: &mut TcpStream) -> Asked {
+        // Version, command, port, address and an empty user name.
+        let mut sent = vec![0; 9];
+        client.read_exact(&mut sent).await?;
+        let port = u16::from_be_bytes([sent[2], sent[3]]);
+        let asked = match sent[4..8] {
+            // Not an address: the host name follows.
+            [0, 0, 0, _] => {
+                let start = sent.len();
+                while sent.len() == start || !sent.ends_with(&[0]) {
+                    sent.push(client.read_u8().await?);
+                }
+                let name = String::from_utf8_lossy(&sent[start..sent.len() - 1]);
+                format!("SOCKS4a {name}:{port}")
+            }
+            _ => format!("SOCKS4 {:?}:{port}", &sent[4..8]),
+        };
+        let head = format!("{asked}\n{}", sent.escape_ascii());
+        Ok((head, &[0, 90, 0, 0, 0, 0, 0, 0]))
+    }
+
+    async fn read_socks5(client: &mut TcpStream) -> Asked {
+        // Version and the ways to sign in; the answer picks "none".
+        let mut sent = vec![0; 2];
+        client.read_exact(&mut sent).await?;
+        for _ in 0..sent[1] {
+            sent.push(client.read_u8().await?);
+        }
+        client.write_all(&[5, 0]).await?;
+        // Version, command, nothing, kind of address and its first byte.
+        let mut request = [0; 5];
+        client.read_exact(&mut request).await?;
+        sent.extend(request);
+        let (is_name, left) = match request[3] {
+            1 => (false, 3),
+            3 => (true, usize::from(request[4])),
+            _ => (false, 15),
+        };
+        let mut rest = vec![0; left + 2];
+        client.read_exact(&mut rest).await?;
+        sent.extend(&rest);
+        let port = u16::from_be_bytes([rest[left], rest[left + 1]]);
+        let asked = match is_name {
+            true => format!("SOCKS5 {}:{port}", String::from_utf8_lossy(&rest[..left])),
+            false => format!("SOCKS5 an address:{port}"),
+        };
+        let head = format!("{asked}\n{}", sent.escape_ascii());
+        Ok((head, &[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
     }
 
     async fn read_head(from: &mut (impl AsyncRead + Unpin)) -> std::io::Result<String> {
@@ -355,15 +454,44 @@ mod tests {
             ("http=a:80;https=b:81", Some("http://b:81/")),
             ("HTTPS=b:81 http=a:80", Some("http://b:81/")),
             ("a:80;https=b:81", Some("http://b:81/")),
+            // SOCKS, where the proxy looks up the name.
+            ("ftp=a:21;socks=b:1080", Some("socks4a://b:1080")),
+            ("SOCKS=b", Some("socks4a://b")),
+            ("socks://b:1080", Some("socks4a://b:1080")),
+            ("socks4://b:1080", Some("socks4a://b:1080")),
+            ("socks=socks5://b:1080", Some("socks5h://b:1080")),
+            ("https=socks5://b:1080", Some("socks5h://b:1080")),
+            ("SOCKS5://b:1080", Some("socks5h://b:1080")),
+            // SOCKS comes last.
+            ("socks=c:1080;a:82", Some("http://a:82/")),
+            ("socks=c:1080;https=b:81;a:80", Some("http://b:81/")),
             // Nothing Perchbar can use for https.
             ("", None),
             ("http=a:80", None),
-            ("ftp=a:21;socks=b:1080", None),
-            ("https=socks5://b:1080", None),
+            ("http=a:80;socks=", None),
+            ("https=ftp://b:21", None),
         ] {
             assert_eq!(proxy(servers, "", site).as_deref(), expected, "{servers}");
         }
         assert_eq!(proxy("proxy:8080", "", "http://api.example.com/"), None);
+    }
+
+    #[test]
+    fn exceptions_count_for_socks_too() {
+        let site = "https://api.example.com/";
+        assert_eq!(proxy("socks=p:1", "*.example.com", site), None);
+        assert_eq!(proxy("socks=p:1", "", "https://localhost/"), None);
+    }
+
+    #[test]
+    fn a_proxy_in_the_environment_comes_first() {
+        let windows = |name: &'static str, value: &'static str| {
+            Proxies::unless_in(|n| (n == name).then(|| value.into())).is_some()
+        };
+        assert!(!windows("HTTPS_PROXY", "http://proxy:1"));
+        assert!(!windows("ALL_PROXY", "socks5h://proxy:1"));
+        assert!(windows("HTTPS_PROXY", ""));
+        assert!(windows("OTHER", "http://proxy:1"));
     }
 
     #[test]
