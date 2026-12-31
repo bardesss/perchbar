@@ -14,6 +14,7 @@ mod window;
 use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 
+use crate::link::View;
 use crate::scheduler::SchedulerHandle;
 use model::StripModel;
 use placement::Place;
@@ -45,10 +46,10 @@ pub fn spawn(
         .expect("cannot spawn the strip thread")
 }
 
-/// Asks the Perchbar that is already running to open its settings window.
-/// Returns false when it cannot be reached.
-pub fn open_running_settings() -> bool {
-    window::open_running_settings()
+/// Asks the Perchbar that is already running to open its settings window, at
+/// `view` if there is one. Returns false when it cannot be reached.
+pub fn open_running_settings(view: Option<View>) -> bool {
+    window::open_running_settings(view)
 }
 
 /// Wakes the strip thread to read its channel. Never blocks, so it is safe

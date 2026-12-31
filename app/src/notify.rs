@@ -3,7 +3,7 @@
 use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard};
 
-use windows::core::{h, IInspectable, HSTRING};
+use windows::core::{h, HSTRING};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
@@ -11,7 +11,7 @@ use windows::UI::Notifications::{
     ToastFailedEventArgs, ToastNotification, ToastNotificationManager,
 };
 
-use crate::settings_window::{FOCUS_UPDATE, FOCUS_WHATS_NEW};
+use crate::link::View;
 use crate::update::{short_version, Notice};
 
 /// Windows takes the name and the icon from the Start menu shortcut with this
@@ -38,24 +38,27 @@ pub fn text(notice: &Notice) -> (String, String) {
 }
 
 /// What a click shows in the settings window.
-pub fn focus(notice: &Notice) -> &'static str {
+fn view(notice: &Notice) -> View {
     match notice {
-        Notice::Available(_) | Notice::GaveUp(_) => FOCUS_UPDATE,
-        Notice::Updated(_) => FOCUS_WHATS_NEW,
+        Notice::Available(_) | Notice::GaveUp(_) => View::Update,
+        Notice::Updated(_) => View::WhatsNew,
     }
 }
 
-/// The last notification. Without it Windows has nobody to tell about a click.
+/// The last notification. Without it Windows has nobody to tell about a
+/// failure.
 static LAST: Mutex<Option<ToastNotification>> = Mutex::new(None);
 
-/// Shows `notice` and returns at once. `on_click` runs on a thread of Windows
-/// and must not block or panic. A failure is only logged.
-pub fn show(notice: &Notice, on_click: impl Fn() + Send + 'static) {
+/// Shows `notice` and returns at once. A failure is only logged. A click opens
+/// a link (see [`crate::link`]), so it also works from the notification centre
+/// and after this Perchbar has ended.
+pub fn show(notice: &Notice) {
     let (title, body) = text(notice);
+    let view = view(notice);
     // Windows can take its time, and the caller holds the update service.
     let thread = std::thread::Builder::new().name("notification".into());
     let started = thread.spawn(move || {
-        if let Err(e) = show_and_keep(&title, &body, on_click) {
+        if let Err(e) = show_and_keep(&title, &body, view) {
             warn(e.code().0, e);
         }
     });
@@ -64,23 +67,13 @@ pub fn show(notice: &Notice, on_click: impl Fn() + Send + 'static) {
     }
 }
 
-fn show_and_keep(
-    title: &str,
-    body: &str,
-    on_click: impl Fn() + Send + 'static,
-) -> windows::core::Result<()> {
+fn show_and_keep(title: &str, body: &str, view: View) -> windows::core::Result<()> {
     // Keeps COM's multithreaded apartment alive for as long as Perchbar runs:
     // the notification lives in it, and this thread ends.
     // SAFETY: takes nothing; the cookie is only needed to undo it.
     let _ = unsafe { CoIncrementMTAUsage() }?;
 
-    let toast = toast(title, body)?;
-    toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
-        move |_, _| {
-            on_click();
-            Ok(())
-        },
-    ))?;
+    let toast = toast(title, body, view)?;
     toast.Failed(
         &TypedEventHandler::<ToastNotification, ToastFailedEventArgs>::new(|_, args| {
             let code = args.ok()?.ErrorCode()?;
@@ -96,8 +89,8 @@ fn show_and_keep(
 
 /// The notification, not shown yet. All have the same tag and group, so a new
 /// one replaces the older one in the notification centre.
-fn toast(title: &str, body: &str) -> windows::core::Result<ToastNotification> {
-    let toast = ToastNotification::CreateToastNotification(&markup(title, body)?)?;
+fn toast(title: &str, body: &str, view: View) -> windows::core::Result<ToastNotification> {
+    let toast = ToastNotification::CreateToastNotification(&markup(title, body, view)?)?;
     toast.SetTag(h!("update"))?;
     toast.SetGroup(h!("perchbar"))?;
     Ok(toast)
@@ -105,11 +98,13 @@ fn toast(title: &str, body: &str) -> windows::core::Result<ToastNotification> {
 
 /// What Windows shows. The lines go in as text nodes, so nothing in them can
 /// be taken for markup.
-fn markup(title: &str, body: &str) -> windows::core::Result<XmlDocument> {
+fn markup(title: &str, body: &str, view: View) -> windows::core::Result<XmlDocument> {
     let xml = XmlDocument::new()?;
     xml.LoadXml(h!(
-        r#"<toast><visual><binding template="ToastGeneric"/></visual></toast>"#
+        r#"<toast activationType="protocol"><visual><binding template="ToastGeneric"/></visual></toast>"#
     ))?;
+    xml.DocumentElement()?
+        .SetAttribute(h!("launch"), &HSTRING::from(view.url()))?;
     let binding = xml.SelectSingleNode(h!("//binding"))?;
     for line in [title, body].into_iter().filter(|line| !line.is_empty()) {
         let text = xml.CreateElement(h!("text"))?;
@@ -155,7 +150,11 @@ mod tests {
 
     /// The lines of the notification, as Windows reads them.
     fn lines(title: &str, body: &str) -> Vec<String> {
-        let xml = markup(title, body).unwrap().GetXml().unwrap().to_string();
+        let xml = markup(title, body, View::Update)
+            .unwrap()
+            .GetXml()
+            .unwrap()
+            .to_string();
         let doc = roxmltree::Document::parse(&xml).unwrap();
         doc.descendants()
             .filter(|n| n.has_tag_name("text"))
@@ -193,12 +192,21 @@ mod tests {
 
     #[test]
     fn a_click_shows_the_update_or_what_it_brought() {
-        for (notice, shown) in [
-            (Notice::Available as fn(String) -> Notice, "@update"),
-            (Notice::Updated, "@whats-new"),
-            (Notice::GaveUp, "@update"),
+        for (notice, link) in [
+            (
+                Notice::Available as fn(String) -> Notice,
+                "perchbar://update",
+            ),
+            (Notice::Updated, "perchbar://whats-new"),
+            (Notice::GaveUp, "perchbar://update"),
         ] {
-            assert_eq!(focus(&notice("0.5.0".into())), shown);
+            let view = view(&notice("0.5.0".into()));
+            let xml = markup("a", "b", view).unwrap().GetXml().unwrap();
+            let xml = xml.to_string();
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let toast = doc.root_element();
+            assert_eq!(toast.attribute("activationType"), Some("protocol"));
+            assert_eq!(toast.attribute("launch"), Some(link));
         }
     }
 
@@ -226,7 +234,7 @@ mod tests {
     #[test]
     fn a_new_notification_replaces_the_older_one() {
         for title in ["a", "b"] {
-            let toast = toast(title, "").unwrap();
+            let toast = toast(title, "", View::Update).unwrap();
             assert_eq!(toast.Tag().unwrap(), "update");
             assert_eq!(toast.Group().unwrap(), "perchbar");
         }
