@@ -2126,6 +2126,7 @@ mod tests {
         .unwrap();
         let approved = Permissions {
             network: vec!["approved.example.com".into()],
+            media: false,
         };
         let widgets = HashMap::from([(
             "w".to_string(),

@@ -583,6 +583,7 @@ mod tests {
                 storage_path: self.storage_path(),
                 limits: self.limits,
                 permissions: Permissions {
+                    media: false,
                     network: self.approved.clone().unwrap_or(self.network.clone()),
                 },
                 logbook: self.logbook.clone(),
