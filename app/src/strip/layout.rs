@@ -721,6 +721,20 @@ pub fn button_areas(
     areas
 }
 
+/// The button under the pointer, by its place in the shown frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ButtonMark {
+    pub index: usize,
+    pub pressed: bool,
+}
+
+/// What the pointer is on, for drawing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pointer<'a> {
+    pub slot: Option<&'a str>,
+    pub button: Option<ButtonMark>,
+}
+
 /// The button, disabled or not, at `x`, `y` DIPs from the slot's top left:
 /// its place in the frame.
 pub fn button_at(areas: &[ButtonArea], x: f32, y: f32) -> Option<usize> {

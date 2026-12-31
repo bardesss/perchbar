@@ -14,6 +14,9 @@ pub struct Palette {
     pub accent: [u8; 4],
     pub bar_track: [u8; 4],
     pub hover_bg: [u8; 4],
+    /// Behind the button under the pointer, on top of `hover_bg`.
+    pub button_hover: [u8; 4],
+    pub button_press: [u8; 4],
     /// Background of the "+N" flyout (opaque: it floats over anything).
     pub flyout_bg: [u8; 4],
     /// The flyout's 1 px border.
@@ -38,6 +41,9 @@ pub fn palette(dark: bool, accent: [u8; 4]) -> Palette {
             bar_track: [0xFF, 0xFF, 0xFF, 64],
             // White at 8%.
             hover_bg: [0xFF, 0xFF, 0xFF, 20],
+            // White at 12% and 20%.
+            button_hover: [0xFF, 0xFF, 0xFF, 31],
+            button_press: [0xFF, 0xFF, 0xFF, 51],
             flyout_bg: [0x2C, 0x2C, 0x2C, 0xFF],
             // White at 16%.
             flyout_border: [0xFF, 0xFF, 0xFF, 41],
@@ -54,6 +60,9 @@ pub fn palette(dark: bool, accent: [u8; 4]) -> Palette {
             bar_track: [0, 0, 0, 51],
             // Black at 6%.
             hover_bg: [0, 0, 0, 15],
+            // Black at 9% and 17%.
+            button_hover: [0, 0, 0, 23],
+            button_press: [0, 0, 0, 43],
             flyout_bg: [0xF9, 0xF9, 0xF9, 0xFF],
             // Black at 16%.
             flyout_border: [0, 0, 0, 41],
@@ -151,6 +160,15 @@ mod tests {
         assert_eq!(l.down, [0xC4, 0x2B, 0x1C, 0xFF]);
         assert_eq!(l.warn, [0x9D, 0x5D, 0x00, 0xFF]);
         assert_eq!(l.hover_bg, [0, 0, 0, 15]);
+    }
+
+    #[test]
+    fn a_button_stands_out_more_when_pressed() {
+        for dark in [true, false] {
+            let p = palette(dark, ACCENT);
+            assert!(p.button_hover[3] > p.hover_bg[3]);
+            assert!(p.button_press[3] > p.button_hover[3]);
+        }
     }
 
     #[test]

@@ -71,7 +71,7 @@ use crate::scheduler::SchedulerHandle;
 use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
 use crate::strip::layout::{
-    self, Hit, Measure, Metrics, PlacedSlot, RotationState, StripLayout, FLYOUT_PAD_DIP,
+    self, Hit, Measure, Metrics, PlacedSlot, Pointer, RotationState, StripLayout, FLYOUT_PAD_DIP,
     FLYOUT_ROW_DIP, FLYOUT_SPACING_DIP, SLOT_PAD_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
@@ -869,7 +869,10 @@ impl State {
                 &self.model,
                 &metrics,
                 &self.palette,
-                self.hover.as_deref(),
+                Pointer {
+                    slot: self.hover.as_deref(),
+                    button: None,
+                },
                 &moment,
             ) {
                 Ok(bmp) => {
@@ -1077,7 +1080,10 @@ impl State {
             &shown,
             &self.model,
             &self.palette,
-            key.hover.as_deref(),
+            Pointer {
+                slot: key.hover.as_deref(),
+                button: None,
+            },
             &moment,
         ) {
             Ok(b) => b,

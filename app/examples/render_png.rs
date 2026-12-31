@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use display::{Block, Color, Frame, Output, TextSize};
-use strip::layout::{layout, Metrics, RotationState};
+use strip::layout::{layout, Metrics, Pointer, RotationState};
 use strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
 use strip::motion::{Moment, Motion};
 use strip::render::{Bitmap, Renderer};
@@ -279,15 +279,19 @@ fn main() {
         &model,
         &metrics,
         &theme::palette(true, sys.accent),
-        None,
+        Pointer::default(),
         &moment,
     );
     r.settle_icons(std::time::Duration::from_secs(10));
     for (name, dark, bg) in [("dark", true, DARK_BG), ("light", false, LIGHT_BG)] {
         let (_, sys) = theme::current();
         let pal = theme::palette(dark, sys.accent);
+        let pointer = Pointer {
+            slot: Some("cpu"),
+            button: None,
+        };
         let b = r
-            .render(&l, &model, &metrics, &pal, Some("cpu"), &moment)
+            .render(&l, &model, &metrics, &pal, pointer, &moment)
             .expect("render");
         let path = out_dir.join(format!("perchbar-render-{name}.png"));
         write_png(&path, b.width as u32, b.height as u32, &composite(&b, bg));
