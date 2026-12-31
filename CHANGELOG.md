@@ -13,6 +13,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 - When you approve a widget, Perchbar no longer mentions files or data sources. Widgets never had access to those. Widgets that still ask for them keep working.
 - A widget that fails no longer tries again sooner than its normal refresh, unless there was no internet connection.
+- When a widget reports a problem, Perchbar shows only the widget's message. The technical details are in the log.
 
 ### Fixed
 
