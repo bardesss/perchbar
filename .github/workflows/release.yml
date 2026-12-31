@@ -179,10 +179,49 @@ jobs:
           path: dist/*.sig
           if-no-files-found: error
 
-  # Runs only when both builds passed and are signed, so a release never misses one.
+  # Records at GitHub that this workflow built the installers, and from which
+  # commit. The record is public and permanent, so only for a release. A separate
+  # job, so that nothing of the build runs with the right to make such a record.
+  attest:
+    name: attest
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: perchbar-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attest installers
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.exe
+
+      # The same check as in the README, on both files.
+      - name: Check attestations
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem dist/*.exe)
+          if ($files.Count -ne 2) { throw "Expected 2 exe files, found $($files.Count): $($files.Name -join ', ')" }
+          foreach ($file in $files) {
+            gh attestation verify $file.FullName --repo $env:GITHUB_REPOSITORY --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref $env:GITHUB_REF
+            if ($LASTEXITCODE -ne 0) { throw "No valid attestation for $($file.Name)" }
+          }
+
+  # Runs only when both builds passed, are signed and are attested, so a release
+  # never misses one.
   release:
     name: release
-    needs: sign
+    needs: [sign, attest]
     if: github.ref_type == 'tag'
     runs-on: windows-latest
     permissions:
