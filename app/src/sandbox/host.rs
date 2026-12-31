@@ -438,7 +438,9 @@ mod tests {
     use super::super::RunContext;
     use super::*;
     use crate::display::Block;
-    use crate::proxy::testing::{closed_port, ScriptServer, TestProxy, TestSite, Then, KINDS};
+    use crate::proxy::testing::{
+        accept, closed_port, ScriptServer, TestProxy, TestSite, Then, KINDS,
+    };
     use crate::proxy::Settings;
 
     /// Serves one canned raw HTTP response to each of `n` connections.
@@ -448,7 +450,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             for _ in 0..n {
-                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut sock = accept(&listener).await.unwrap();
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf).await;
                 let _ = sock.write_all(&response).await;
@@ -577,6 +579,39 @@ mod tests {
         );
         // 22 is the start of a TLS handshake.
         assert_eq!(*proxy.first_bytes.lock().unwrap(), [22]);
+    }
+
+    /// Other programs on the PC try open local ports.
+    #[tokio::test]
+    async fn the_test_proxy_counts_requests_from_perchbar_only() {
+        use std::os::windows::process::CommandExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let site = TestSite::start(&["api.example.com"], HI).await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let stray = format!("http://{}/", proxy.addr);
+        let curl = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("curl.exe")
+                .args(["--silent", "--head", "--noproxy", "*", &stray])
+                .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+                .status()
+        });
+        // It was connected, and got no answer (52) or was cut off (55, 56).
+        let code = curl.await.unwrap().unwrap().code();
+        assert!(matches!(code, Some(52 | 55 | 56)), "{code:?}");
+        assert!(proxy.asked().is_empty(), "{:?}", proxy.asked());
+
+        let client = trusting(&site, proxy.proxies());
+        let req = get("https://api.example.com/", &["api.example.com"]);
+        assert_eq!(client.send(req).await.unwrap().body, "hi");
+        let connect = "CONNECT api.example.com:443 HTTP/1.1";
+        assert_eq!(proxy.asked(), [connect]);
+
+        // The same request from this process does count.
+        let mut own = tokio::net::TcpStream::connect(proxy.addr).await.unwrap();
+        own.write_all(b"HEAD / HTTP/1.1\r\n\r\n").await.unwrap();
+        own.read_u8().await.unwrap();
+        assert_eq!(proxy.asked(), [connect, "HEAD / HTTP/1.1"]);
     }
 
     #[tokio::test]
