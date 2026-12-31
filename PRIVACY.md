@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed: December 30, 2026
+Last changed: December 31, 2026
 
 Perchbar collects nothing about you. It has no account, no ads, no tracking and no usage statistics, and it sends nothing to its maker.
 
@@ -26,6 +26,15 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - **Weather** comes with Perchbar and does nothing until you add it and fill in a place. It sends the place you typed to Open-Meteo (`geocoding-api.open-meteo.com`) to find its coordinates, which it remembers. It sends the coordinates, rounded to about a kilometer, to `api.open-meteo.com` about every hour. [Open-Meteo says](https://open-meteo.com/en/terms) its logs can hold IP addresses and coordinates and are deleted after 90 days. To stop this, remove the widget.
 - **World Clock** also comes with Perchbar and contacts no websites.
 - **Rotating Prices** comes with Perchbar and does nothing until you add it. About once a minute it asks Coinbase (`api.exchange.coinbase.com`) for the price of each coin in your list, in the currency you picked. If you enter your own API key for [Finnhub](https://finnhub.io), it sends that key and the US stocks in your list to `finnhub.io`. If you enter your own key for [Sparcero](https://sparcero.com), it sends that key and the European stocks in your list to `mapper.sparcero.com`, to look each one up, and to `mifid.sparcero.com` for the prices. With a key, these services can link the requests to your account. To stop this, remove the widget, or only the stocks or the key.
+
+### With a proxy
+
+If you set a proxy by hand in the settings of Windows, Perchbar uses it for widgets and for updates. Whoever runs that proxy, for example your employer, can see:
+
+- which hosts Perchbar contacts and when, such as `github.com` or `api.coinbase.com`, and how much data goes back and forth
+- your IP address, and the name and version of the part that asks: Perchbar, or `tauri-plugin-updater` for updates
+
+The connection to the website stays encrypted, so the proxy cannot see which page is asked for, your API keys or the answer. This is different on a PC where the owner of the proxy has installed a certificate to look into encrypted connections, as some companies do. The website sees the IP address of the proxy instead of yours.
 
 The settings window uses Microsoft Edge WebView2, which is part of Windows 11. Microsoft may collect diagnostic data about it. See the [Microsoft privacy statement](https://www.microsoft.com/privacy/privacystatement) and the privacy settings in Windows.
 

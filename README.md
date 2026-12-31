@@ -54,6 +54,8 @@ Click a widget to open its settings (a click on a group moves it to the next wid
 
 Perchbar looks for a new version once a day and tells you when there is one. You choose when to install it with **Install** in the settings window. **Install updates automatically** does it for you and is off until you turn it on. Perchbar then installs a new version when nobody has used the mouse or keyboard for 10 minutes and the settings window is closed, or else the next time it starts. It then tells you about a new version beforehand only if the download has failed three times. It shows no window while it installs, also not over a game or a full-screen video; your widgets are gone for about 15 seconds. If an installation fails, Perchbar tries once more after at least a day, then tells you and leaves that version to you. The version from the Microsoft Store is updated by the Store.
 
+If you set a proxy by hand in Windows (**Settings > Network & internet > Proxy**), widgets and updates use it, except for the addresses you excluded there. A change works without a restart. Perchbar does not use a setup script, automatic detection or a SOCKS proxy, and cannot sign in to a proxy that asks for a name and password. A proxy in the environment variable `HTTPS_PROXY` or `ALL_PROXY` comes before the one in Windows.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
