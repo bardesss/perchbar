@@ -4,6 +4,8 @@
 //! them to the log, and the types that hold them have no `Debug`.
 
 mod changes;
+#[cfg(test)]
+pub mod fake;
 mod windows;
 
 use std::future::Future;
@@ -86,4 +88,21 @@ pub trait Media: Send + Sync {
     /// The covers that widgets show now. Others are forgotten, except those
     /// of the current list and the last few before it.
     fn shown(&self, covers: Vec<String>);
+}
+
+/// No players at all, for tests that are not about them.
+pub struct NoMedia;
+
+impl Media for NoMedia {
+    fn listen(&self, _on: bool) {}
+
+    fn sessions(&self) -> Vec<Session> {
+        Vec::new()
+    }
+
+    fn send(&self, _id: &str, _command: Command) -> Done {
+        Box::pin(async { false })
+    }
+
+    fn shown(&self, _covers: Vec<String>) {}
 }

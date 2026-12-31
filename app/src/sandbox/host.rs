@@ -912,6 +912,7 @@ mod tests {
             logbook: LogBook::default(),
             redactor: Default::default(),
             action: None,
+            media: None,
         });
         output.await.unwrap().frames.remove(0).blocks
     }

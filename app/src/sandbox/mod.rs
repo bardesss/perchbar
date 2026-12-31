@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 use crate::display::Output;
 use crate::logbook::LogBook;
 use crate::manifest::{Manifest, Permissions};
+use crate::media::{Media, Session};
 use crate::secrets::Redactor;
 
 /// Wall-time and JS heap limits for one run.
@@ -98,6 +99,17 @@ pub struct RunContext {
     pub redactor: Arc<Redactor>,
     /// The button that was clicked, when a click started this run.
     pub action: Option<String>,
+    /// `None` without the approved permission.
+    pub media: Option<MediaRun>,
+}
+
+/// What one run knows about what is playing.
+#[derive(Clone)]
+pub struct MediaRun {
+    pub sessions: Vec<Session>,
+    /// When the run started: positions are given for this moment.
+    pub at: Instant,
+    pub player: Arc<dyn Media>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -589,6 +601,7 @@ mod tests {
                 logbook: self.logbook.clone(),
                 redactor: self.redactor.clone(),
                 action: None,
+                media: None,
             }
         }
 

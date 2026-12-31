@@ -1607,6 +1607,7 @@ mod tests {
                 widgets,
                 data,
                 Arc::new(NoHttp),
+                Arc::new(crate::media::NoMedia),
                 secrets.clone(),
                 runner(dir.path().to_path_buf()),
                 dir.path().join("instances.json"),

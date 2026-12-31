@@ -94,6 +94,7 @@ async fn click(
         logbook: LogBook::default(),
         redactor: Default::default(),
         action: action.map(String::from),
+        media: None,
     })
     .await
 }
