@@ -187,7 +187,7 @@
       </button>
     {/if}
     {#if offerNotes}
-      <button type="button" class="btn notes" onclick={openNotes}>Release notes</button>
+      <button type="button" class="btn" onclick={openNotes}>Release notes</button>
     {/if}
   </div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
@@ -266,18 +266,10 @@
 
   /*
    * Check for updates keeps its own width in every state, so Install does not
-   * appear where it was just clicked: that one takes the rest of the row.
+   * appear where it was just clicked, but beside it.
    */
   .buttons .btn {
     flex: none;
-  }
-
-  .buttons .accent {
-    flex: 1 1 auto;
-  }
-
-  .buttons .notes {
-    flex: 1 0 100%;
   }
 
   /* The version with its status under it, and What's new beside them. */

@@ -531,4 +531,15 @@
   .notice {
     margin: 0 0 12px;
   }
+
+  /* Large Windows text makes the window small in CSS pixels: share it. */
+  @media (max-width: 680px) {
+    .layout {
+      grid-template-columns: minmax(170px, 45%) minmax(0, 1fr);
+    }
+
+    main {
+      padding: 16px;
+    }
+  }
 </style>

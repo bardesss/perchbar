@@ -391,6 +391,18 @@
     gap: 2px;
   }
 
+  /* As in App: with large Windows text the buttons go under the name. */
+  @media (max-width: 680px) {
+    .top {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .top > :global(.row) {
+      flex-basis: 100%;
+    }
+  }
+
   .row {
     position: relative;
     flex: 1;

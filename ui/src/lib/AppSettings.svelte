@@ -251,7 +251,7 @@
   .app {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
+    gap: 20px;
     max-width: 640px;
   }
 
