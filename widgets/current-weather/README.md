@@ -1,6 +1,6 @@
 # Weather
 
-Shows the temperature and an icon for the weather now, refreshed every 30 minutes. The tooltip has the details.
+Shows the temperature and an icon for the weather now, refreshed every hour. The tooltip has the details.
 
 Settings: `place`, a city or place in English such as `Munich` or `Paris, Texas`, and `unit` (°C with km/h, or °F with mph).
 

@@ -6,7 +6,7 @@
   "author": "Perchbar",
   "version": "1.0.0",
   "formatVersion": 1,
-  "refresh": 1800,
+  "refresh": 3600,
   "settings": [
     {
       "key": "place",

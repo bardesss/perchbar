@@ -10,7 +10,8 @@ use perchbar::display::{Block, Color, Output};
 use perchbar::logbook::LogBook;
 use perchbar::manifest::{self, Manifest};
 use perchbar::sandbox::{
-    self, HttpClient, HttpFuture, HttpRequest, HttpResponse, Limits, RunContext, RunError,
+    self, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, Limits, RunContext,
+    RunError,
 };
 use perchbar::setup;
 
@@ -35,7 +36,7 @@ impl HttpClient for FakeHttp {
         self.urls.lock().unwrap().push(req.url.clone());
         let body = self.bodies.lock().unwrap().pop_front();
         Box::pin(async move {
-            let body = body.ok_or("no more fake responses")?;
+            let body = body.ok_or(HttpError::Other("no more fake responses".into()))?;
             Ok(HttpResponse {
                 status: 200,
                 headers: vec![("Content-Type".into(), "application/json".into())],
@@ -284,7 +285,7 @@ impl HttpClient for RoutedHttp {
         let answer = self.answers.iter().find(|a| req.url.ends_with(a.0));
         self.requests.lock().unwrap().push(req);
         Box::pin(async move {
-            let (_, status, body) = answer.ok_or("no connection")?;
+            let (_, status, body) = answer.ok_or(HttpError::Offline("no connection".into()))?;
             Ok(HttpResponse {
                 status: *status,
                 headers: vec![("Content-Type".into(), "application/json".into())],
@@ -484,8 +485,8 @@ async fn prices_template_keeps_the_last_price_of_a_failed_request() {
 
     // Nothing answers: the run fails, so Perchbar keeps what it showed.
     match run(RoutedHttp::with(&[])).await {
-        Err(RunError::Script(m)) => assert!(m.contains("no connection"), "{m}"),
-        other => panic!("expected Script error, got {other:?}"),
+        Err(RunError::Offline(e)) => assert!(e.to_string().contains("no connection"), "{e}"),
+        other => panic!("expected Offline error, got {other:?}"),
     }
 }
 

@@ -273,7 +273,7 @@ A widget cannot read files on the PC or start programs. An older `widget.json` m
 - **A warning icon** means the widget has not worked yet or waits for **Allow**. Point at it to read why.
 - **An old value** with "Not updated since" in the tooltip means the last run failed. The reason is in the log.
 
-To see the log, open the widget's settings and open **Log** at the bottom. It holds the newest 200 lines: your own `log` lines and every failed run. After a failure Perchbar waits longer before each new try, up to 10 minutes. **Refresh now** tries at once.
+To see the log, open the widget's settings and open **Log** at the bottom. It holds the newest 200 lines: your own `log` lines and every failed run. After a failure Perchbar waits longer before each new try, up to 10 minutes. A widget with a `refresh` above 600 waits its normal `refresh`, except when there was no internet connection: then it tries again after 10 minutes. **Refresh now** tries at once.
 
 | Message | What to do |
 |---|---|

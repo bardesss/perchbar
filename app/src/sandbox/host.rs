@@ -3,6 +3,7 @@
 //! Each is installed as a hidden `__host_*` global that `prelude.js` captures
 //! and deletes before widget code runs. Values cross the boundary as JSON text.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,7 @@ use chrono::{DateTime, Datelike, Offset, TimeZone, Timelike};
 use rquickjs::{Ctx, Exception, Function};
 use serde_json::{json, Map, Value};
 
-use super::{permissions, HttpClient, HttpFuture, HttpRequest, HttpResponse};
+use super::{permissions, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse};
 use crate::logbook::{LogBook, LogLevel};
 use crate::secrets::Redactor;
 
@@ -28,6 +29,9 @@ tokio::task_local! {
     /// policy runs inside the polling task, so it reads the list from here.
     /// Unset means nothing is allowed.
     static ALLOWED_HOSTS: Vec<String>;
+    /// Whether the request being sent on this task was redirected, so a
+    /// server has answered it.
+    static REDIRECTED: Cell<bool>;
 }
 
 /// The real HTTPS client: rustls, a 10 s timeout, a 2 MB body cap, and a
@@ -39,6 +43,7 @@ pub struct ReqwestClient {
 impl ReqwestClient {
     pub fn new() -> Self {
         let policy = reqwest::redirect::Policy::custom(|attempt| {
+            let _ = REDIRECTED.try_with(|r| r.set(true));
             let mut chain = attempt.previous().to_vec();
             chain.push(attempt.url().clone());
             if policy_decision(&chain) {
@@ -59,9 +64,9 @@ impl ReqwestClient {
         ReqwestClient { client }
     }
 
-    async fn fetch(&self, req: HttpRequest) -> Result<HttpResponse, String> {
+    async fn fetch(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
-            .map_err(|_| format!("invalid method {:?}", req.method))?;
+            .map_err(|_| HttpError::Other(format!("invalid method {:?}", req.method)))?;
         let mut builder = self.client.request(method, &req.url);
         for (name, value) in &req.headers {
             builder = builder.header(name, value);
@@ -69,7 +74,7 @@ impl ReqwestClient {
         if let Some(body) = req.body {
             builder = builder.body(body);
         }
-        let mut resp = builder.send().await.map_err(|e| describe(&e))?;
+        let mut resp = builder.send().await.map_err(|e| send_error(&e))?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
@@ -77,9 +82,15 @@ impl ReqwestClient {
             .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
             .collect();
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| describe(&e))? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| HttpError::Other(describe(&e)))?
+        {
             if body.len() + chunk.len() > RESPONSE_MAX_BYTES {
-                return Err(format!("response larger than {RESPONSE_MAX_BYTES} bytes"));
+                return Err(HttpError::Other(format!(
+                    "response larger than {RESPONSE_MAX_BYTES} bytes"
+                )));
             }
             body.extend_from_slice(&chunk);
         }
@@ -88,6 +99,25 @@ impl ReqwestClient {
             headers,
             body: String::from_utf8_lossy(&body).into_owned(),
         })
+    }
+}
+
+/// Offline only when no connection was made at all: the name lookup or the
+/// TCP connection failed with an error from Windows. `is_connect` alone is too
+/// wide, because it includes a TLS handshake that a server broke off.
+fn send_error(e: &reqwest::Error) -> HttpError {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    let redirected = REDIRECTED.try_with(Cell::get).unwrap_or(true);
+    let causes = std::iter::successors(std::error::Error::source(e), |e| e.source());
+    let no_connection = causes
+        .filter_map(|e| e.downcast_ref::<std::io::Error>())
+        .any(|e| {
+            e.raw_os_error().is_some() && !matches!(e.kind(), ConnectionAborted | ConnectionReset)
+        });
+    if e.is_connect() && no_connection && !redirected {
+        HttpError::Offline(describe(e))
+    } else {
+        HttpError::Other(describe(e))
     }
 }
 
@@ -107,7 +137,8 @@ impl Default for ReqwestClient {
 impl HttpClient for ReqwestClient {
     fn send(&self, req: HttpRequest) -> HttpFuture<'_> {
         let allowed = req.allowed_hosts.clone();
-        Box::pin(ALLOWED_HOSTS.scope(allowed, self.fetch(req)))
+        let fetch = REDIRECTED.scope(Cell::new(false), self.fetch(req));
+        Box::pin(ALLOWED_HOSTS.scope(allowed, fetch))
     }
 }
 
@@ -405,7 +436,7 @@ mod tests {
         raw.extend(std::iter::repeat_n(b'a', RESPONSE_MAX_BYTES + 1));
         let url = serve(raw, 1).await;
         let err = ReqwestClient::new().send(get(&url, &[])).await.unwrap_err();
-        assert!(err.contains("larger than"), "{err}");
+        assert!(err.to_string().contains("larger than"), "{err}");
     }
 
     #[tokio::test]
@@ -416,7 +447,46 @@ mod tests {
             .send(get(&url, &["127.0.0.1"]))
             .await
             .unwrap_err();
-        assert!(err.contains("redirect blocked"), "{err}");
+        assert!(err.to_string().contains("redirect blocked"), "{err}");
+        assert!(matches!(err, HttpError::Other(_)), "{err:?}");
+    }
+
+    async fn failure(url: &str) -> HttpError {
+        ReqwestClient::new().send(get(url, &[])).await.unwrap_err()
+    }
+
+    /// A local address where nothing listens.
+    async fn closed_port() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_offline() {
+        let err = failure(&format!("https://{}/", closed_port().await)).await;
+        assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
+    }
+
+    /// Asks the real resolver, so it is not part of the normal test run.
+    /// `.invalid` never exists (RFC 6761).
+    #[tokio::test]
+    #[ignore = "uses the network"]
+    async fn a_failed_name_lookup_is_offline() {
+        let err = failure("https://perchbar.invalid/").await;
+        assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_breaks_off_is_not_offline() {
+        // No answer to the request, and a TLS handshake that goes wrong.
+        // reqwest calls the second one a connect error too.
+        let plain = failure(&serve(Vec::new(), 1).await).await;
+        assert!(matches!(plain, HttpError::Other(_)), "{plain:?}");
+        for reply in [&b""[..], b"HTTP/1.1 400 Bad Request\r\n\r\n"] {
+            let url = serve(reply.to_vec(), 1).await;
+            let tls = failure(&url.replace("http:", "https:")).await;
+            assert!(matches!(tls, HttpError::Other(_)), "{tls:?}");
+        }
     }
 
     #[test]
