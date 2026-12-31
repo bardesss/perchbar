@@ -1427,6 +1427,60 @@ mod tests {
         }
     }
 
+    /// Between two other buttons and at the end of its slot the highlight of a
+    /// text stays inside the slot, and is not cut off at the end of it.
+    #[test]
+    fn the_highlight_of_a_text_button_stays_in_its_slot() {
+        let mut r = Renderer::new().expect("renderer");
+        let name = || button(text("Follow", None, false), false);
+        let model = blocks_model(vec![button(icon("play"), false), name(), name()]);
+        let SlotKind::Single {
+            state: SlotState::Ok(out),
+            ..
+        } = &model.slots[0].kind
+        else {
+            unreachable!()
+        };
+        let frame = out.frames[0].clone();
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        for (scale, vertical) in [(1.0_f32, false), (2.0, false), (1.0, true), (2.0, true)] {
+            let m = Metrics {
+                vertical,
+                ..metrics(48.0, scale)
+            };
+            let l = layout(&model, &RotationState::default(), &m, &r);
+            let length = l.items[0].width_dip;
+            let (w, h) = if vertical {
+                (48.0, length)
+            } else {
+                (length, 48.0)
+            };
+            let areas = button_areas(&frame, w, h, false, vertical, &r);
+            for (i, a) in areas.iter().enumerate().skip(1) {
+                let d = a.drawn;
+                assert!(d.left >= 0.0 && d.right <= w && d.top >= 0.0 && d.bottom <= h);
+                let before = &areas[i - 1].drawn;
+                assert!(vertical || i > 1 || d.left > before.right);
+                let [hover, press] = [false, true].map(|pressed| {
+                    let button = Some(ButtonMark { index: i, pressed });
+                    let pointer = Pointer {
+                        slot: Some("s1"),
+                        button,
+                    };
+                    r.render(&l, &model, &m, &pal, pointer, &still(&model))
+                        .expect("render")
+                });
+                // The width of a text is no whole number of pixels.
+                let whole = Area {
+                    left: (d.left * scale).floor() / scale,
+                    right: (d.right * scale).ceil() / scale,
+                    ..d
+                };
+                differ_only_in(&hover, &press, whole, (0.0, 0.0), scale);
+            }
+        }
+    }
+
     #[test]
     fn the_icon_is_in_the_middle_of_its_button() {
         let mut r = Renderer::new().expect("renderer");
