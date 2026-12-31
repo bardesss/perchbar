@@ -32,6 +32,7 @@ pub const COLUMN_DOTS_DIP: f32 = 6.0;
 pub const COLUMN_PLUS_N_DIP: f32 = 24.0;
 pub const ICON_DIP: f32 = 16.0;
 pub const RING_DIP: f32 = 16.0;
+pub const IMAGE_DIP: f32 = 32.0;
 pub const DEFAULT_BAR_WIDTH_DIP: f32 = 32.0;
 pub const BAR_HEIGHT_DIP: f32 = 4.0;
 pub const SPARK_WIDTH_DIP: f32 = 32.0;
@@ -335,9 +336,11 @@ fn state_output(state: &SlotState) -> Option<&Output> {
 
 pub(crate) fn block_width(b: &Block, m: &dyn Measure) -> f32 {
     match b {
+        Block::Text { width: Some(w), .. } => *w as f32,
         Block::Text { value, size, .. } => m.text_width(value, *size),
         Block::Icon { .. } => ICON_DIP,
         Block::Bar { width, .. } => width.map_or(DEFAULT_BAR_WIDTH_DIP, |w| w as f32),
+        Block::Image { .. } => IMAGE_DIP,
         Block::Ring { .. } => RING_DIP,
         Block::Spark { .. } => SPARK_WIDTH_DIP,
         Block::Stack { top, bottom } => block_width(top, m).max(block_width(bottom, m)),
@@ -390,13 +393,18 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
         .map(|mut block| {
             let wide = block_width(&block, m) > max;
             match &mut block {
+                Block::Text { width: Some(w), .. } if wide => *w = max as u32,
                 Block::Text { size, .. } if wide => *size = TextSize::Small,
                 Block::Bar { width, .. } if wide => *width = Some(max as u32),
                 _ => {}
             }
+            let height = match block {
+                Block::Image { .. } => IMAGE_DIP.min(max),
+                _ => line_height(&block),
+            };
             Line {
                 width: block_width(&block, m).min(max),
-                height: line_height(&block),
+                height,
                 block,
             }
         })
@@ -404,8 +412,16 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
 }
 
 /// Splits text between words when it does not fit in `max` even when small.
+/// Text with a width of its own stays on one line.
 fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
-    let Block::Text { value, color, size } = b else {
+    let Block::Text {
+        value,
+        color,
+        size,
+        width: None,
+        ..
+    } = b
+    else {
         return vec![b.clone()];
     };
     let fits = |s: &str| m.text_width(s, TextSize::Small) <= max;
@@ -427,6 +443,8 @@ fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
         value,
         color: *color,
         size: *size,
+        width: None,
+        scroll: false,
     };
     parts.into_iter().map(text).collect()
 }
@@ -439,6 +457,7 @@ fn line_height(b: &Block) -> f32 {
         },
         Block::Icon { .. } => ICON_DIP,
         Block::Bar { .. } => 2.0 * BAR_HEIGHT_DIP,
+        Block::Image { .. } => IMAGE_DIP,
         Block::Ring { .. } => RING_DIP,
         Block::Spark { .. } => SPARK_HEIGHT_DIP,
         Block::Stack { top, bottom } => line_height(top) + LINE_GAP_DIP + line_height(bottom),
@@ -776,6 +795,8 @@ mod tests {
             value: s.into(),
             color: Color::Default,
             size: TextSize::Normal,
+            width: None,
+            scroll: false,
         }
     }
 
@@ -783,6 +804,7 @@ mod tests {
         Frame {
             blocks,
             tooltip: None,
+            key: None,
         }
     }
 
@@ -790,6 +812,7 @@ mod tests {
         Output {
             frames: texts.iter().map(|t| frame(vec![text(t)])).collect(),
             rotate: None,
+            key: None,
         }
     }
 
@@ -893,6 +916,7 @@ mod tests {
         SlotState::Ok(Output {
             frames,
             rotate: None,
+            key: None,
         })
     }
 
@@ -906,6 +930,7 @@ mod tests {
             value: 0.5,
             color: Color::Default,
             width: Some(100),
+            per_second: 0.0,
         };
         let f = frame(vec![icon(), stack, bar]);
         let l = lines(&f, 48.0, &Fake);
@@ -934,6 +959,51 @@ mod tests {
         // Three lines at most; the last one is cut off.
         let long = shown("aaaaaaaa bbbbbbbb cccccccc dddddddd");
         assert_eq!(long, ["aaaaaaaa", "bbbbbbbb", "cccccccc dddddddd"]);
+    }
+
+    fn wide_text(s: &str, width: u32) -> Block {
+        Block::Text {
+            value: s.into(),
+            color: Color::Default,
+            size: TextSize::Normal,
+            width: Some(width),
+            scroll: false,
+        }
+    }
+
+    #[test]
+    fn text_with_a_width_is_that_wide() {
+        assert_eq!(block_width(&wide_text("ab", 90), &Fake), 90.0);
+        assert_eq!(block_width(&wide_text(&"ab ".repeat(20), 90), &Fake), 90.0);
+    }
+
+    #[test]
+    fn text_with_a_width_stays_on_one_line_in_a_column() {
+        let f = frame(vec![wide_text("a long title that does not fit", 90)]);
+        let l = lines(&f, 48.0, &Fake);
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].width, l[0].height), (44.0, 16.0));
+        assert!(matches!(
+            l[0].block,
+            Block::Text {
+                size: TextSize::Normal,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_image_is_32_wide_and_high() {
+        let image = Block::Image { src: None };
+        assert_eq!(block_width(&image, &Fake), 32.0);
+        assert_eq!(line_height(&image), 32.0);
+        let f = frame(vec![image]);
+        let size = |column| {
+            let l = lines(&f, column, &Fake);
+            (l[0].width, l[0].height)
+        };
+        assert_eq!(size(48.0), (32.0, 32.0));
+        assert_eq!(size(30.0), (26.0, 26.0));
     }
 
     #[test]
@@ -974,6 +1044,7 @@ mod tests {
                 value: 0.5,
                 color: Color::Default,
                 width: None,
+                per_second: 0.0,
             },
             Block::Stack {
                 top: Box::new(text("ab")),
@@ -983,6 +1054,7 @@ mod tests {
         let o = Output {
             frames: vec![f],
             rotate: None,
+            key: None,
         };
         // 16 + 32 + 28 (widest of stack) + 2 gaps of 4 + padding 8.
         let l = run(&model(vec![single("a", SlotState::Ok(o), None)]), 500.0);

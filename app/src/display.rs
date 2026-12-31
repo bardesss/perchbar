@@ -12,6 +12,9 @@ const MAX_BLOCKS_PER_FRAME: usize = 8;
 const MAX_TOOLTIP_CHARS: usize = 500;
 const MAX_ICON_REF_CHARS: usize = 128;
 const MAX_BAR_WIDTH_DIP: u32 = 200;
+const MIN_TEXT_WIDTH_DIP: u32 = 20;
+const MAX_TEXT_WIDTH_DIP: u32 = 300;
+const MAX_KEY_CHARS: usize = 300;
 
 /// Cuts `s` to at most `max` characters, the last one an ellipsis.
 pub(crate) fn truncate_chars(s: &mut String, max: usize) {
@@ -100,6 +103,12 @@ pub enum Block {
         color: Color,
         #[serde(default)]
         size: TextSize,
+        /// A fixed width in DIPs, whatever the text.
+        #[serde(default)]
+        width: Option<u32>,
+        /// Text that does not fit in `width` slides to its end once.
+        #[serde(default)]
+        scroll: bool,
     },
     Icon {
         #[serde(default)]
@@ -117,6 +126,14 @@ pub enum Block {
         color: Color,
         #[serde(default)]
         width: Option<u32>,
+        /// How much `value` grows each second, counted from the run.
+        #[serde(default, rename = "perSecond")]
+        per_second: f64,
+    },
+    /// A cover, by the id Perchbar gave it; without one the `music` icon.
+    Image {
+        #[serde(default)]
+        src: Option<String>,
     },
     Ring {
         value: f64,
@@ -140,6 +157,9 @@ pub struct Frame {
     pub blocks: Vec<Block>,
     #[serde(default)]
     pub tooltip: Option<String>,
+    /// Only in the single-frame shorthand; `parse` moves it to the output.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +168,23 @@ pub struct Output {
     pub frames: Vec<Frame>,
     #[serde(default)]
     pub rotate: Option<u32>,
+    /// When it differs from the previous run, the first frame shows again.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+impl Output {
+    /// Whether any bar moves by itself.
+    pub fn has_moving_bar(&self) -> bool {
+        fn moves(b: &Block) -> bool {
+            match b {
+                Block::Bar { per_second, .. } => *per_second != 0.0,
+                Block::Stack { top, bottom } => moves(top) || moves(bottom),
+                _ => false,
+            }
+        }
+        self.frames.iter().flat_map(|f| &f.blocks).any(moves)
+    }
 }
 
 /// Parse and validate a widget's returned value. Accepts a full `Output`
@@ -163,10 +200,12 @@ pub fn parse(mut v: serde_json::Value) -> Result<Output, DisplayError> {
         }
         serde_json::from_value::<Output>(v).map_err(invalid)?
     } else {
-        let frame = serde_json::from_value::<Frame>(v).map_err(invalid)?;
+        let mut frame = serde_json::from_value::<Frame>(v).map_err(invalid)?;
+        let key = frame.key.take();
         Output {
             frames: vec![frame],
             rotate: None,
+            key,
         }
     };
     validate(&mut out)?;
@@ -186,7 +225,15 @@ fn validate(out: &mut Output) -> Result<(), DisplayError> {
     if let Some(r) = out.rotate.as_mut() {
         *r = (*r).max(MIN_ROTATE_SECS);
     }
+    if let Some(k) = out.key.as_mut() {
+        truncate_chars(k, MAX_KEY_CHARS);
+    }
     for frame in &mut out.frames {
+        if frame.key.is_some() {
+            return Err(DisplayError::Invalid(
+                "key goes next to frames, not in a frame".into(),
+            ));
+        }
         if frame.blocks.len() > MAX_BLOCKS_PER_FRAME {
             return Err(DisplayError::Invalid(format!(
                 "at most {MAX_BLOCKS_PER_FRAME} blocks per frame allowed, got {}",
@@ -215,7 +262,18 @@ fn clamp_unit(v: f64, what: &str) -> Result<f64, DisplayError> {
 
 fn validate_block(block: &mut Block, in_stack: bool) -> Result<(), DisplayError> {
     match block {
-        Block::Text { value, .. } => {
+        Block::Text {
+            value,
+            width,
+            scroll,
+            ..
+        } => {
+            if *scroll && width.is_none() {
+                return Err(DisplayError::Invalid("scroll needs a width".into()));
+            }
+            if let Some(w) = width.as_mut() {
+                *w = (*w).clamp(MIN_TEXT_WIDTH_DIP, MAX_TEXT_WIDTH_DIP);
+            }
             if value.chars().count() > MAX_TEXT_CHARS {
                 let mut s: String = value.chars().take(MAX_TEXT_CHARS).collect();
                 s.push('…');
@@ -240,10 +298,34 @@ fn validate_block(block: &mut Block, in_stack: bool) -> Result<(), DisplayError>
             (None, Some(s)) => check_icon_src(s)?,
             _ => {}
         },
-        Block::Bar { value, width, .. } => {
+        Block::Bar {
+            value,
+            width,
+            per_second,
+            ..
+        } => {
             *value = clamp_unit(*value, "bar")?;
+            if !per_second.is_finite() {
+                return Err(DisplayError::Invalid(
+                    "bar perSecond must be a number".into(),
+                ));
+            }
+            *per_second = per_second.clamp(-1.0, 1.0);
             if let Some(w) = width.as_mut() {
                 *w = (*w).min(MAX_BAR_WIDTH_DIP);
+            }
+        }
+        Block::Image { .. } if in_stack => {
+            return Err(DisplayError::Invalid("image cannot be in a stack".into()))
+        }
+        Block::Image { src } => {
+            if src
+                .as_ref()
+                .is_some_and(|s| s.chars().count() > MAX_ICON_REF_CHARS)
+            {
+                return Err(DisplayError::Invalid(format!(
+                    "image src must be at most {MAX_ICON_REF_CHARS} characters"
+                )));
             }
         }
         Block::Ring { value, .. } => *value = clamp_unit(*value, "ring")?,
@@ -319,7 +401,9 @@ mod tests {
         let o = parse(json!({"blocks":[{"type":"text","value":"BTC $1"}]})).unwrap();
         assert_eq!(o.frames.len(), 1);
         match &o.frames[0].blocks[0] {
-            Block::Text { value, color, size } => {
+            Block::Text {
+                value, color, size, ..
+            } => {
                 assert_eq!(value, "BTC $1");
                 assert_eq!(*color, Color::Default);
                 assert_eq!(*size, TextSize::Normal);
@@ -365,8 +449,10 @@ mod tests {
                     color: Color::Default,
                 }],
                 tooltip: None,
+                key: None,
             }],
             rotate: None,
+            key: None,
         };
         assert!(validate(&mut o).is_err());
     }
@@ -516,6 +602,103 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn text_width_is_kept_between_20_and_300() {
+        for (given, want) in [(5, 20), (90, 90), (1000, 300)] {
+            let o = one_block(json!({"type":"text","value":"a","width":given})).unwrap();
+            assert!(
+                matches!(o.frames[0].blocks[0], Block::Text { width: Some(w), .. } if w == want),
+                "{given}"
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_needs_a_width() {
+        let err = one_block(json!({"type":"text","value":"a","scroll":true}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("scroll needs a width"), "{err}");
+        let ok = one_block(json!({"type":"text","value":"a","scroll":true,"width":90})).unwrap();
+        assert!(matches!(
+            ok.frames[0].blocks[0],
+            Block::Text { scroll: true, .. }
+        ));
+        assert!(one_block(json!({"type":"text","value":"a","scroll":false})).is_ok());
+    }
+
+    #[test]
+    fn per_second_is_a_number_between_minus_1_and_1() {
+        for (given, want) in [(5.0, 1.0), (-5.0, -1.0), (0.004, 0.004)] {
+            let o = one_block(json!({"type":"bar","value":0.5,"perSecond":given})).unwrap();
+            assert!(
+                matches!(o.frames[0].blocks[0], Block::Bar { per_second, .. } if per_second == want),
+                "{given}"
+            );
+        }
+        let mut o = one_block(json!({"type":"bar","value":0.5})).unwrap();
+        assert!(!o.has_moving_bar());
+        if let Block::Bar { per_second, .. } = &mut o.frames[0].blocks[0] {
+            *per_second = f64::INFINITY;
+        }
+        assert!(validate(&mut o).is_err());
+    }
+
+    #[test]
+    fn a_moving_bar_is_found_in_a_stack_and_in_any_frame() {
+        let t = json!({"type":"text","value":"a"});
+        let bar = json!({"type":"bar","value":0.5,"perSecond":-0.1});
+        let o = parse(json!({"frames":[
+            {"blocks":[t]},
+            {"blocks":[{"type":"stack","top":t,"bottom":bar}]}
+        ]}))
+        .unwrap();
+        assert!(o.has_moving_bar());
+        assert!(!one_block(t).unwrap().has_moving_bar());
+    }
+
+    #[test]
+    fn image_takes_text_or_null() {
+        for (b, want) in [
+            (json!({"type":"image","src":null}), None),
+            (json!({"type":"image"}), None),
+            (json!({"type":"image","src":"abc"}), Some("abc")),
+        ] {
+            let o = one_block(b).unwrap();
+            assert!(
+                matches!(&o.frames[0].blocks[0], Block::Image { src } if src.as_deref() == want)
+            );
+        }
+        assert!(one_block(json!({"type":"image","src":"a".repeat(128)})).is_ok());
+        assert!(one_block(json!({"type":"image","src":"a".repeat(129)})).is_err());
+        let t = json!({"type":"text","value":"a"});
+        let image = json!({"type":"image"});
+        for stack in [
+            json!({"type":"stack","top":image,"bottom":t}),
+            json!({"type":"stack","top":t,"bottom":image}),
+        ] {
+            let err = one_block(stack).unwrap_err().to_string();
+            assert!(err.contains("image cannot be in a stack"), "{err}");
+        }
+    }
+
+    #[test]
+    fn key_works_with_and_without_frames() {
+        let blocks = json!([{"type":"text","value":"x"}]);
+        let short = parse(json!({"blocks":blocks,"key":"a"})).unwrap();
+        assert_eq!(short.key.as_deref(), Some("a"));
+        let full = parse(json!({"frames":[{"blocks":blocks}],"key":"a"})).unwrap();
+        assert_eq!(full, short);
+        let err = parse(json!({"frames":[{"blocks":blocks,"key":"a"}]}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("key"), "{err}");
+        let long = parse(json!({"blocks":blocks,"key":"a".repeat(301)})).unwrap();
+        let key = long.key.unwrap();
+        assert_eq!(key.chars().count(), 300);
+        assert!(key.ends_with('…'));
     }
 
     #[test]

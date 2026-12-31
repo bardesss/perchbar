@@ -61,10 +61,14 @@ fn fake_runner(seen: Seen) -> Runner {
                         value: "ok".into(),
                         color: Color::Default,
                         size: TextSize::Normal,
+                        width: None,
+                        scroll: false,
                     }],
                     tooltip: None,
+                    key: None,
                 }],
                 rotate: None,
+                key: None,
             })
         })
     })

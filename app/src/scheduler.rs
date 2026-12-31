@@ -956,10 +956,14 @@ mod tests {
                     value: text.into(),
                     color: Color::Default,
                     size: TextSize::Normal,
+                    width: None,
+                    scroll: false,
                 }],
                 tooltip: None,
+                key: None,
             }],
             rotate: None,
+            key: None,
         }
     }
 

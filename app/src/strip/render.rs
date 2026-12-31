@@ -43,7 +43,8 @@ use crate::strip::icons;
 use crate::strip::layout::{
     block_width, lines, lines_height, px, Measure, Metrics, PlacedSlot, StripLayout,
     BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_DOTS_DIP, COLUMN_PAD_DIP, FLYOUT_ROW_DIP, ICON_DIP,
-    LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP, SPARK_HEIGHT_DIP,
+    IMAGE_DIP, LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP,
+    SPARK_HEIGHT_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
 use crate::strip::theme::{resolve, Palette};
@@ -839,7 +840,9 @@ impl Renderer {
     ) -> windows::core::Result<()> {
         let pal = ctx.pal;
         match block {
-            Block::Text { value, color, size } => self.draw_text(
+            Block::Text {
+                value, color, size, ..
+            } => self.draw_text(
                 ctx,
                 value,
                 *size,
@@ -881,6 +884,7 @@ impl Renderer {
                 value,
                 color,
                 width,
+                ..
             } => {
                 let w = width.map_or(crate::strip::layout::DEFAULT_BAR_WIDTH_DIP, |w| w as f32);
                 let fill = bar_color(color, pal);
@@ -905,6 +909,11 @@ impl Renderer {
                     unsafe { ctx.rt.FillRoundedRectangle(&fr, &fb) };
                 }
                 Ok(())
+            }
+            Block::Image { .. } => {
+                let g = icons::codepoint("music").map_or_else(String::new, String::from);
+                let at = (x + IMAGE_DIP.min(max_right - x) / 2.0, cy);
+                self.draw_centered(ctx, &g, &self.icon, ICON_GLYPH_DIP, at, pal.text)
             }
             Block::Ring { value, color } => self.draw_ring(
                 ctx,
@@ -1102,10 +1111,14 @@ mod tests {
                     value: s.into(),
                     color: Color::Default,
                     size: TextSize::Normal,
+                    width: None,
+                    scroll: false,
                 }],
                 tooltip: None,
+                key: None,
             }],
             rotate: None,
+            key: None,
         };
         StripModel {
             slots: vec![Slot {

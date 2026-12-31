@@ -2229,6 +2229,8 @@ mod tests {
             value: s.into(),
             color: Color::Default,
             size: TextSize::Normal,
+            width: None,
+            scroll: false,
         }
     }
 
@@ -2239,9 +2241,11 @@ mod tests {
                 .map(|(t, tip)| Frame {
                     blocks: vec![text(t)],
                     tooltip: tip.map(String::from),
+                    key: None,
                 })
                 .collect(),
             rotate: None,
+            key: None,
         }
     }
 

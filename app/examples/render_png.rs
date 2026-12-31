@@ -42,6 +42,8 @@ fn text(v: &str, color: Color, size: TextSize) -> Block {
         value: v.into(),
         color,
         size,
+        width: None,
+        scroll: false,
     }
 }
 
@@ -65,9 +67,11 @@ fn out(frames: Vec<Vec<Block>>) -> Output {
             .map(|blocks| Frame {
                 blocks,
                 tooltip: None,
+                key: None,
             })
             .collect(),
         rotate: None,
+        key: None,
     }
 }
 
@@ -123,6 +127,7 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
                     value: 0.62,
                     color: Color::Default,
                     width: None,
+                    per_second: 0.0,
                 },
                 Block::Ring {
                     value: 0.7,

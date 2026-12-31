@@ -1532,10 +1532,14 @@ mod tests {
                     value: text.into(),
                     color: Color::Default,
                     size: TextSize::Normal,
+                    width: None,
+                    scroll: false,
                 }],
                 tooltip: None,
+                key: None,
             }],
             rotate: None,
+            key: None,
         }
     }
 
@@ -2773,11 +2777,15 @@ mod tests {
                         value: "50%".into(),
                         color: Color::Default,
                         size: TextSize::Small,
+                        width: None,
+                        scroll: false,
                     }),
                 }],
                 tooltip: None,
+                key: None,
             }],
             rotate: None,
+            key: None,
         };
         let v = StatusView::from_state(&SlotState::Ok(stacked));
         assert_eq!(v.text.as_deref(), Some("50%"));
