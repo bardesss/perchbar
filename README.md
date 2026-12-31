@@ -98,6 +98,14 @@ Download the latest installer from [Releases](https://github.com/bardesss/perchb
 
 Perchbar asks GitHub once a day whether there is a new version. You can turn that off in the settings window. It installs a new version only when you choose **Install** there, or by itself if you turn on **Install updates automatically**.
 
+From version 0.6.0 on, GitHub records which commit of this repository each installer was built from. With the [GitHub CLI](https://cli.github.com) you can check that the file you downloaded is one of those:
+
+```bash
+gh attestation verify Perchbar-0.6.0-x64-setup.exe --repo bardesss/perchbar
+```
+
+This shows where the file comes from and that nobody changed it since. It does not say anything about what the program does.
+
 The builds are not code-signed yet, so Windows SmartScreen may say "Windows protected your PC" the first time. Choose **More info**, then **Run anyway**.
 
 ## Build from source

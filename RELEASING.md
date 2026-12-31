@@ -8,7 +8,7 @@
    git push origin v0.2.0
    ```
 
-3. The **Release** workflow tests, builds and signs the installers, writes `latest.json` and `SHA256SUMS.txt` and creates a **draft** release with generated notes.
+3. The **Release** workflow tests, builds and signs the installers, records at GitHub where they were built (see below), writes `latest.json` and `SHA256SUMS.txt` and creates a **draft** release with generated notes.
 4. Open the draft on the Releases page, put the changelog section above the generated notes, check the files (see below), then publish it as the latest release. For 0.4.0, put the line about the portable exe from the changelog at the very top of the text.
 
 The workflow fails if the tag does not match the version in both files.
@@ -48,6 +48,13 @@ npx @tauri-apps/cli@2.13.1 signer generate -w "$HOME/perchbar-updater.key"
 ```
 
 Builds do not sign, so a local `tauri build` needs no key.
+
+## Proof of where a build comes from
+
+The `attest` job of the workflow makes a [GitHub attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) for each installer: a signed record of the repository, the commit and the workflow run that built it. The job then checks both, and without them there is no draft release. It needs no key or secret. It is not code signing and does not affect SmartScreen.
+
+- The record holds the checksum of the installer. Do not replace an installer in a release by hand, because the check in the README then fails.
+- The records are under **Actions > Attestations**. They are also in a public log that cannot be changed, so the job runs only for a tag.
 
 ## Microsoft Store
 
