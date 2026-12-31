@@ -83,6 +83,7 @@ async fn run(dir: &Path, http: Arc<FakeHttp>) -> Result<Output, RunError> {
         limits: Limits::default(),
         logbook: LogBook::default(),
         redactor: Default::default(),
+        action: None,
     })
     .await
 }

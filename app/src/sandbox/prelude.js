@@ -100,12 +100,12 @@
     now: (tz) => JSON.parse(hostTimeNow(tz === undefined ? null : String(tz))),
   });
 
-  return async (update, settingsJson) => {
+  return async (update, settingsJson, action) => {
     if (typeof update !== "function") {
       throw new TypeError("widget.js must have a default export that is a function");
     }
     const settings = JSON.parse(settingsJson);
-    const result = await update({ settings, storage, log, time });
+    const result = await update({ settings, storage, log, time, action: action ?? null });
     return JSON.stringify(result);
   };
 })()
