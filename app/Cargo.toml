@@ -21,7 +21,7 @@ chrono-tz = "0.10"
 chrono = "0.4"
 log = "0.4"
 url = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "socks"] }
 tokio = { version = "1", features = ["time", "rt", "sync", "macros"] }
 resvg = { version = "0.50", default-features = false }
 png = "0.18"
@@ -38,7 +38,7 @@ tempfile = "3"
 # works, so a new one needs a test with a real update.
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
 # The version the updater uses, to give its client the proxy.
-updater-reqwest = { package = "reqwest", version = "0.13", default-features = false }
+updater-reqwest = { package = "reqwest", version = "0.13", default-features = false, features = ["socks"] }
 
 [dev-dependencies]
 # To make the updater's signature errors in tests.

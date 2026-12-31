@@ -513,7 +513,7 @@ fn idle_between(last_input: u32, now: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then};
+    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then, KINDS};
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -801,11 +801,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_check_goes_through_a_socks_proxy() {
+        for (kind, line) in &KINDS[1..] {
+            let site = TestSite::start(&["github.com"], "").await;
+            let proxy = TestProxy::start(Then::Join(site.addr)).await;
+            let proxies = proxy.proxies_as(kind);
+            let e = updater(Some(proxies)).check().await.err().unwrap();
+            assert_eq!(proxy.asked(), [line("github.com")]);
+            assert_eq!(*proxy.first_bytes.lock().unwrap(), [22]);
+            let text = cause(e);
+            assert!(text.contains("certificate"), "{text}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_named() {
+        for (kind, _) in KINDS {
+            let proxies = Proxies::fixed(&format!("{kind}{}", closed_port().await), "");
+            let e = updater(Some(proxies.clone())).check().await.err().unwrap();
+            assert_eq!(check_error(&e, Some(&proxies)), PROXY_FAILED, "{kind}");
+            assert_eq!(check_error(&e, None), CHECK_FAILED);
+        }
         let proxies = Proxies::fixed(&closed_port().await.to_string(), "");
-        let e = updater(Some(proxies.clone())).check().await.err().unwrap();
-        assert_eq!(check_error(&e, Some(&proxies)), PROXY_FAILED);
-        assert_eq!(check_error(&e, None), CHECK_FAILED);
+        let e = updater(Some(proxies)).check().await.err().unwrap();
         let except = Proxies::fixed("proxy:1", "github.com");
         assert_eq!(check_error(&e, Some(&except)), CHECK_FAILED);
     }
@@ -814,19 +832,21 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses the network"]
     async fn the_download_goes_through_the_proxy_too() {
-        let proxy = TestProxy::start(Then::JoinAsked).await;
-        let update = updater(Some(proxy.proxies())).check().await.unwrap();
-        let update = update.expect("a newer version");
-        let checked = proxy.asked().len();
-        let bytes = update.download(|_, _| {}, || {}).await.unwrap();
-        assert!(bytes.len() > 1_000_000, "{}", bytes.len());
-        let asked = proxy.asked();
-        assert_eq!(asked[0], "CONNECT github.com:443 HTTP/1.1");
-        assert_eq!(asked[checked], "CONNECT github.com:443 HTTP/1.1");
-        assert!(
-            asked.len() >= checked + 2,
-            "the download servers: {asked:?}"
-        );
+        for (kind, line) in KINDS {
+            let proxy = TestProxy::start(Then::JoinAsked).await;
+            let update = updater(Some(proxy.proxies_as(kind))).check().await.unwrap();
+            let update = update.expect("a newer version");
+            let checked = proxy.asked().len();
+            let bytes = update.download(|_, _| {}, || {}).await.unwrap();
+            assert!(bytes.len() > 1_000_000, "{}", bytes.len());
+            let asked = proxy.asked();
+            assert_eq!(asked[0], line("github.com"));
+            assert_eq!(asked[checked], line("github.com"));
+            assert!(
+                asked.len() >= checked + 2,
+                "the download servers: {asked:?}"
+            );
+        }
     }
 
     /// Wraps an error the way reqwest does.
