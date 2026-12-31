@@ -71,6 +71,8 @@ pub(crate) struct RenderKey {
     /// (instance id, pixels) of what moves by itself, see [`motion::Moment`].
     pub moving: Vec<(String, Vec<i32>)>,
     pub hover: Option<String>,
+    /// The button under the pointer, unless it is disabled.
+    pub button: Option<layout::ButtonMark>,
     pub dark: bool,
     pub dpi: u32,
     /// The taskbar is on the left or right edge of the screen.
