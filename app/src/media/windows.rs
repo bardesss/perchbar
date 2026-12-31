@@ -1,0 +1,1023 @@
+//! Windows' media sessions, on a thread of their own.
+//!
+//! Windows calls the event handlers on threads of its own; they only send a
+//! message. The thread itself never waits for a player: what takes time runs
+//! next to its loop and sends a message too, so one player that hangs does
+//! not hold up the others.
+//!
+//! Nothing here logs a title, artist, album or cover.
+
+use std::collections::{HashMap, VecDeque};
+use std::future::{Future, IntoFuture};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, WeakUnboundedSender};
+use tokio::sync::oneshot;
+use windows::core::HSTRING;
+use windows::ApplicationModel::AppInfo;
+use windows::Foundation::TypedEventHandler;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Player,
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackControls as Controls,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+};
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+
+use super::{Changes, Command, Done, Media, Session, Status};
+use crate::strip::covers::{Com, Covers, MAX_COVER_BYTES};
+
+/// How long any call to Windows or a player may take.
+const TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest title, artist or album passed on. A website chooses its own.
+const MAX_TEXT_CHARS: usize = 500;
+/// Covers kept after they left the list: a run that started before that still
+/// returns them.
+const RECENT_COVERS: usize = 4;
+/// A list this old is read again when someone asks for it, in case Windows
+/// stopped sending events.
+const OLD_LIST: Duration = Duration::from_secs(30);
+/// Windows counts time in 100 nanoseconds.
+const TICKS: i64 = 10_000_000;
+/// From 1601, where Windows starts counting, to 1970.
+const UNIX_EPOCH_TICKS: i64 = 11_644_473_600 * TICKS;
+
+/// Names a player as long as Perchbar listens to that one.
+type Key = u64;
+
+enum Msg {
+    Listen(bool),
+    /// Windows answered the request to listen with this number.
+    Manager(u64, windows::core::Result<Manager>),
+    /// Other players, or another current one.
+    Players,
+    /// Someone asked for the list.
+    Asked,
+    /// Another position, state or control.
+    Moved(Key),
+    /// A title event.
+    Retitled(Key),
+    /// What reading a player's title gave, for the reading with this number.
+    Title(Key, u64, Texts),
+    Cover(Key, u64, Option<Vec<u8>>),
+    Send(String, Command, Instant, oneshot::Sender<bool>),
+    Shown(Vec<String>),
+}
+
+#[derive(Default)]
+struct Shared {
+    list: Mutex<Vec<Session>>,
+    listening: AtomicBool,
+}
+
+impl Shared {
+    fn list(&self) -> MutexGuard<'_, Vec<Session>> {
+        self.list.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Listens on its own thread. The thread ends when this is dropped; nothing
+/// waits for that.
+pub struct WindowsMedia {
+    shared: Arc<Shared>,
+    tx: UnboundedSender<Msg>,
+}
+
+impl WindowsMedia {
+    /// `changed` runs on the media thread when a run is due.
+    pub fn start(covers: Arc<Covers>, changed: impl Fn() + Send + 'static) -> Arc<WindowsMedia> {
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (weak, theirs) = (tx.downgrade(), shared.clone());
+        let spawned = std::thread::Builder::new()
+            .name("media".into())
+            .spawn(move || run(rx, Listener::new(weak, theirs, covers, Box::new(changed))));
+        if let Err(e) = spawned {
+            log::warn!("cannot start the media thread: {e}");
+        }
+        Arc::new(WindowsMedia { shared, tx })
+    }
+
+    /// Fails only without the thread, and then nothing is playing.
+    fn tell(&self, msg: Msg) {
+        let _ = self.tx.send(msg);
+    }
+}
+
+impl Media for WindowsMedia {
+    fn listen(&self, on: bool) {
+        self.shared.listening.store(on, Ordering::Release);
+        self.tell(Msg::Listen(on));
+    }
+
+    fn sessions(&self) -> Vec<Session> {
+        if !self.shared.listening.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.tell(Msg::Asked);
+        self.shared.list().clone()
+    }
+
+    fn send(&self, id: &str, command: Command) -> Done {
+        let (reply, answer) = oneshot::channel();
+        let until = Instant::now() + TIMEOUT;
+        self.tell(Msg::Send(id.to_string(), command, until, reply));
+        Box::pin(async move {
+            let answer = tokio::time::timeout_at(until.into(), answer).await;
+            matches!(answer, Ok(Ok(true)))
+        })
+    }
+
+    fn shown(&self, covers: Vec<String>) {
+        self.tell(Msg::Shown(covers));
+    }
+}
+
+fn run(mut rx: UnboundedReceiver<Msg>, mut listener: Listener) {
+    // The session objects need no thread of their own, but COM must be there.
+    let _com = Com::start()
+        .inspect_err(|e| log::warn!("media thread: COM init failed: {e}"))
+        .ok();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build();
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            log::warn!("cannot listen to what is playing: {e}");
+            return;
+        }
+    };
+    let tasks = tokio::task::LocalSet::new();
+    tasks.block_on(&runtime, async {
+        loop {
+            let due = listener.changes.due();
+            let wait = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                msg = rx.recv() => match msg {
+                    Some(msg) => listener.handle(msg),
+                    None => break,
+                },
+                () = wait => {
+                    listener.changes.done();
+                    (listener.changed)();
+                }
+            }
+        }
+        listener.stop();
+    });
+}
+
+/// `call`, given up after [`TIMEOUT`]. None when it failed.
+async fn answer<T>(
+    call: windows::core::Result<impl IntoFuture<Output = windows::core::Result<T>>>,
+) -> Option<T> {
+    let answer = tokio::time::timeout(TIMEOUT, call.ok()?.into_future()).await;
+    answer.ok()?.ok()
+}
+
+/// What is known about the title of a player.
+#[derive(Clone, Default, PartialEq)]
+struct Texts {
+    title: String,
+    artist: String,
+    album: String,
+}
+
+/// Where a player is in its song, as Windows tells it.
+#[derive(Clone, Copy, PartialEq)]
+struct Timeline {
+    /// Seconds.
+    position: f64,
+    /// Seconds, 0 when unknown.
+    duration: f64,
+    /// When `position` was right, in Windows' own count. 0 when missing.
+    updated: i64,
+}
+
+impl Timeline {
+    fn read(player: &Player) -> Option<Timeline> {
+        let t = player.GetTimelineProperties().ok()?;
+        let secs = |ticks: i64| ticks as f64 / TICKS as f64;
+        let start = t.StartTime().ok()?.Duration;
+        Some(Timeline {
+            position: secs(t.Position().ok()?.Duration.saturating_sub(start)),
+            duration: secs(t.EndTime().ok()?.Duration.saturating_sub(start)).max(0.0),
+            updated: t.LastUpdatedTime().map_or(0, |at| at.UniversalTime),
+        })
+    }
+}
+
+/// A [`Timeline`] on this PC's own clock.
+#[derive(Clone, Copy)]
+struct Progress {
+    told: Timeline,
+    status: Status,
+    position: f64,
+    at: Instant,
+}
+
+impl Progress {
+    fn new(told: Timeline, status: Status, now: Instant, now_utc: i64) -> Progress {
+        let age = match now_utc.saturating_sub(told.updated) {
+            age if told.updated > 0 && age > 0 => age,
+            _ => 0,
+        };
+        let age = Duration::from_nanos((age as u64).saturating_mul(100));
+        Progress {
+            told,
+            status,
+            position: told.position,
+            at: now.checked_sub(age).unwrap_or(now),
+        }
+    }
+
+    /// What follows when Windows now tells `told` and `status`. A new state
+    /// with the old position goes on from where the player was by now.
+    fn follow(self, told: Timeline, status: Status, now: Instant, now_utc: i64) -> Progress {
+        if told != self.told {
+            return Progress::new(told, status, now, now_utc);
+        }
+        if status == self.status {
+            return self;
+        }
+        let played = match self.status {
+            Status::Playing => now.saturating_duration_since(self.at).as_secs_f64(),
+            Status::Paused | Status::Stopped => 0.0,
+        };
+        Progress {
+            told,
+            status,
+            position: self.position + played,
+            at: now,
+        }
+    }
+}
+
+fn now_utc() -> i64 {
+    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
+    let ticks = unix.map_or(0, |d| (d.as_nanos() / 100) as i64);
+    ticks.saturating_add(UNIX_EPOCH_TICKS)
+}
+
+/// The state of a player; while it changes, the one from before.
+fn status(raw: PlaybackStatus, last: Status) -> Status {
+    match raw {
+        PlaybackStatus::Playing => Status::Playing,
+        PlaybackStatus::Paused => Status::Paused,
+        PlaybackStatus::Changing => last,
+        _ => Status::Stopped,
+    }
+}
+
+/// An id for each player, given the app ids in the order of Windows' list.
+fn ids(apps: &[String]) -> Vec<String> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut id = |app| {
+        let n = seen.entry(app).or_default();
+        *n += 1;
+        match *n {
+            1 => app.to_string(),
+            n => format!("{app}#{n}"),
+        }
+    };
+    apps.iter().map(|app| id(app)).collect()
+}
+
+fn cover_id(bytes: &[u8]) -> String {
+    let hash = |salt: u8| {
+        let mut h = DefaultHasher::new();
+        (salt, bytes).hash(&mut h);
+        h.finish()
+    };
+    format!("cover-{:016x}{:016x}", hash(0), hash(1))
+}
+
+fn cut(text: String) -> String {
+    match text.char_indices().nth(MAX_TEXT_CHARS) {
+        Some((end, _)) => text[..end].to_string(),
+        None => text,
+    }
+}
+
+/// The name people know an app by; empty when Windows has none.
+fn app_name(app: &str) -> String {
+    AppInfo::GetFromAppUserModelId(&HSTRING::from(app))
+        .and_then(|info| info.DisplayInfo()?.DisplayName())
+        .map(|name| cut(name.to_string_lossy()))
+        .unwrap_or_default()
+}
+
+/// Which covers must stay in the store.
+#[derive(Default)]
+struct Kept {
+    /// On the taskbar.
+    shown: Vec<String>,
+    /// In the list.
+    listed: Vec<String>,
+    /// In the lists before that, the oldest first.
+    recent: VecDeque<String>,
+}
+
+impl Kept {
+    fn listed(&mut self, covers: Vec<String>) {
+        for old in std::mem::replace(&mut self.listed, covers) {
+            if !self.listed.contains(&old) && !self.recent.contains(&old) {
+                self.recent.push_back(old);
+            }
+        }
+        while self.recent.len() > RECENT_COVERS {
+            self.recent.pop_front();
+        }
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let all = self.shown.iter().chain(&self.listed).chain(&self.recent);
+        all.cloned().collect()
+    }
+}
+
+/// A player and its event handlers, which go when this is dropped.
+struct Heard {
+    key: Key,
+    player: Player,
+    tokens: [Option<i64>; 3],
+    id: String,
+    app: String,
+    app_name: String,
+    texts: Texts,
+    cover: Option<String>,
+    progress: Progress,
+    can_play_pause: bool,
+    can_next: bool,
+    can_previous: bool,
+    /// The number of the last reading of its title.
+    reading: u64,
+    /// That reading was for a title event.
+    for_event: bool,
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        let [moved, played, retitled] = self.tokens;
+        // Fails when the player is gone, and then so are its handlers.
+        let _ = moved.map(|t| self.player.RemoveTimelinePropertiesChanged(t));
+        let _ = played.map(|t| self.player.RemovePlaybackInfoChanged(t));
+        let _ = retitled.map(|t| self.player.RemoveMediaPropertiesChanged(t));
+    }
+}
+
+impl Heard {
+    /// Reads the position, state and controls again.
+    fn update(&mut self) {
+        let (now, now_utc) = (Instant::now(), now_utc());
+        let mut state = self.progress.status;
+        if let Ok(info) = self.player.GetPlaybackInfo() {
+            state = info
+                .PlaybackStatus()
+                .map_or(state, |raw| status(raw, state));
+            if let Ok(c) = info.Controls() {
+                self.can_play_pause = play_pause(&c, state).is_some();
+                self.can_next = c.IsNextEnabled().unwrap_or(false);
+                self.can_previous = c.IsPreviousEnabled().unwrap_or(false);
+            }
+        }
+        let told = Timeline::read(&self.player).unwrap_or(self.progress.told);
+        self.progress = self.progress.follow(told, state, now, now_utc);
+    }
+
+    fn session(&self) -> Session {
+        Session {
+            id: self.id.clone(),
+            app: self.app.clone(),
+            app_name: self.app_name.clone(),
+            title: self.texts.title.clone(),
+            artist: self.texts.artist.clone(),
+            album: self.texts.album.clone(),
+            status: self.progress.status,
+            position: self.progress.position,
+            at: self.progress.at,
+            duration: self.progress.told.duration,
+            can_play_pause: self.can_play_pause,
+            can_next: self.can_next,
+            can_previous: self.can_previous,
+            cover: self.cover.clone(),
+        }
+    }
+}
+
+enum PlayPause {
+    Toggle,
+    Play,
+    Pause,
+}
+
+/// How to play or pause a player, if it allows any way to.
+fn play_pause(controls: &Controls, state: Status) -> Option<PlayPause> {
+    let allowed = |a: windows::core::Result<bool>| a.unwrap_or(false);
+    if allowed(controls.IsPlayPauseToggleEnabled()) {
+        return Some(PlayPause::Toggle);
+    }
+    match state {
+        Status::Playing => allowed(controls.IsPauseEnabled()).then_some(PlayPause::Pause),
+        _ => allowed(controls.IsPlayEnabled()).then_some(PlayPause::Play),
+    }
+}
+
+/// The manager and its event handlers, which go when this is dropped.
+struct Managed {
+    manager: Manager,
+    tokens: [Option<i64>; 2],
+}
+
+impl Drop for Managed {
+    fn drop(&mut self) {
+        let [players, current] = self.tokens;
+        let _ = players.map(|t| self.manager.RemoveSessionsChanged(t));
+        let _ = current.map(|t| self.manager.RemoveCurrentSessionChanged(t));
+    }
+}
+
+/// What the media thread knows.
+struct Listener {
+    /// Weak: the thread ends when `WindowsMedia` is dropped.
+    tx: WeakUnboundedSender<Msg>,
+    shared: Arc<Shared>,
+    covers: Arc<Covers>,
+    changed: Box<dyn Fn() + Send>,
+    changes: Changes,
+    on: bool,
+    /// Numbers each request for a manager; an older answer is not used.
+    request: u64,
+    /// A request is on its way.
+    requested: bool,
+    managed: Option<Managed>,
+    /// In the order of Windows' list.
+    players: Vec<Heard>,
+    /// The key of the player that Windows considers current.
+    current: Option<Key>,
+    last_key: Key,
+    read_at: Instant,
+    names: HashMap<String, String>,
+    kept: Kept,
+    /// The log has a warning about the errors that go on now.
+    warned: bool,
+}
+
+impl Listener {
+    fn new(
+        tx: WeakUnboundedSender<Msg>,
+        shared: Arc<Shared>,
+        covers: Arc<Covers>,
+        changed: Box<dyn Fn() + Send>,
+    ) -> Listener {
+        Listener {
+            tx,
+            shared,
+            covers,
+            changed,
+            changes: Changes::default(),
+            on: false,
+            request: 0,
+            requested: false,
+            managed: None,
+            players: Vec::new(),
+            current: None,
+            last_key: 0,
+            read_at: Instant::now(),
+            names: HashMap::new(),
+            kept: Kept::default(),
+            warned: false,
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Listen(true) if !self.on => {
+                log::debug!("listening to what is playing");
+                self.on = true;
+                self.request();
+            }
+            Msg::Listen(false) if self.on => self.stop(),
+            Msg::Listen(_) => {}
+            Msg::Manager(request, manager) if request == self.request => {
+                self.requested = false;
+                match manager.and_then(|m| self.manage(m)) {
+                    Ok(()) => self.read_players(),
+                    Err(e) => self.failed(&e),
+                }
+            }
+            Msg::Manager(..) => {}
+            Msg::Players => self.read_players(),
+            Msg::Asked => {
+                if self.managed.is_none() {
+                    self.request();
+                } else if self.read_at.elapsed() > OLD_LIST {
+                    self.read_players();
+                }
+            }
+            Msg::Moved(key) => {
+                if let Some(p) = self.player(key) {
+                    p.update();
+                    self.publish(&[]);
+                }
+            }
+            Msg::Retitled(key) => self.read_title(key, true),
+            Msg::Title(key, reading, texts) => self.take_title(key, reading, texts),
+            Msg::Cover(key, reading, bytes) => self.take_cover(key, reading, bytes),
+            Msg::Send(id, command, until, reply) => self.send(&id, command, until, reply),
+            Msg::Shown(covers) => {
+                self.kept.shown = covers;
+                self.covers.keep(&self.kept.ids());
+            }
+        }
+    }
+
+    fn player(&mut self, key: Key) -> Option<&mut Heard> {
+        self.players.iter_mut().find(|p| p.key == key)
+    }
+
+    /// Runs `work` next to the loop, which gets its answer as a message.
+    fn spawn(&self, work: impl Future<Output = Msg> + 'static) {
+        let tx = self.tx.clone();
+        tokio::task::spawn_local(async move {
+            let msg = work.await;
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(msg);
+            }
+        });
+    }
+
+    /// An event handler that sends what `msg` gives.
+    fn handler<S, A>(&self, msg: impl Fn() -> Msg + Send + 'static) -> TypedEventHandler<S, A>
+    where
+        S: windows::core::RuntimeType + 'static,
+        A: windows::core::RuntimeType + 'static,
+    {
+        let tx = self.tx.clone();
+        TypedEventHandler::new(move |_, _| {
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(msg());
+            }
+            Ok(())
+        })
+    }
+
+    /// Asks Windows for its media sessions, unless that is going on.
+    fn request(&mut self) {
+        if !self.on || self.requested {
+            return;
+        }
+        self.requested = true;
+        self.request += 1;
+        let request = self.request;
+        self.spawn(async move {
+            let manager = async { Manager::RequestAsync()?.await };
+            let late = windows::Win32::Foundation::ERROR_TIMEOUT;
+            let answer = tokio::time::timeout(TIMEOUT, manager).await;
+            Msg::Manager(request, answer.unwrap_or_else(|_| Err(late.into())))
+        });
+    }
+
+    fn manage(&mut self, manager: Manager) -> windows::core::Result<()> {
+        // Dropped with its handlers when the second one fails.
+        let mut managed = Managed {
+            manager,
+            tokens: [None; 2],
+        };
+        let m = &managed.manager;
+        managed.tokens[0] = Some(m.SessionsChanged(&self.handler(|| Msg::Players))?);
+        let m = &managed.manager;
+        managed.tokens[1] = Some(m.CurrentSessionChanged(&self.handler(|| Msg::Players))?);
+        self.managed = Some(managed);
+        Ok(())
+    }
+
+    /// Nothing is playing as far as anyone can tell, until the next try.
+    fn failed(&mut self, e: &windows::core::Error) {
+        if !std::mem::replace(&mut self.warned, true) {
+            // Only the number: Windows' text could name something.
+            log::warn!("cannot ask Windows what is playing: {}", e.code());
+        }
+        self.managed = None;
+        self.players.clear();
+        self.publish(&[]);
+    }
+
+    /// Stops listening and forgets everything about the players.
+    fn stop(&mut self) {
+        if self.on {
+            log::debug!("no longer listening to what is playing");
+        }
+        self.on = false;
+        // An answer that is still on its way is not used.
+        self.request += 1;
+        self.requested = false;
+        self.managed = None;
+        self.players.clear();
+        self.current = None;
+        self.names.clear();
+        self.changes = Changes::default();
+        self.shared.list().clear();
+        self.kept.listed.clear();
+        self.kept.recent.clear();
+        self.covers.keep(&self.kept.ids());
+    }
+
+    /// Reads the list of players again.
+    fn read_players(&mut self) {
+        let Some(managed) = &self.managed else {
+            return;
+        };
+        self.read_at = Instant::now();
+        // An error when there is none, which cannot be told apart.
+        let current = managed.manager.GetCurrentSession().ok();
+        let list = managed.manager.GetSessions();
+        let list: Vec<Player> = match list {
+            Ok(list) => list.into_iter().collect(),
+            Err(e) => return self.failed(&e),
+        };
+        self.warned = false;
+        // One without an app id is closing.
+        let named = |p: Player| Some((p.SourceAppUserModelId().ok()?.to_string_lossy(), p));
+        let (apps, list): (Vec<String>, Vec<Player>) = list.into_iter().filter_map(named).unzip();
+
+        let mut old = std::mem::take(&mut self.players);
+        let mut unread = Vec::new();
+        for ((player, id), app) in list.into_iter().zip(ids(&apps)).zip(apps) {
+            let known = old.iter().position(|p| p.id == id).map(|i| old.remove(i));
+            let heard = match known {
+                Some(mut known) if known.player == player => {
+                    known.update();
+                    if known.texts.title.is_empty() {
+                        // Perhaps the player did not answer in time.
+                        unread.push(known.key);
+                    }
+                    known
+                }
+                known => {
+                    let mut heard = self.hear(player, id, app);
+                    if let Some(known) = known {
+                        // Most likely the same player in another object: what
+                        // was known stays until its title is read.
+                        heard.texts = known.texts.clone();
+                        heard.cover = known.cover.clone();
+                    }
+                    unread.push(heard.key);
+                    heard
+                }
+            };
+            self.players.push(heard);
+        }
+        self.current = current.and_then(|c| {
+            let app = c.SourceAppUserModelId().ok().map(|a| a.to_string_lossy());
+            let same = self.players.iter().find(|p| p.player == c);
+            let same = same.or_else(|| self.players.iter().find(|p| Some(&p.app) == app.as_ref()));
+            same.map(|p| p.key)
+        });
+        for key in unread {
+            self.read_title(key, false);
+        }
+        self.publish(&[]);
+    }
+
+    /// Starts to listen to a player.
+    fn hear(&mut self, player: Player, id: String, app: String) -> Heard {
+        self.last_key += 1;
+        let key = self.last_key;
+        let tokens = [
+            player.TimelinePropertiesChanged(&self.handler(move || Msg::Moved(key))),
+            player.PlaybackInfoChanged(&self.handler(move || Msg::Moved(key))),
+            player.MediaPropertiesChanged(&self.handler(move || Msg::Retitled(key))),
+        ];
+        let name = self.names.entry(app.clone());
+        let app_name = name.or_insert_with(|| app_name(&app)).clone();
+        let state = player.GetPlaybackInfo().and_then(|i| i.PlaybackStatus());
+        let state = state.map_or(Status::Stopped, |raw| status(raw, Status::Stopped));
+        let told = Timeline::read(&player).unwrap_or(Timeline {
+            position: 0.0,
+            duration: 0.0,
+            updated: 0,
+        });
+        let mut heard = Heard {
+            key,
+            player,
+            tokens: tokens.map(Result::ok),
+            id,
+            app,
+            app_name,
+            texts: Texts::default(),
+            cover: None,
+            progress: Progress::new(told, state, Instant::now(), now_utc()),
+            can_play_pause: false,
+            can_next: false,
+            can_previous: false,
+            reading: 0,
+            for_event: false,
+        };
+        heard.update();
+        heard
+    }
+
+    /// Reads the title and then the cover of a player, next to the loop.
+    fn read_title(&mut self, key: Key, for_event: bool) {
+        let Some(p) = self.player(key) else {
+            return;
+        };
+        p.reading += 1;
+        // A newer reading also answers the event of one that is not used.
+        p.for_event |= for_event;
+        let (reading, player) = (p.reading, p.player.clone());
+        let tx = self.tx.clone();
+        tokio::task::spawn_local(async move {
+            let Some(read) = answer(player.TryGetMediaPropertiesAsync()).await else {
+                return;
+            };
+            let text = |t: windows::core::Result<HSTRING>| {
+                cut(t.map(|t| t.to_string_lossy()).unwrap_or_default())
+            };
+            let texts = Texts {
+                title: text(read.Title()),
+                artist: text(read.Artist()),
+                album: text(read.AlbumTitle()),
+            };
+            let tell = |msg| tx.upgrade().is_some_and(|tx| tx.send(msg).is_ok());
+            if tell(Msg::Title(key, reading, texts)) {
+                let cover = match read.Thumbnail() {
+                    Ok(thumbnail) => read_cover(&thumbnail).await,
+                    Err(_) => None,
+                };
+                tell(Msg::Cover(key, reading, cover));
+            }
+        });
+    }
+
+    fn take_title(&mut self, key: Key, reading: u64, texts: Texts) {
+        let Some(p) = self.player(key).filter(|p| p.reading == reading) else {
+            return;
+        };
+        if p.texts.title != texts.title {
+            // It belongs to the song before; the new one comes next.
+            p.cover = None;
+        }
+        p.texts = texts;
+        let event = std::mem::take(&mut p.for_event).then(|| p.id.clone());
+        self.publish(event.as_slice());
+    }
+
+    fn take_cover(&mut self, key: Key, reading: u64, bytes: Option<Vec<u8>>) {
+        let covers = self.covers.clone();
+        let Some(p) = self.player(key).filter(|p| p.reading == reading) else {
+            return;
+        };
+        p.cover = bytes.map(|bytes| {
+            let id = cover_id(&bytes);
+            // Before the list with its id can be seen.
+            covers.put(&id, bytes);
+            id
+        });
+        self.publish(&[]);
+    }
+
+    /// Makes the list from the players and looks at what changed. `titled`:
+    /// the ids whose title event was answered.
+    fn publish(&mut self, titled: &[String]) {
+        let mut list: Vec<Session> = self.players.iter().map(Heard::session).collect();
+        let first = self
+            .players
+            .iter()
+            .position(|p| Some(p.key) == self.current);
+        if let Some(first) = first {
+            list[..=first].rotate_right(1);
+        }
+        self.changes.see(&list, titled, Instant::now());
+        let covers = list.iter().filter_map(|s| s.cover.clone()).collect();
+        *self.shared.list() = list;
+        self.kept.listed(covers);
+        self.covers.keep(&self.kept.ids());
+    }
+
+    /// Passes a command on. `reply` gets nothing when that fails, which
+    /// counts as no.
+    fn send(&mut self, id: &str, command: Command, until: Instant, reply: oneshot::Sender<bool>) {
+        // Whoever clicked gave up: a song skipped by now would be a surprise.
+        if Instant::now() >= until {
+            return;
+        }
+        let Some(p) = self.players.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        let asked = p.player.GetPlaybackInfo().and_then(|info| {
+            let state = info.PlaybackStatus()?;
+            let state = status(state, p.progress.status);
+            let controls = info.Controls()?;
+            Ok(match command {
+                Command::PlayPause => match play_pause(&controls, state) {
+                    Some(PlayPause::Toggle) => Some(p.player.TryTogglePlayPauseAsync()?),
+                    Some(PlayPause::Play) => Some(p.player.TryPlayAsync()?),
+                    Some(PlayPause::Pause) => Some(p.player.TryPauseAsync()?),
+                    None => None,
+                },
+                Command::Next if controls.IsNextEnabled()? => Some(p.player.TrySkipNextAsync()?),
+                Command::Previous if controls.IsPreviousEnabled()? => {
+                    Some(p.player.TrySkipPreviousAsync()?)
+                }
+                Command::Next | Command::Previous => None,
+            })
+        });
+        if let Ok(Some(asked)) = asked {
+            tokio::task::spawn_local(async move {
+                let _ = reply.send(answer(Ok(asked)).await == Some(true));
+            });
+        }
+    }
+}
+
+/// The bytes of a cover. None for one that is too large.
+async fn read_cover(thumbnail: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
+    let stream = answer(thumbnail.OpenReadAsync()).await?;
+    let size = usize::try_from(stream.Size().ok()?).ok()?;
+    if size == 0 || size > MAX_COVER_BYTES {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    let read = answer(reader.LoadAsync(size as u32)).await?;
+    let mut bytes = vec![0; read as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn ids_stay_the_same() {
+        assert_eq!(ids(&[]), strings(&[]));
+        assert_eq!(ids(&strings(&["a", "b"])), strings(&["a", "b"]));
+        // Another player in front changes nothing for the others.
+        let many = strings(&["c", "a", "b", "a", "a"]);
+        assert_eq!(ids(&many), strings(&["c", "a", "b", "a#2", "a#3"]));
+    }
+
+    #[test]
+    fn a_cover_id_depends_on_its_bytes() {
+        let id = cover_id(&[1, 2, 3]);
+        assert_eq!(cover_id(&[1, 2, 3]), id);
+        assert_ne!(cover_id(&[1, 2, 4]), id);
+        assert_ne!(cover_id(&[]), id);
+        assert!(cover_id(&[7; 300_000]).chars().count() <= 128);
+    }
+
+    #[test]
+    fn the_state_of_a_player() {
+        for last in [Status::Playing, Status::Paused, Status::Stopped] {
+            assert_eq!(status(PlaybackStatus::Playing, last), Status::Playing);
+            assert_eq!(status(PlaybackStatus::Paused, last), Status::Paused);
+            for raw in [
+                PlaybackStatus::Closed,
+                PlaybackStatus::Opened,
+                PlaybackStatus::Stopped,
+            ] {
+                assert_eq!(status(raw, last), Status::Stopped);
+            }
+            assert_eq!(status(PlaybackStatus::Changing, last), last);
+        }
+    }
+
+    /// 100 seconds after 1601, which is when Windows starts counting.
+    const NOW_UTC: i64 = 100 * TICKS;
+
+    fn timeline(position: f64, updated: i64) -> Timeline {
+        Timeline {
+            position,
+            duration: 200.0,
+            updated,
+        }
+    }
+
+    fn at(p: &Progress, now: Instant) -> f64 {
+        let mut s = no_session();
+        (s.status, s.position, s.at) = (p.status, p.position, p.at);
+        s.position_at(now)
+    }
+
+    fn no_session() -> Session {
+        Session {
+            id: String::new(),
+            app: String::new(),
+            app_name: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            status: Status::Stopped,
+            position: 0.0,
+            at: Instant::now(),
+            duration: 0.0,
+            can_play_pause: false,
+            can_next: false,
+            can_previous: false,
+            cover: None,
+        }
+    }
+
+    #[test]
+    fn the_position_counts_from_when_windows_updated_it() {
+        let now = Instant::now() + Duration::from_secs(3600);
+        let new = |updated| {
+            let p = Progress::new(timeline(10.0, updated), Status::Playing, now, NOW_UTC);
+            at(&p, now)
+        };
+        assert_eq!(new(NOW_UTC), 10.0);
+        assert_eq!(new(NOW_UTC - 3 * TICKS), 13.0);
+        // Missing, or in the future.
+        assert_eq!(new(0), 10.0);
+        assert_eq!(new(NOW_UTC + TICKS), 10.0);
+    }
+
+    /// Pausing and resuming can be told before the position that belongs to
+    /// it, or without one.
+    #[test]
+    fn a_new_state_goes_on_from_the_position_so_far() {
+        let t = Instant::now() + Duration::from_secs(3600);
+        let secs = Duration::from_secs;
+        let old = timeline(10.0, NOW_UTC);
+        let playing = Progress::new(old, Status::Playing, t, NOW_UTC);
+        let paused = playing.follow(old, Status::Paused, t + secs(4), NOW_UTC + 4 * TICKS);
+        assert_eq!(at(&paused, t + secs(30)), 14.0);
+        let same = paused.follow(old, Status::Paused, t + secs(20), NOW_UTC + 20 * TICKS);
+        assert_eq!(at(&same, t + secs(30)), 14.0);
+        let resumed = same.follow(old, Status::Playing, t + secs(30), NOW_UTC + 30 * TICKS);
+        assert_eq!(at(&resumed, t + secs(31)), 15.0);
+        // What Windows says wins.
+        let told = timeline(50.0, NOW_UTC + 31 * TICKS);
+        let told = resumed.follow(told, Status::Playing, t + secs(32), NOW_UTC + 32 * TICKS);
+        assert_eq!(at(&told, t + secs(32)), 51.0);
+    }
+
+    #[test]
+    fn a_long_text_is_cut() {
+        assert_eq!(cut("Song".into()), "Song");
+        assert_eq!(cut("\u{e9}".repeat(5000)).chars().count(), MAX_TEXT_CHARS);
+    }
+
+    #[test]
+    fn covers_of_the_last_songs_are_kept_for_runs_that_have_them() {
+        let mut kept = Kept::default();
+        let list = |c: &str| vec![c.to_string()];
+        kept.listed(list("1"));
+        kept.listed(list("2"));
+        kept.shown = list("0");
+        let mut ids = kept.ids();
+        ids.sort();
+        assert_eq!(ids, strings(&["0", "1", "2"]));
+        for n in 3..20 {
+            kept.listed(list(&n.to_string()));
+        }
+        let ids = kept.ids();
+        assert!(ids.len() <= 2 + RECENT_COVERS, "{}", ids.len());
+        assert!(ids.contains(&"19".to_string()) && ids.contains(&"18".to_string()));
+        assert!(!ids.contains(&"1".to_string()));
+    }
+
+    /// Whatever this PC answers, also without a media service.
+    #[test]
+    fn start_and_stop_never_hang() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let covers = Covers::new(Arc::new(|| {}));
+            for _ in 0..10 {
+                let media = WindowsMedia::start(covers.clone(), || {});
+                media.listen(true);
+                let _ = media.sessions();
+                media.listen(false);
+                assert!(media.sessions().is_empty());
+            }
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
+
+    #[test]
+    fn a_player_that_is_not_there_takes_no_command() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let media = WindowsMedia::start(Covers::new(Arc::new(|| {})), || {});
+        let answer = media.send("no such player", Command::Next);
+        assert!(!runtime.block_on(answer));
+    }
+}

@@ -4,10 +4,14 @@
 //! them to the log, and the types that hold them have no `Debug`.
 
 mod changes;
+mod windows;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Instant;
 
 pub use changes::Changes;
+pub use windows::WindowsMedia;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -57,4 +61,29 @@ impl Session {
             position
         }
     }
+}
+
+/// What a widget can ask a player after a click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+pub type Done = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// What is playing. The scheduler and the sandbox only know this trait.
+pub trait Media: Send + Sync {
+    /// Starts or stops listening. Returns at once.
+    fn listen(&self, on: bool);
+    /// The last list, the current player first. Never waits. Empty while not
+    /// listening and after an error; then it also asks for another try.
+    fn sessions(&self) -> Vec<Session>;
+    /// Whether the player took the command. False after 2 seconds, for an
+    /// unknown player and for a command it does not allow.
+    fn send(&self, id: &str, command: Command) -> Done;
+    /// The covers that widgets show now. Others are forgotten, except those
+    /// of the current list and the last few before it.
+    fn shown(&self, covers: Vec<String>);
 }

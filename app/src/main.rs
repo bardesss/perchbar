@@ -255,6 +255,7 @@ fn main() {
     let strip_thread = strip::spawn(
         rx,
         sched.clone(),
+        strip::covers(),
         move || quit_handle.exit(0),
         // Queued for the main thread; the strip never waits.
         move |focus| settings_window::open_later(&open_handle, focus),

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -77,6 +78,7 @@ use crate::display::Frame;
 use crate::link::View;
 use crate::scheduler::SchedulerHandle;
 use crate::settings_window::FOCUS_UPDATE;
+use crate::strip::covers::Covers;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
 use crate::strip::layout::{
     self, Area, ButtonMark, Hit, Measure, Metrics, PlacedSlot, Pointer, RotationState, StripLayout,
@@ -160,6 +162,11 @@ pub fn wake() {
             let _ = PostMessageW(Some(HWND(ctl as _)), WM_APP_EVENTS, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+/// Has the strip draw an icon or cover that is ready.
+pub fn image_ready() {
+    post_to_ctl(WM_APP_ICONS);
 }
 
 /// See [`crate::strip::open_running_settings`].
@@ -382,6 +389,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 pub(super) fn run(
     rx: Receiver<StripEvent>,
     sched: SchedulerHandle,
+    covers: Arc<Covers>,
     on_quit: Box<dyn FnOnce() + Send>,
     on_open_settings: OpenSettings,
 ) {
@@ -392,7 +400,7 @@ pub(super) fn run(
     if previous.0.is_null() {
         log::warn!("cannot make the strip thread per-monitor DPI aware");
     }
-    match setup(rx, sched, on_quit, on_open_settings) {
+    match setup(rx, sched, covers, on_quit, on_open_settings) {
         Ok(()) => message_loop(),
         Err(e) => log::error!("cannot start the taskbar strip: {e}"),
     }
@@ -432,6 +440,7 @@ fn register_classes() -> windows::core::Result<()> {
 fn setup(
     rx: Receiver<StripEvent>,
     sched: SchedulerHandle,
+    covers: Arc<Covers>,
     on_quit: Box<dyn FnOnce() + Send>,
     on_open_settings: OpenSettings,
 ) -> windows::core::Result<()> {
@@ -465,9 +474,7 @@ fn setup(
             None,
         )?
     };
-    let on_image: crate::strip::image::Notify = std::sync::Arc::new(|| post_to_ctl(WM_APP_ICONS));
-    let covers = crate::strip::covers::Covers::new(on_image.clone());
-    let renderer = Renderer::with_icon_notify(on_image, covers)?;
+    let renderer = Renderer::with_icon_notify(Arc::new(image_ready), covers)?;
     let uia = UiaWorker::start(|| post_to_ctl(WM_APP_BUTTONS));
     let clicks = sched.clone();
     let state = State::new(
@@ -1816,7 +1823,8 @@ impl State {
                 move_to(r.right - r.left, r.bottom - r.top);
             }
         }
-        log::debug!("tooltip shown: {text:?}");
+        // Without the text: it can say what is playing.
+        log::debug!("tooltip shown");
         self.tooltip_shown = shown;
     }
 
@@ -2766,7 +2774,6 @@ mod tests {
     use crate::strip::uia::ButtonResult;
     use chrono::TimeZone;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     fn text(s: &str) -> Block {
         Block::Text {

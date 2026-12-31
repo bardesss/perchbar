@@ -125,10 +125,10 @@ impl Covers {
 }
 
 /// COM on this thread, until dropped.
-struct Com;
+pub(crate) struct Com;
 
 impl Com {
-    fn start() -> windows::core::Result<Com> {
+    pub(crate) fn start() -> windows::core::Result<Com> {
         // SAFETY: thread-level COM setup, paired with CoUninitialize on drop.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
         Ok(Com)
