@@ -27,6 +27,11 @@ use windows::Win32::Graphics::Gdi::{
     BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
+    WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION, WTSINFOEXW, WTS_CURRENT_SESSION,
+    WTS_SESSIONSTATE_LOCK,
+};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_ABSOLUTE,
@@ -64,6 +69,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{PA_NOACTIVATE, WM_POINTERACTIVATE};
 use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+};
 
 use crate::display::Frame;
 use crate::link::View;
@@ -251,6 +259,8 @@ struct State {
     flyout: Flyout,
     /// Text that slides.
     motion: Motion,
+    /// Nobody sees the taskbar while the PC is locked, so nothing is drawn.
+    locked: bool,
     /// The wait `T_ANIMATE` was last armed with; `None` while it is stopped.
     animate_in: Option<Duration>,
 }
@@ -472,6 +482,10 @@ fn setup(
     );
     STATE.with(|s| *s.borrow_mut() = Some(state));
     CTL.store(ctl.0 as isize, Ordering::Release);
+    // SAFETY: our own window; undone in `quit`.
+    if let Err(e) = unsafe { WTSRegisterSessionNotification(ctl, NOTIFY_FOR_THIS_SESSION) } {
+        log::warn!("the strip keeps moving while the PC is locked: {e}");
+    }
     // SAFETY: timer on our own window.
     unsafe { SetTimer(Some(ctl), T_FALLBACK, FALLBACK_MS, None) };
     with_state(|s| {
@@ -550,6 +564,7 @@ impl State {
             tooltip_shown: None,
             flyout: Flyout::default(),
             motion: Motion::new(animation_effects()),
+            locked: false,
             animate_in: None,
         }
     }
@@ -627,6 +642,30 @@ impl State {
     /// frame comes at once, not after another look at the start of the text.
     fn animate_at(&mut self, now: Instant) {
         self.rotate_at(now);
+    }
+
+    /// The PC was locked, or unlocked: then everything is drawn as it is by
+    /// now.
+    fn set_locked(&mut self, locked: bool) {
+        if locked == self.locked {
+            return;
+        }
+        log::debug!("the PC is locked: {locked}");
+        self.locked = locked;
+        if locked {
+            self.arm_animation(Instant::now());
+        } else {
+            self.rotate();
+            self.schedule_tick();
+        }
+    }
+
+    /// Without the message about unlocking, the strip would stand still for
+    /// good.
+    fn check_lock(&mut self) {
+        if self.locked && !session_locked() {
+            self.set_locked(false);
+        }
     }
 
     /// Follows "Animation effects" in the Windows settings.
@@ -912,6 +951,9 @@ impl State {
 
     fn refresh_at(&mut self, now: Instant) {
         self.motion.observe(&self.model, &self.rot, now);
+        if self.locked {
+            return;
+        }
         self.refresh_strip(now);
         self.refresh_flyout(now);
     }
@@ -1135,6 +1177,9 @@ impl State {
 
     /// Time until something on screen moves by a pixel.
     fn next_change(&self, now: Instant) -> Option<Duration> {
+        if self.locked {
+            return None;
+        }
         let scale = self.info.filter(|i| !i.hidden)?.scale();
         let moment = Moment::new(&self.model, &self.motion, now);
         let strip = self.key.as_ref().filter(|_| self.pos.is_some());
@@ -1211,6 +1256,12 @@ impl State {
         let items = shown.iter().map(|(p, _)| p);
         let rooms = items.clone().filter_map(|p| room(p, &row));
         self.motion.rooms.extend(rooms);
+        // Text slides when someone can see it, not while it is behind "+N".
+        let instances = items.clone().filter_map(|p| p.frame.as_ref());
+        let instances = instances.map(|f| f.instance_id.clone()).collect();
+        for id in self.flyout.appeared(instances) {
+            self.motion.restart(&id, now);
+        }
         let moment = Moment::new(&self.model, &self.motion, now);
         key.moving = moving(items, &self.model, &moment, scale, &self.renderer);
         let pointer = self.flyout.pointer_when_at(&geo.rect);
@@ -1890,6 +1941,7 @@ impl State {
         TASKBAR.store(0, Ordering::Release);
         // SAFETY: our own window; the loop ends on WM_QUIT.
         unsafe {
+            let _ = WTSUnRegisterSessionNotification(self.ctl);
             let _ = DestroyWindow(self.ctl);
             PostQuitMessage(0);
         }
@@ -1904,6 +1956,45 @@ fn room(slot: &PlacedSlot, metrics: &Metrics) -> Option<(String, Room)> {
         None => Room::Row(slot.width_dip - 2.0 * SLOT_PAD_DIP),
     };
     Some((id, room))
+}
+
+/// Whether the PC is locked after a `WM_WTSSESSION_CHANGE` with this event;
+/// `None` when the event is about something else.
+fn lock_change(event: u32) -> Option<bool> {
+    match event {
+        WTS_SESSION_LOCK => Some(true),
+        WTS_SESSION_UNLOCK => Some(false),
+        _ => None,
+    }
+}
+
+/// Asks Windows whether the PC is locked; no when it does not know.
+fn session_locked() -> bool {
+    let mut info = PWSTR::null();
+    let mut size = 0;
+    // SAFETY: valid out pointers. On success `info` holds `size` bytes, which
+    // are read only when they are a whole WTSINFOEXW, and freed once.
+    unsafe {
+        let asked = WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut size,
+        );
+        if let Err(e) = asked {
+            log::warn!("cannot ask whether the PC is locked: {e}");
+            return false;
+        }
+        let whole = size as usize >= std::mem::size_of::<WTSINFOEXW>();
+        let locked = whole && {
+            let info = info.0.cast::<WTSINFOEXW>().read_unaligned();
+            info.Level == 1
+                && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        };
+        WTSFreeMemory(info.0.cast());
+        locked
+    }
 }
 
 /// Whether "Animation effects" is on in the Windows settings.
@@ -2408,6 +2499,7 @@ unsafe extern "system" fn ctl_proc(
                     // A full search here picks up app buttons that grew the
                     // XAML row without any window event within FALLBACK_MS.
                     with_state(|s| {
+                        s.check_lock();
                         s.reload_theme();
                         s.tick(Search::Always);
                     });
@@ -2451,6 +2543,14 @@ unsafe extern "system" fn ctl_proc(
                 s.reload_animation_effects();
                 s.schedule_tick();
             });
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            if let Some(locked) = lock_change(wparam.0 as u32) {
+                if with_state(|s| s.set_locked(locked)).is_none() {
+                    post_to_ctl_with(WM_WTSSESSION_CHANGE, wparam);
+                }
+            }
             LRESULT(0)
         }
         m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Acquire) => {
@@ -3744,6 +3844,131 @@ mod tests {
         s.flyout_release(row(TEXT));
         assert_eq!(list(&asked), ["w1 b", "w1 settings"]);
         assert!(!s.flyout.open);
+    }
+
+    /// `w1` fills the strip, so `w2` with a title that slides is behind "+N".
+    fn with_a_hidden_title(rig: &mut Rig, title: &str, generation: u64) {
+        let fixed = |s: &str, w, slides| {
+            let mut b = text(s);
+            if let Block::Text { width, scroll, .. } = &mut b {
+                (*width, *scroll) = (Some(w), slides);
+            }
+            b
+        };
+        let shows = |id: &str, blocks| {
+            let mut o = out(&[("", None)]);
+            o.frames[0].blocks = blocks;
+            single(id, id, SlotState::Ok(o))
+        };
+        let wide = vec![fixed("a", 250, false), fixed("b", 250, false)];
+        rig.state.motion.enabled = true;
+        rig.state.model = StripModel {
+            generation,
+            ..model(vec![
+                shows("w1", wide),
+                shows("w2", vec![fixed(title, 60, true)]),
+            ])
+        };
+        rig.state.full_length = None;
+    }
+
+    /// Opens the flyout at `now`, without showing its window.
+    fn open_unseen(rig: &mut Rig, now: Instant) {
+        let s = &mut rig.state;
+        assert_eq!(s.layout.overflow, ["w2"]);
+        s.flyout.window(s.ctl).expect("a flyout");
+        s.flyout.open = true;
+        s.refresh_at(now);
+        assert!(s.flyout.open);
+    }
+
+    /// How far the title in the flyout has slid `secs` after `t`; -1 at rest.
+    fn slid_in_flyout(rig: &mut Rig, t: Instant, secs: u64) -> i32 {
+        rig.state.refresh_at(t + Duration::from_secs(secs));
+        rig.state.flyout.key.as_ref().unwrap().moving[0].1[0]
+    }
+
+    /// A second of sliding, give or take the rounding of a pixel.
+    const HALFWAY: std::ops::RangeInclusive<i32> = 29..=30;
+
+    const TITLE: &str = "A title that is quite a bit longer than its room";
+
+    #[test]
+    fn a_title_behind_plus_n_slides_when_the_flyout_opens() {
+        let mut rig = Rig::new();
+        with_a_hidden_title(&mut rig, TITLE, 2);
+        let t = Instant::now();
+        rig.state.rotate_at(t);
+        // Its slide is long over by now.
+        let t = t + Duration::from_secs(60);
+        open_unseen(&mut rig, t);
+        assert_eq!(slid_in_flyout(&mut rig, t, 1), -1);
+        assert!(HALFWAY.contains(&slid_in_flyout(&mut rig, t, 3)));
+        assert!(rig.state.animate_in.is_some());
+        // Once: then it rests.
+        assert_eq!(slid_in_flyout(&mut rig, t, 50), -1);
+        assert_eq!(rig.state.animate_in, None);
+        // And again each time the flyout opens.
+        rig.state.close_flyout(false);
+        let t = t + Duration::from_secs(60);
+        open_unseen(&mut rig, t);
+        assert!(HALFWAY.contains(&slid_in_flyout(&mut rig, t, 3)));
+    }
+
+    #[test]
+    fn an_update_in_an_open_flyout_restarts_only_other_text() {
+        let mut rig = Rig::new();
+        with_a_hidden_title(&mut rig, TITLE, 2);
+        let t = Instant::now();
+        rig.state.rotate_at(t);
+        let t = t + Duration::from_secs(60);
+        open_unseen(&mut rig, t);
+        with_a_hidden_title(&mut rig, TITLE, 3);
+        rig.state.rotate_at(t + Duration::from_secs(2));
+        assert!(HALFWAY.contains(&slid_in_flyout(&mut rig, t, 3)));
+        with_a_hidden_title(&mut rig, "Another title that is a lot longer than it", 4);
+        let t = t + Duration::from_secs(3);
+        rig.state.rotate_at(t);
+        assert_eq!(slid_in_flyout(&mut rig, t, 1), -1);
+        assert!(HALFWAY.contains(&slid_in_flyout(&mut rig, t, 3)));
+    }
+
+    #[test]
+    fn nothing_is_drawn_while_the_pc_is_locked() {
+        let mut rig = Rig::new();
+        rig.send([StripEvent::Model(moving(0.0, 0.01, 2))]);
+        let shown = rig.state.key.clone();
+        rig.state.set_locked(true);
+        assert_eq!(rig.state.animate_in, None);
+        // Neither for time that passes, nor for a new model or a tick.
+        let later = Instant::now() + Duration::from_secs(20);
+        rig.state.rotate_at(later);
+        rig.send([StripEvent::Model(moving(0.5, 0.01, 3))]);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(rig.state.key, shown);
+        assert_eq!(rig.state.animate_in, None);
+    }
+
+    #[test]
+    fn unlocking_shows_what_is_right_now() {
+        let mut rig = Rig::new();
+        rig.send([StripEvent::Model(moving(0.0, 0.01, 2))]);
+        rig.state.set_locked(true);
+        rig.send([StripEvent::Model(moving(0.5, 0.01, 3))]);
+        rig.state.set_locked(false);
+        let key = rig.state.key.as_ref().unwrap();
+        assert_eq!(key.generation, 3);
+        assert_eq!(slid(&rig), 50);
+        assert!(rig.state.animate_in.is_some());
+    }
+
+    #[test]
+    fn only_locking_and_unlocking_count() {
+        assert_eq!(lock_change(7), Some(true));
+        assert_eq!(lock_change(8), Some(false));
+        // Someone signs in, or a remote desktop connects.
+        assert_eq!(lock_change(5), None);
+        assert_eq!(lock_change(3), None);
     }
 
     /// A taskbar at the bottom: Start at 800, apps up to 1100, tray at 1700.
