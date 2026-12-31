@@ -30,6 +30,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["perchbar"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwMzExQkUwM0FDNjJFQjQKUldTMExzWTY0QnN4QUhpaDMydW1EbzE2SWNWQjhxZXhkNXV4MS92MHVxVjdkOE9naHVNRS9Qa1UK",
       "endpoints": ["https://github.com/bardesss/perchbar/releases/latest/download/latest.json"],
