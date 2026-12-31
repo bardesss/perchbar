@@ -609,10 +609,15 @@ async fn instance_loop(
                 last_good = Some(output.clone());
                 SlotState::Ok(output)
             }
-            Err(_) => {
+            Err(e) => {
                 failures = failures.saturating_add(1);
-                let message = failure.clone().unwrap_or_default();
-                log::warn!("widget run failed for {id}: {message}");
+                log::warn!(
+                    "widget run failed for {id}: {}",
+                    failure.as_deref().unwrap_or_default()
+                );
+                // The user gets the widget's own message; the kind of error
+                // and the line in the script are only in the log.
+                let message = redactor.apply(&e.shown());
                 match &last_good {
                     Some(prev) => SlotState::Stale(prev.clone()),
                     None => SlotState::Error {
@@ -2023,6 +2028,35 @@ mod tests {
         let last = lines.last().expect("a logbook line");
         assert_eq!(last.level, LogLevel::Error);
         assert!(last.text.contains("boom"), "{}", last.text);
+    }
+
+    /// The settings window, its widget list and the tooltip all use the
+    /// message in the slot's state.
+    #[tokio::test(start_paused = true)]
+    async fn the_slot_shows_the_message_and_the_log_has_the_full_text() {
+        const FULL: &str = "Error: No key at update (widget.js:3)";
+        let thrown = || RunError::Thrown {
+            message: "No key".into(),
+            full: FULL.into(),
+        };
+        for offline in [false, true] {
+            let rig = Rig::start(data(vec![inst(1, false)]), move |_| {
+                Err(match offline {
+                    true => RunError::Offline(Box::new(thrown())),
+                    false => thrown(),
+                })
+            });
+            advance(3).await;
+            assert_eq!(
+                single_state(&rig.last(), 0),
+                SlotState::Error {
+                    message: "No key".into(),
+                    last: None
+                }
+            );
+            let lines = rig.handle.logbook().lines(&id(1));
+            assert_eq!(lines[0].text, format!("script error: {FULL}"));
+        }
     }
 
     #[tokio::test(start_paused = true)]

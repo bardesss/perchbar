@@ -106,6 +106,11 @@ pub enum RunError {
     OutOfMemory,
     #[error("script error: {0}")]
     Script(String),
+    /// The widget threw an error of its own to tell the user something.
+    /// `message` is what it said, `full` also has the kind of error and the
+    /// line in the script.
+    #[error("script error: {full}")]
+    Thrown { message: String, full: String },
     #[error("bad output: {0}")]
     BadOutput(String),
     #[error("permission denied: {0}")]
@@ -114,6 +119,17 @@ pub enum RunError {
     /// there was no connection. Holds the failure itself.
     #[error("{0}")]
     Offline(Box<RunError>),
+}
+
+impl RunError {
+    /// The text for the user. `to_string` gives the one for the log.
+    pub fn shown(&self) -> String {
+        match self {
+            RunError::Thrown { message, .. } => message.clone(),
+            RunError::Offline(e) => e.shown(),
+            _ => self.to_string(),
+        }
+    }
 }
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -336,8 +352,43 @@ fn classify(
     {
         RunError::Permission(clip(redactor, v.clone()))
     } else {
-        RunError::Script(clip(redactor, message))
+        let full = clip(redactor, message);
+        match own_message(ctx, &caught) {
+            Some(message) => RunError::Thrown {
+                message: clip(redactor, message),
+                full,
+            },
+            None => RunError::Script(full),
+        }
     }
+}
+
+/// The error types JavaScript itself throws when a script has a bug.
+const BUG_ERRORS: [&str; 8] = [
+    "AggregateError",
+    "EvalError",
+    "InternalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+];
+
+/// What the widget, or a failed `fetch`, wants to tell the user: the message
+/// of an error that does not come from a bug in the script. None for
+/// anything else, also when its name cannot be read.
+fn own_message(ctx: &Ctx<'_>, caught: &CaughtError<'_>) -> Option<String> {
+    let CaughtError::Exception(e) = caught else {
+        return None;
+    };
+    let message = e.message().filter(|m| !m.trim().is_empty())?;
+    let Ok(name) = e.get::<_, String>("name") else {
+        // A getter that threw leaves its exception behind.
+        ctx.catch();
+        return None;
+    };
+    (!BUG_ERRORS.contains(&name.as_str())).then_some(message)
 }
 
 /// The last permission violation a fetch raised; lets an uncaught rejection
@@ -615,12 +666,88 @@ mod tests {
             "export default async function update() {\n  throw new Error(\"boom\");\n}",
         );
         match f.run().await {
-            Err(RunError::Script(m)) => {
-                assert!(m.contains("boom"), "{m}");
-                assert!(m.contains("widget.js:2"), "line missing: {m}");
+            Err(e) => {
+                assert_eq!(e.shown(), "boom");
+                let log = e.to_string();
+                assert!(log.starts_with("script error: Error: boom"), "{log}");
+                assert!(log.contains("widget.js:2"), "line missing: {log}");
             }
-            other => panic!("expected Script error, got {other:?}"),
+            other => panic!("expected an error, got {other:?}"),
         }
+    }
+
+    /// The error of a widget whose update runs `body`.
+    async fn failing(body: &str) -> RunError {
+        let f = Fixture::new(&format!(
+            "export default async function update() {{\n{body}\n}}"
+        ));
+        f.run().await.expect_err(body)
+    }
+
+    #[tokio::test]
+    async fn a_widgets_own_error_class_shows_its_message() {
+        for body in [
+            "class ApiError extends Error {} throw new ApiError(\"No key\");",
+            "const e = new Error(\"No key\"); e.name = \"ApiError\"; throw e;",
+            "throw Object.assign(new Error(\"No key\"), { final: true });",
+        ] {
+            let e = failing(body).await;
+            assert_eq!(e.shown(), "No key", "{body}");
+            assert!(e.to_string().starts_with("script error: "), "{e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn script_bugs_show_the_full_text() {
+        for body in [
+            "null.x;",
+            "nope();",
+            "JSON.parse(\"<html>\");",
+            "new Array(-1);",
+            "decodeURIComponent(\"%\");",
+            "const f = () => f() + 1; f();",
+            "throw new TypeError(\"mine\");",
+            "throw new Error();",
+            "throw new Error(\" \");",
+            "throw \"text\";",
+            "const e = new Error(\"x\"); \
+             Object.defineProperty(e, \"name\", { get() { throw 1; } }); throw e;",
+        ] {
+            let e = failing(body).await;
+            assert!(matches!(e, RunError::Script(_)), "{body}: {e:?}");
+            assert_eq!(e.shown(), e.to_string(), "{body}");
+            assert!(e.shown().starts_with("script error: "), "{body}: {e}");
+        }
+        let e = failing("null.x;").await;
+        assert!(e.shown().contains("widget.js:2"), "{e}");
+    }
+
+    #[test]
+    fn other_errors_show_what_they_log() {
+        for e in [
+            RunError::Timeout,
+            RunError::OutOfMemory,
+            RunError::Script("a".into()),
+            RunError::BadOutput("b".into()),
+            RunError::Permission("c".into()),
+        ] {
+            assert_eq!(e.shown(), e.to_string());
+        }
+    }
+
+    #[test]
+    fn an_offline_run_shows_the_message_inside() {
+        let own = RunError::Offline(Box::new(RunError::Thrown {
+            message: "No prices".into(),
+            full: "Error: No prices at update (widget.js:3)".into(),
+        }));
+        assert_eq!(own.shown(), "No prices");
+        assert_eq!(
+            own.to_string(),
+            "script error: Error: No prices at update (widget.js:3)"
+        );
+        let bug = RunError::Offline(Box::new(RunError::Script("TypeError: x".into())));
+        assert_eq!(bug.shown(), "script error: TypeError: x");
     }
 
     #[tokio::test]
@@ -675,8 +802,8 @@ mod tests {
             }"#,
         );
         match f.run().await {
-            Err(RunError::Script(m)) => assert!(m.contains("late boom"), "{m}"),
-            other => panic!("expected Script error, got {other:?}"),
+            Err(e) => assert_eq!(e.shown(), "late boom"),
+            other => panic!("expected an error, got {other:?}"),
         }
     }
 
@@ -780,11 +907,13 @@ mod tests {
             "export default async function update() {\n  throw new Error(\"e\".repeat(5000));\n}",
         );
         match f.run().await {
-            Err(RunError::Script(m)) => {
-                assert_eq!(m.chars().count(), ERROR_MAX_CHARS, "{m}");
-                assert!(m.ends_with('…'));
+            Err(RunError::Thrown { message, full }) => {
+                for m in [message, full] {
+                    assert_eq!(m.chars().count(), ERROR_MAX_CHARS, "{m}");
+                    assert!(m.ends_with('…'));
+                }
             }
-            other => panic!("expected Script error, got {other:?}"),
+            other => panic!("expected the widget's own error, got {other:?}"),
         }
     }
 
@@ -794,11 +923,13 @@ mod tests {
             "export default async function update() {\n  throw new Error(\"a\\nperchbar::x ERROR fake\\x1b[31m\");\n}",
         );
         match f.run().await {
-            Err(RunError::Script(m)) => {
-                assert!(m.contains("a perchbar::x ERROR fake [31m"), "{m:?}");
-                assert!(!m.chars().any(char::is_control), "{m:?}");
+            Err(RunError::Thrown { message, full }) => {
+                for m in [message, full] {
+                    assert!(m.contains("a perchbar::x ERROR fake [31m"), "{m:?}");
+                    assert!(!m.chars().any(char::is_control), "{m:?}");
+                }
             }
-            other => panic!("expected Script error, got {other:?}"),
+            other => panic!("expected the widget's own error, got {other:?}"),
         }
     }
 
@@ -841,7 +972,7 @@ mod tests {
                 throw new Error("later failure");
             }"#,
         );
-        assert!(matches!(f.run().await, Err(RunError::Script(_))));
+        assert_eq!(f.run().await.unwrap_err().shown(), "later failure");
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(f.storage_path()).unwrap()).unwrap();
         assert_eq!(saved, json!({"seen": true}));
@@ -964,12 +1095,15 @@ mod tests {
             ));
             f.settings.insert("apiKey".into(), json!(SECRET));
             f.redactor = Arc::new(Redactor::new([SECRET.to_string()]));
-            let m = match f.run().await {
-                Err(RunError::Script(m)) => m,
-                other => panic!("expected a script error, got {other:?}"),
+            let e = f.run().await.expect_err("it throws");
+            let RunError::Thrown { message, full } = e else {
+                panic!("expected the widget's own error, got {e:?}");
             };
-            assert!(!m.contains(&SECRET[..4]), "pad {pad}: {m}");
-            straddled |= m.contains("[sec") && !m.contains("[secret]");
+            for m in [message, full] {
+                assert!(!m.contains(&SECRET[..4]), "pad {pad}: {m}");
+                assert!(m.chars().count() <= ERROR_MAX_CHARS, "pad {pad}: {m}");
+                straddled |= m.contains("[sec") && !m.contains("[secret]");
+            }
         }
         assert!(straddled, "no offset put the secret across the cut");
     }
