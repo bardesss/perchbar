@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "On your taskbar": instances and groups in strip order. Top-level rows
+  // "On your taskbar": shown instances and groups in strip order. Top-level rows
   // reorder by drag (onto the top or bottom third of a row, or after the
   // last row) or with Move up / Move down. A single row dropped onto the
   // middle of another single row makes a group of the two, onto a group row
@@ -8,13 +8,14 @@
   import { tick } from "svelte";
   import {
     createGroup,
-    setHidden,
     setOrder,
     updateGroup,
     type CommandError,
     type StateView,
   } from "../api";
+  import { shownOrder } from "./available";
   import { NEW_GROUP_INTERVAL, statusLine } from "./form";
+  import ListRow from "./ListRow.svelte";
   import { dropAction, dropZone, moveBy, type DropZone } from "./order";
   import type { Saver } from "./saving";
 
@@ -24,13 +25,15 @@
     /** The instance or group shown in the main pane. */
     selectedId: string | null;
     onselect: (id: string) => void;
+    /** Switches an instance on or off; resolves once the lists show it. */
+    onshow: (id: string, on: boolean) => Promise<void>;
     onchanged: () => Promise<void>;
     onerror: (message: string) => void;
     /** The queue every change to one group goes through. */
     forGroup: (id: string) => Saver;
   }
 
-  let { view, labels, selectedId, onselect, onchanged, onerror, forGroup }: Props = $props();
+  let { view, labels, selectedId, onselect, onshow, onchanged, onerror, forGroup }: Props = $props();
 
   /** The drop zone after the last row. Ids are never empty. */
   const END = "";
@@ -43,7 +46,7 @@
   /** The row whose "Group with..." choices are open. */
   let menuFor: string | null = $state(null);
 
-  const order = $derived(pendingOrder ?? view.order);
+  const order = $derived(shownOrder({ ...view, order: pendingOrder ?? view.order }));
   const instances = $derived(new Map(view.instances.map((i) => [i.id, i])));
   const groups = $derived(new Map(view.groups.map((g) => [g.id, g])));
   const singles = $derived(order.filter((id) => !groups.has(id)));
@@ -119,15 +122,6 @@
     else row?.querySelector<HTMLButtonElement>("button")?.focus();
   }
 
-  async function toggleHidden(id: string, hidden: boolean) {
-    try {
-      await setHidden(id, hidden);
-      await onchanged();
-    } catch (e) {
-      onerror((e as CommandError).message);
-    }
-  }
-
   async function toggleMenu(id: string) {
     menuFor = menuFor === id ? null : id;
     if (menuFor) await focusRow(id, ".menu button");
@@ -200,31 +194,17 @@
 {#snippet instanceRow(id: string, nested: boolean)}
   {@const inst = instances.get(id)}
   {#if inst}
-    {@const name = labels[id] ?? inst.widget}
-    {@const status = statusLine(inst)}
-    <div class="row" class:nested class:selected={selectedId === id}>
-      <button
-        type="button"
-        class="select"
-        aria-current={selectedId === id ? "true" : undefined}
-        onclick={() => onselect(id)}
-      >
-        <span class="name">{name}</span>
-        <span
-          class="status"
-          class:error={inst.status.state === "error" || inst.status.state === "blocked"}
-        >{status || "\u00a0"}</span>
-      </button>
-      <input
-        class="switch"
-        type="checkbox"
-        role="switch"
-        checked={!inst.hidden}
-        aria-label={`Show ${name} on the taskbar`}
-        title={inst.hidden ? "Hidden" : "Shown"}
-        onchange={(e) => toggleHidden(id, !(e.currentTarget as HTMLInputElement).checked)}
-      />
-    </div>
+    <ListRow
+      {id}
+      name={labels[id] ?? inst.widget}
+      line={statusLine(inst)}
+      attention={inst.status.state === "error" || inst.status.state === "blocked"}
+      selected={selectedId === id}
+      {nested}
+      on={!inst.hidden}
+      onselect={() => onselect(id)}
+      onswitch={(on) => onshow(id, on)}
+    />
   {/if}
 {/snippet}
 
@@ -313,7 +293,7 @@
 {/snippet}
 
 {#if order.length === 0}
-  <p class="empty muted">Nothing on your taskbar yet.</p>
+  <p class="empty muted">Nothing is on your taskbar. Switch on a widget below.</p>
 {:else}
   <ol class="list" aria-label="On your taskbar">
     {#each order as id, index (id)}
@@ -443,10 +423,6 @@
     background: var(--accent);
   }
 
-  .row.nested {
-    margin-left: 16px;
-  }
-
   .select {
     flex: 1;
     min-width: 0;
@@ -470,10 +446,6 @@
     color: var(--text-muted);
     font-size: 12px;
     line-height: 16px;
-  }
-
-  .status.error {
-    color: var(--danger);
   }
 
   .move {

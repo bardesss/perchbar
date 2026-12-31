@@ -33,6 +33,7 @@
   import PermissionReview from "./PermissionReview.svelte";
   import SecretField from "./SecretField.svelte";
   import SettingField from "./SettingField.svelte";
+  import ShowSwitch from "./ShowSwitch.svelte";
   import { createSaver, type Slot } from "./saving";
 
   interface Props {
@@ -45,10 +46,14 @@
     changes: number;
     /** Refetches the state; resolves once the new state is in. */
     onchanged: () => Promise<void>;
+    /** Puts this copy on the taskbar or takes it off. */
+    onshow: (on: boolean) => Promise<void>;
+    /** Adds another copy of the widget. */
+    onadd: () => Promise<void>;
     onremoved: () => void;
   }
 
-  let { instance, widget, missing, label, changes, onchanged, onremoved }: Props = $props();
+  let { instance, widget, missing, label, changes, onchanged, onshow, onadd, onremoved }: Props = $props();
 
   const fields = $derived(widget?.settings ?? []);
   const model = $derived(toFormModel(fields, instance.settings));
@@ -256,6 +261,8 @@
     </section>
   {/if}
 
+  <ShowSwitch on={!instance.hidden} onswitch={onshow} />
+
   {#if !widget && missing}
     <p class="card muted">
       This widget was loaded from a folder that is missing or cannot be loaded:
@@ -341,25 +348,28 @@
         Refresh now
       </button>
     {/if}
+    {#if widget}
+      <button type="button" class="btn" disabled={widget.blocked !== null} onclick={onadd}>Add another</button>
+    {/if}
     {#if widget?.local}
       <button type="button" class="btn" disabled={busy} onclick={reload}>Reload</button>
     {/if}
     {#if confirmRemove}
       <span class="confirm" role="group" aria-label="Confirm removal">
-        <span>Remove {label} from the taskbar?</span>
+        <span>Remove {label} and its settings?</span>
         <button type="button" class="btn accent" disabled={busy} onclick={remove}>Remove</button>
         <button type="button" class="btn" disabled={busy} onclick={() => (confirmRemove = false)}>Cancel</button>
       </span>
     {:else}
       <button type="button" class="btn danger" onclick={() => (confirmRemove = true)}>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5" /></svg>
-        Remove from taskbar
+        Remove
       </button>
     {/if}
     {#if widget?.local || missing}
       {#if confirmRemoveWidget}
         <span class="confirm" role="group" aria-label="Confirm widget removal">
-          <span>Remove {widget?.name ?? missing?.id} and all of its widgets from the taskbar? The folder stays.</span>
+          <span>Remove {widget?.name ?? missing?.id} with all its copies and their settings? The folder stays.</span>
           <button type="button" class="btn accent" disabled={busy} onclick={uninstall}>Remove widget</button>
           <button type="button" class="btn" disabled={busy} onclick={() => (confirmRemoveWidget = false)}>Cancel</button>
         </span>

@@ -1,16 +1,20 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import {
+    addInstance,
     FOCUS_UPDATE,
     FOCUS_WHATS_NEW,
     getState,
     onFocus,
     onStateChanged,
     sendReady,
+    setHidden,
     type CommandError,
     type StateView,
   } from "./api";
   import AddWidgetDialog from "./lib/AddWidgetDialog.svelte";
+  import type { AvailableRow } from "./lib/available";
+  import AvailableList from "./lib/AvailableList.svelte";
   import AppSettings from "./lib/AppSettings.svelte";
   import GroupEditor from "./lib/GroupEditor.svelte";
   import { instanceLabels } from "./lib/form";
@@ -19,6 +23,7 @@
   import { keyedSavers } from "./lib/saving";
   import WidgetEditor from "./lib/WidgetEditor.svelte";
   import WidgetList from "./lib/WidgetList.svelte";
+  import WidgetPage from "./lib/WidgetPage.svelte";
   import WhatsNew from "./lib/WhatsNew.svelte";
 
   let view: StateView | null = $state(null);
@@ -44,12 +49,12 @@
   /** What's new belongs to the settings. */
   const inSettings = $derived(page?.kind === "settings" || page?.kind === "news");
 
-  /** Instance ids in strip order, group members in place of their group. */
+  /** Shown instance ids in strip order, group members in place of their group. */
   const stripInstances = $derived.by(() => {
     if (!view) return [];
     const groups = new Map(view.groups.map((g) => [g.id, g.members]));
     const ids = view.order.flatMap((id) => groups.get(id) ?? [id]);
-    const known = new Set(view.instances.map((i) => i.id));
+    const known = new Set(view.instances.filter((i) => !i.hidden).map((i) => i.id));
     return ids.filter((id) => known.has(id));
   });
   // Numbered in the order they were added, so names stay put on reorder.
@@ -81,11 +86,23 @@
   let list: WidgetList | undefined = $state();
   let settings: AppSettings | undefined = $state();
 
-  /** Whether what the page is about is still there. */
-  function pageStands(v: StateView): boolean {
-    if (page?.kind !== "item") return page !== null;
+  /** Where the page goes with this state: null when what it was about is gone. */
+  function pageIn(v: StateView): Page | null {
+    if (!page || !("id" in page)) return page;
     const { id } = page;
-    return v.instances.some((i) => i.id === id) || v.groups.some((g) => g.id === id);
+    if (page.kind === "item") {
+      return v.instances.some((i) => i.id === id) || v.groups.some((g) => g.id === id) ? page : null;
+    }
+    // It may have got a copy, or its folder came back or went.
+    const copy = v.instances.find((i) => i.widget === id);
+    if (copy) return { kind: "item", id: copy.id };
+    const kind = v.widgets.some((w) => w.id === id)
+      ? "widget"
+      : v.missingLocal.some((m) => m.id === id)
+        ? "missing"
+        : null;
+    if (kind === page.kind) return page;
+    return kind && { kind, id };
   }
 
   function reconcilePage() {
@@ -93,9 +110,10 @@
     if (wantedId && view.instances.some((i) => i.id === wantedId)) {
       page = { kind: "item", id: wantedId };
       wantedId = null;
-    } else if (!pageStands(view)) {
+    } else {
+      const next = pageIn(view);
       const first = stripInstances[0];
-      page = first ? { kind: "item", id: first } : null;
+      page = next ?? (first ? { kind: "item", id: first } : null);
     }
   }
 
@@ -112,6 +130,65 @@
   }
 
   const select = (id: string) => open({ kind: "item", id });
+
+  /** Ids whose switch is being saved, so a second click does nothing. */
+  const switching = new Set<string>();
+
+  /** Runs `change` for one switch and shows what came of it. */
+  async function switchOne(id: string, change: () => Promise<void>) {
+    if (switching.has(id)) return;
+    switching.add(id);
+    let failed: string | null = null;
+    try {
+      await change();
+    } catch (e) {
+      failed = (e as CommandError).message;
+    }
+    await refresh();
+    await tick();
+    if (failed) notice = failed;
+    switching.delete(id);
+  }
+
+  /**
+   * Focuses a switch that took the place of the one just used. Not when the
+   * user went on to something else.
+   */
+  function focusSwitch(selector: string) {
+    if (document.activeElement === document.body) document.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  const inList = (id: string) => `[data-switch="${CSS.escape(id)}"]`;
+  const ON_PAGE = "[data-page-switch]";
+
+  /** Puts a copy on the taskbar or takes it off, from its page. */
+  function setShown(id: string, on: boolean): Promise<void> {
+    notice = null;
+    return switchOne(id, () => setHidden(id, !on));
+  }
+
+  /** The same from a list: its page opens, and the row goes to the other list. */
+  async function switchInList(id: string, on: boolean) {
+    if (switching.has(id)) return;
+    select(id);
+    await setShown(id, on);
+    focusSwitch(inList(id));
+  }
+
+  /** Adds a copy, which opens. `focus` picks the switch that gets the focus. */
+  async function add(widget: string, focus: (id: string) => string) {
+    if (switching.has(widget)) return;
+    notice = null;
+    let added: string | null = null;
+    await switchOne(widget, async () => {
+      added = wantedId = await addInstance(widget);
+    });
+    if (added) focusSwitch(focus(added));
+  }
+
+  function showRow(row: AvailableRow): Promise<void> {
+    return row.kind === "instance" ? switchInList(row.id, true) : add(row.id, inList);
+  }
 
   async function backToSettings() {
     open({ kind: "settings" });
@@ -171,8 +248,8 @@
 
 <div class="layout">
   <aside>
-    <h1>On your taskbar</h1>
-    <div class="list">
+    <div class="lists">
+      <h1>On your taskbar</h1>
       {#if view}
         <WidgetList
           bind:this={list}
@@ -181,9 +258,14 @@
           {labels}
           selectedId={itemId}
           onselect={select}
+          onshow={switchInList}
           onchanged={refresh}
           onerror={(m) => (notice = m)}
         />
+      {/if}
+      <h1>Available widgets</h1>
+      {#if view}
+        <AvailableList {view} {labels} {page} onselect={open} onshow={showRow} />
       {/if}
     </div>
     <div class="add">
@@ -269,7 +351,19 @@
           label={labels[selected.id] ?? selected.widget}
           {changes}
           onchanged={refresh}
+          onshow={(on) => setShown(selected.id, on)}
+          onadd={() => add(selected.widget, () => ON_PAGE)}
           onremoved={() => (page = null)}
+        />
+      {/key}
+    {:else if page?.kind === "widget" || page?.kind === "missing"}
+      {@const { id } = page}
+      {#key id}
+        <WidgetPage
+          widget={view.widgets.find((w) => w.id === id)}
+          missing={view.missingLocal.find((m) => m.id === id)}
+          onchanged={refresh}
+          onadd={() => add(id, () => ON_PAGE)}
         />
       {/key}
     {:else}
@@ -303,8 +397,8 @@
   aside {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    /* Only the list scrolls. */
-    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    /* Only the lists scroll. */
+    grid-template-rows: minmax(0, 1fr) auto auto;
     min-height: 0;
   }
 
@@ -316,7 +410,7 @@
     font-weight: 600;
   }
 
-  .list {
+  .lists {
     min-height: 0;
     overflow: auto;
     /* The same edges, scrollbar or not. */
