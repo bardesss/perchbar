@@ -96,6 +96,8 @@ pub struct RunContext {
     pub logbook: LogBook,
     /// Replaces the instance's secret values in widget log lines.
     pub redactor: Arc<Redactor>,
+    /// The button that was clicked, when a click started this run.
+    pub action: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -270,6 +272,7 @@ async fn execute(
     let redactor = ctx.redactor.clone();
     let seen = violation.clone();
     let settings = Value::Object(ctx.settings.clone()).to_string();
+    let action = ctx.action.clone();
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
     let job_refused = refused.clone();
@@ -283,7 +286,7 @@ async fn execute(
                 let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
                 loaded.into_future::<()>().await?;
                 let update: rquickjs::Value = module.get("default")?;
-                let pending: Promise = invoke.call((update, settings))?;
+                let pending: Promise = invoke.call((update, settings, action))?;
                 pending.into_future::<Option<String>>().await
             }
             .await;
@@ -584,6 +587,7 @@ mod tests {
                 },
                 logbook: self.logbook.clone(),
                 redactor: self.redactor.clone(),
+                action: None,
             }
         }
 
@@ -651,6 +655,20 @@ mod tests {
                 other => panic!("expected a script error, got {other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn action_reaches_the_widget() {
+        let f = Fixture::new(
+            r#"export default async function update({ action }) {
+                const value = action === null ? "null" : `${typeof action} ${action}`;
+                return { blocks: [{ type: "text", value }] };
+            }"#,
+        );
+        assert_eq!(text(&f.run().await.unwrap()), "null");
+        let mut ctx = f.ctx();
+        ctx.action = Some("next".into());
+        assert_eq!(text(&run(ctx).await.unwrap()), "string next");
     }
 
     #[tokio::test]

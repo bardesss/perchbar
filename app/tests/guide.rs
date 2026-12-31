@@ -65,8 +65,18 @@ impl HttpClient for FakeHttp {
 
 /// Loads the folder as Perchbar does and runs it with its default settings.
 async fn run(dir: &Path, http: Arc<FakeHttp>) -> Result<Output, RunError> {
-    let m = manifest::load(dir).unwrap();
     let data = tempfile::tempdir().unwrap();
+    click(dir, http, data.path(), None).await
+}
+
+/// The same, with the storage in `data` and for a click that sends `action`.
+async fn click(
+    dir: &Path,
+    http: Arc<FakeHttp>,
+    data: &Path,
+    action: Option<&str>,
+) -> Result<Output, RunError> {
+    let m = manifest::load(dir).unwrap();
     let settings: Map<String, Value> = m
         .settings
         .iter()
@@ -79,10 +89,11 @@ async fn run(dir: &Path, http: Arc<FakeHttp>) -> Result<Output, RunError> {
         instance_id: "inst-00000001".into(),
         settings,
         http,
-        storage_path: data.path().join("inst-00000001.json"),
+        storage_path: data.join("inst-00000001.json"),
         limits: Limits::default(),
         logbook: LogBook::default(),
         redactor: Default::default(),
+        action: action.map(String::from),
     })
     .await
 }
@@ -150,6 +161,36 @@ async fn example_explains_a_bad_answer() {
     }
 }
 
+#[tokio::test]
+async fn the_button_example_counts() {
+    let code = code_blocks("js")
+        .into_iter()
+        .find(|c| c.contains("action:"))
+        .expect("an example with buttons");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("widget.json"), &code_blocks("json")[0]).unwrap();
+    std::fs::write(dir.path().join("widget.js"), code).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    for (action, count, less_disabled) in [
+        (None, "0", true),
+        (Some("add"), "1", false),
+        (Some("add"), "2", false),
+        (None, "2", false),
+        (Some("less"), "1", false),
+        (Some("less"), "0", true),
+        // A click that was already waiting.
+        (Some("less"), "0", true),
+    ] {
+        let out = click(dir.path(), FakeHttp::new(200, ""), data.path(), action)
+            .await
+            .unwrap();
+        assert_eq!(texts(&out), [count], "after {action:?}");
+        let mut buttons = out.frames[0].blocks.iter().filter_map(Block::button);
+        let less = buttons.find(|b| b.action == "less").unwrap();
+        assert_eq!(less.disabled, less_disabled, "after {action:?}");
+    }
+}
+
 /// The JSON examples of a returned value are accepted as they are.
 #[test]
 fn return_values_in_the_guide_are_valid() {
@@ -191,7 +232,7 @@ fn guide_names_every_manifest_field_and_setting_kind() {
 }
 
 #[test]
-fn the_guide_names_the_drawing_fields() {
+fn the_guide_names_the_fields_of_blocks() {
     let guide = read("docs/making-widgets.md");
     for name in [
         "perSecond",
@@ -201,6 +242,9 @@ fn the_guide_names_the_drawing_fields() {
         "pause",
         "next",
         "previous",
+        "action",
+        "label",
+        "disabled",
     ] {
         assert!(guide.contains(&format!("`{name}`")), "{name} is missing");
     }

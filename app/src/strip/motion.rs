@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::display::{Block, Frame};
 use crate::strip::layout::{
-    block_width, lines, state_output, Measure, RotationState, BLOCK_GAP_DIP, COLUMN_PAD_DIP,
+    block_width, content_inset, lines, state_output, Measure, RotationState, BLOCK_GAP_DIP,
+    COLUMN_PAD_DIP,
 };
 use crate::strip::model::{SlotKind, StripModel};
 
@@ -226,7 +227,9 @@ impl Motion {
         match self.rooms.get(instance_id) {
             Some(Room::Column(width)) => {
                 for line in lines(frame, *width, m) {
-                    visit(&line.block, (width + line.width) / 2.0 - COLUMN_PAD_DIP);
+                    let inset = content_inset(&line.block, line.width, m);
+                    let left = (width + line.width) / 2.0 - COLUMN_PAD_DIP - inset;
+                    visit(&line.block, left);
                 }
             }
             row => {
@@ -238,8 +241,12 @@ impl Motion {
                     if left <= 0.0 {
                         break;
                     }
-                    parts(block).into_iter().for_each(|b| visit(b, left));
-                    left -= block_width(block, m) + BLOCK_GAP_DIP;
+                    let width = block_width(block, m);
+                    let inset = content_inset(block, width, m);
+                    parts(block)
+                        .into_iter()
+                        .for_each(|b| visit(b, left - inset));
+                    left -= width + BLOCK_GAP_DIP;
                 }
             }
         }
@@ -412,6 +419,31 @@ mod tests {
     use crate::display::{Color, Output, TextSize};
     use crate::strip::model::{Member, Slot, SlotKind, SlotState};
 
+    /// A button narrower than its 24 DIPs has its text in the middle, so a
+    /// slot that cuts it off leaves less room for the text.
+    #[test]
+    fn a_narrow_button_slides_in_the_room_it_is_drawn_in() {
+        let frame = Frame {
+            blocks: vec![Block::Text {
+                value: "abcd".into(),
+                color: Color::Default,
+                size: TextSize::Normal,
+                width: Some(20),
+                scroll: true,
+                action: Some("a".into()),
+                label: Some("Do it".into()),
+                disabled: false,
+            }],
+            tooltip: None,
+            key: None,
+        };
+        let mut motion = Motion::new(true);
+        for (room, over) in [(100.0, 20.0), (15.0, 27.0)] {
+            motion.rooms.insert("w".into(), Room::Row(room));
+            assert_eq!(motion.frame_slide("w", &frame, &Fake), slide_total(over));
+        }
+    }
+
     struct Fake;
     impl Measure for Fake {
         fn text_width(&self, text: &str, _size: TextSize) -> f32 {
@@ -551,6 +583,9 @@ mod tests {
                 size: TextSize::Normal,
                 width: Some(width),
                 scroll: true,
+                action: None,
+                label: None,
+                disabled: false,
             }],
             tooltip: None,
             key: None,

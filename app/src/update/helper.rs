@@ -115,7 +115,6 @@ pub fn launch(copy: &Path, exe: &Path) -> io::Result<Child> {
         .arg(FLAG)
         .arg(std::process::id().to_string())
         .arg(exe)
-        .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
 }
 
@@ -133,6 +132,7 @@ fn quiet_command(exe: &Path, folder: &Path) -> Command {
     let mut command = Command::new(exe);
     command
         .current_dir(folder)
+        .creation_flags(CREATE_NO_WINDOW.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -501,6 +501,7 @@ mod tests {
                 "127.0.0.1",
             ])
             .current_dir(system32(""))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -525,6 +526,7 @@ mod tests {
     /// id while this is held.
     fn gone() -> Child {
         let mut child = Command::new(system32("hostname.exe"))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -620,6 +622,7 @@ mod tests {
         let mut old = Command::new(system32("cmd.exe"))
             .args(["/d", "/c", "ping.exe", "-n", "3", "127.0.0.1"])
             .current_dir(system32(""))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -700,33 +703,42 @@ mod tests {
     /// ended long ago, can seem to be a child of the old Perchbar.
     #[test]
     fn a_closed_off_process_from_before_the_helper_is_not_the_installer() {
-        let mut old = Command::new(system32("cmd.exe"))
-            .args(["/d", "/c", "ping.exe", "-n", "60", "127.0.0.1"])
+        // The console without a window has a conhost.exe for as long as ping.exe
+        // runs. The outer cmd.exe is its parent, so `old` has only ping.exe.
+        let mut outer = Command::new(system32("cmd.exe"))
+            .args(["/d", "/c", "cmd.exe", "/d", "/c"])
+            .args(["ping.exe", "-n", "60", "127.0.0.1"])
             .current_dir(system32(""))
+            .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         // Closed off before it is ready, ping.exe could fail to start.
-        let mut output = old.stdout.take().unwrap();
+        let mut output = outer.stdout.take().unwrap();
         output.read_exact(&mut [0]).unwrap();
-        let ping = children(old.id())
-            .unwrap()
-            .into_iter()
-            .find(|p| name(p).eq_ignore_ascii_case("ping.exe"));
-        let pid = ping.unwrap().th32ProcessID;
-        // SAFETY: the new handle has one owner.
-        let child = unsafe {
+        let child_of = |parent, exe| {
+            let children = children(parent).unwrap().into_iter();
+            let mut found = children.filter(|p| name(p).eq_ignore_ascii_case(exe));
+            found.next().unwrap().th32ProcessID
+        };
+        let old_pid = child_of(outer.id(), "cmd.exe");
+        let pid = child_of(old_pid, "ping.exe");
+        // SAFETY: the new handles have one owner.
+        let (old, child) = unsafe {
+            let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+            let old = Owned::new(OpenProcess(access, false, old_pid).unwrap());
             let access = PROCESS_TERMINATE | PROCESS_WRITE_DAC;
-            Owned::new(OpenProcess(access, false, pid).unwrap())
+            (old, Owned::new(OpenProcess(access, false, pid).unwrap()))
         };
         close_off(*child);
         let _unprivileged = Unprivileged::new();
         let refused = open(pid).err().map(|e| e.code());
-        let as_new = installer_runs(old.id(), u64::MAX, &[]);
-        old.kill().unwrap();
-        old.wait().unwrap();
-        let (end, elapsed) = watch(old.id(), w!("Local\\Perchbar-test-closed"), POLL);
+        let as_new = installer_runs(old_pid, u64::MAX, &[]);
+        // SAFETY: the handle is open and may end the process.
+        unsafe { TerminateProcess(*old, 0).unwrap() };
+        outer.wait().unwrap();
+        let (end, elapsed) = watch(old_pid, w!("Local\\Perchbar-test-closed"), POLL);
         // SAFETY: the handle is open and may end the process.
         unsafe { TerminateProcess(*child, 0).unwrap() };
         assert_eq!(refused, Some(code(ERROR_ACCESS_DENIED)));

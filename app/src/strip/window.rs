@@ -71,8 +71,8 @@ use crate::scheduler::SchedulerHandle;
 use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
 use crate::strip::layout::{
-    self, Hit, Measure, Metrics, PlacedSlot, RotationState, StripLayout, FLYOUT_PAD_DIP,
-    FLYOUT_ROW_DIP, FLYOUT_SPACING_DIP, SLOT_PAD_DIP,
+    self, Area, ButtonMark, Hit, Measure, Metrics, PlacedSlot, Pointer, RotationState, StripLayout,
+    FLYOUT_PAD_DIP, FLYOUT_ROW_DIP, FLYOUT_SPACING_DIP, SLOT_PAD_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
 use crate::strip::motion::{Moment, Motion, Room};
@@ -199,6 +199,8 @@ struct State {
     model: StripModel,
     rot: RotationState,
     hover: Option<String>,
+    /// The pointer in client pixels of the strip, while it is over it.
+    pointer_at: Option<(i32, i32)>,
     tracking_mouse: bool,
     dark: bool,
     palette: Palette,
@@ -230,14 +232,19 @@ struct State {
     /// Opens the settings window, focused on an instance or not. Returns
     /// at once.
     on_open_settings: OpenSettings,
+    /// Sends a click on a button to the scheduler: instance id, action.
+    on_action: OnAction,
     quitting: bool,
     /// When each instance's output last changed, for stale tooltips.
     updated: HashMap<String, DateTime<Local>>,
     /// Wheel movement not yet worth a whole step.
     wheel_acc: i32,
-    left: ButtonLatch,
+    /// Where the left button went down, until it comes up.
+    left: Option<Press>,
     right: ButtonLatch,
     tooltip: Option<HWND>,
+    /// The button the tooltip is for or waits for, by its place in the frame.
+    tooltip_button: Option<usize>,
     /// Text and position of the tooltip on screen; `None` while hidden.
     tooltip_shown: Option<(String, RECT)>,
     /// The "+N" flyout.
@@ -250,6 +257,77 @@ struct State {
 
 /// Opens the settings window (see [`crate::strip::spawn`]).
 pub(super) type OpenSettings = Box<dyn Fn(Option<String>) + Send + Sync>;
+
+type OnAction = Box<dyn Fn(&str, &str)>;
+
+/// Where a left press began. The release acts only on the same thing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Press {
+    Button { instance_id: String, action: String },
+    Disabled,
+    Elsewhere,
+}
+
+impl Press {
+    fn on(button: Option<ShownButton>) -> Press {
+        match button {
+            Some(b) if b.disabled => Press::Disabled,
+            Some(b) => Press::Button {
+                instance_id: b.instance_id,
+                action: b.action,
+            },
+            None => Press::Elsewhere,
+        }
+    }
+}
+
+/// A button on screen.
+#[derive(Debug, Clone, PartialEq)]
+struct ShownButton {
+    instance_id: String,
+    /// Its place in the blocks of the frame.
+    index: usize,
+    action: String,
+    label: String,
+    disabled: bool,
+    /// Where it is drawn, in DIPs from the top left of its slot.
+    drawn: Area,
+}
+
+/// How a button under the pointer is marked, with `press` the left press
+/// going on. A disabled one is not.
+fn mark(button: Option<ShownButton>, press: Option<&Press>) -> Option<ButtonMark> {
+    let button = button.filter(|b| !b.disabled)?;
+    let index = button.index;
+    let pressed = press == Some(&Press::on(Some(button)));
+    Some(ButtonMark { index, pressed })
+}
+
+/// The button of a placed slot at `at`, in DIPs from its top left. `size` is
+/// how large the slot is drawn; `column` as in [`layout::button_areas`].
+fn button_under(
+    slot: &PlacedSlot,
+    model: &StripModel,
+    size: (f32, f32),
+    column: bool,
+    at: (f32, f32),
+    m: &dyn Measure,
+) -> Option<ShownButton> {
+    let shown = slot.frame.as_ref()?;
+    let (out, _) = output_for(model, &shown.instance_id)?;
+    let frame = out.frames.get(shown.frame_index)?;
+    let areas = layout::button_areas(frame, size.0, size.1, slot.rotating, column, m);
+    let index = layout::button_at(&areas, at.0, at.1)?;
+    let button = frame.blocks[index].button()?;
+    Some(ShownButton {
+        instance_id: shown.instance_id.clone(),
+        index,
+        action: button.action.into(),
+        label: button.label.into(),
+        disabled: button.disabled,
+        drawn: areas.iter().find(|a| a.index == index)?.drawn,
+    })
+}
 
 /// One entry of a popup menu.
 #[derive(Debug, Clone, PartialEq)]
@@ -381,6 +459,7 @@ fn setup(
     let covers = crate::strip::covers::Covers::new(on_image.clone());
     let renderer = Renderer::with_icon_notify(on_image, covers)?;
     let uia = UiaWorker::start(|| post_to_ctl(WM_APP_BUTTONS));
+    let clicks = sched.clone();
     let state = State::new(
         rx,
         Some(sched),
@@ -389,6 +468,7 @@ fn setup(
         uia,
         on_quit,
         on_open_settings,
+        Box::new(move |id, action| clicks.click(id, action)),
     );
     STATE.with(|s| *s.borrow_mut() = Some(state));
     CTL.store(ctl.0 as isize, Ordering::Release);
@@ -415,6 +495,7 @@ fn message_loop() {
 
 impl State {
     /// The state before the first tick: no strip and no taskbar yet.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         rx: Receiver<StripEvent>,
         sched: Option<SchedulerHandle>,
@@ -423,6 +504,7 @@ impl State {
         uia: UiaWorker,
         on_quit: Box<dyn FnOnce() + Send>,
         on_open_settings: OpenSettings,
+        on_action: OnAction,
     ) -> Self {
         let (dark, palette) = theme::current();
         State {
@@ -437,6 +519,7 @@ impl State {
             model: StripModel::default(),
             rot: RotationState::default(),
             hover: None,
+            pointer_at: None,
             tracking_mouse: false,
             dark,
             palette,
@@ -456,12 +539,14 @@ impl State {
             last_create_warn: None,
             on_quit: Some(on_quit),
             on_open_settings,
+            on_action,
             quitting: false,
             updated: HashMap::new(),
             wheel_acc: 0,
-            left: ButtonLatch::default(),
+            left: None,
             right: ButtonLatch::default(),
             tooltip: None,
+            tooltip_button: None,
             tooltip_shown: None,
             flyout: Flyout::default(),
             motion: Motion::new(animation_effects()),
@@ -732,8 +817,9 @@ impl State {
         self.key = None;
         self.pos = None;
         self.hover = None;
+        self.pointer_at = None;
         self.tracking_mouse = false;
-        self.left.clear();
+        self.left = None;
         self.right.clear();
         self.rot.paused_slot = None;
         self.hide_tooltip();
@@ -809,6 +895,7 @@ impl State {
             frames: sorted(&self.rot.frame_index),
             moving: Vec::new(),
             hover: self.hover.clone(),
+            button: None,
             dark: self.dark,
             dpi: info.dpi,
             vertical: info.vertical,
@@ -844,6 +931,7 @@ impl State {
         let mut key = self.render_key(&info, &limits);
         if let Some(last) = &self.key {
             key.moving.clone_from(&last.moving);
+            key.button = last.button;
         }
         let scale = info.scale();
         let metrics = Metrics {
@@ -852,7 +940,7 @@ impl State {
             scale,
             available_dip: key.available as f32 / scale,
         };
-        // Motion alone changes no slot, so then the layout stays.
+        // What moves and the button under the pointer change no slot, so then the layout stays.
         let new_layout = (self.key.as_ref() != Some(&key))
             .then(|| layout::layout(&self.model, &self.rot, &metrics, &self.renderer));
         let lay = new_layout.as_ref().unwrap_or(&self.layout);
@@ -862,6 +950,11 @@ impl State {
         if !info.hidden || new_layout.is_some() {
             key.moving = moving(&lay.items, &self.model, &moment, scale, &self.renderer);
         }
+        // The strip can grow or move under a pointer that stays where it is.
+        let pointer = placement::compute(&info, &limits, layout::px(lay.width_dip, scale))
+            .and_then(|to| self.pointer_when_at(to));
+        let button = pointer.and_then(|at| self.strip_button(lay, self.hover.as_deref()?, at));
+        key.button = mark(button, self.left.as_ref());
         let mut fresh: Option<Bitmap> = None;
         if self.key.as_ref() != Some(&key) {
             match self.renderer.render(
@@ -869,7 +962,10 @@ impl State {
                 &self.model,
                 &metrics,
                 &self.palette,
-                self.hover.as_deref(),
+                Pointer {
+                    slot: self.hover.as_deref(),
+                    button: key.button,
+                },
                 &moment,
             ) {
                 Ok(bmp) => {
@@ -904,6 +1000,7 @@ impl State {
                         ) {
                             log::debug!("cannot position the strip: {e}");
                         }
+                        self.pointer_at = self.pointer_when_at(pos);
                         self.pos = Some(pos);
                     }
                 }
@@ -912,6 +1009,7 @@ impl State {
                         let _ = ShowWindow(strip, SW_HIDE);
                     }
                     self.pos = None;
+                    self.pointer_at = None;
                 }
             }
         }
@@ -920,6 +1018,56 @@ impl State {
                 log::warn!("cannot update the strip: {e}");
             }
         }
+    }
+
+    /// Where the pointer is in the client pixels of the strip once that is at
+    /// `to` on the taskbar.
+    fn pointer_when_at(&self, to: (i32, i32, i32, i32)) -> Option<(i32, i32)> {
+        let (x, y) = self.pointer_at?;
+        let from = self.pos.unwrap_or(to);
+        Some((x + from.0 - to.0, y + from.1 - to.1))
+    }
+
+    /// The button of slot `id` at client pixel `at` of a strip laid out as
+    /// `lay`.
+    fn strip_button(&self, lay: &StripLayout, id: &str, at: (i32, i32)) -> Option<ShownButton> {
+        let info = self.info?;
+        let slot = lay.items.iter().find(|p| p.slot_id == id)?;
+        let scale = info.scale();
+        let thick = info.height() as f32 / scale;
+        let (x, y) = (at.0 as f32 / scale, at.1 as f32 / scale);
+        let (size, at) = if info.vertical {
+            ((thick, slot.width_dip), (x, y - slot.x_dip))
+        } else {
+            ((slot.width_dip, thick), (x - slot.x_dip, y))
+        };
+        button_under(slot, &self.model, size, info.vertical, at, &self.renderer)
+    }
+
+    /// The button at client pixel `at` of the flyout, in the row of `slot`,
+    /// which is at `row`.
+    fn row_button(&self, slot: &PlacedSlot, row: RECT, at: (i32, i32)) -> Option<ShownButton> {
+        let scale = self.info?.scale();
+        let dip = |px: i32| px as f32 / scale;
+        let size = (dip(row.right - row.left), FLYOUT_ROW_DIP);
+        let at = (dip(at.0 - row.left), dip(at.1 - row.top));
+        button_under(slot, &self.model, size, false, at, &self.renderer)
+    }
+
+    /// The button of row `id` at client pixel `at` of the flyout as drawn.
+    fn flyout_button(&self, id: &str, at: (i32, i32)) -> Option<ShownButton> {
+        let rows = layout::flyout_rows(&self.model, &self.rot, &[id.into()], &self.renderer);
+        self.row_button(rows.first()?, self.flyout.row_rect(id)?, at)
+    }
+
+    /// The button under the pointer on the strip.
+    fn hovered_button(&self) -> Option<ShownButton> {
+        self.strip_button(&self.layout, self.hover.as_deref()?, self.pointer_at?)
+    }
+
+    /// The button under the pointer in the flyout.
+    fn hovered_flyout_button(&self) -> Option<ShownButton> {
+        self.flyout_button(self.flyout.hover.as_deref()?, self.flyout.pointer_at?)
     }
 
     /// Where an open flyout goes: the "+N" item and the work area of its
@@ -1029,6 +1177,7 @@ impl State {
             moving: Vec::new(),
             rows: self.layout.overflow.clone(),
             hover: self.flyout.hover.clone(),
+            button: None,
             scroll: self.flyout.scroll,
             palette: self.palette,
             dpi: info.dpi,
@@ -1064,6 +1213,12 @@ impl State {
         self.motion.rooms.extend(rooms);
         let moment = Moment::new(&self.model, &self.motion, now);
         key.moving = moving(items, &self.model, &moment, scale, &self.renderer);
+        let pointer = self.flyout.pointer_when_at(&geo.rect);
+        let hovered = shown.iter().zip(&geo.rows);
+        let hovered = hovered
+            .filter(|((p, _), _)| Some(&p.slot_id) == key.hover.as_ref())
+            .find_map(|((p, _), &row)| self.row_button(p, row, pointer?));
+        key.button = mark(hovered, self.flyout.left.as_ref());
         if self.flyout.key.as_ref() == Some(&key) {
             return;
         }
@@ -1077,7 +1232,10 @@ impl State {
             &shown,
             &self.model,
             &self.palette,
-            key.hover.as_deref(),
+            Pointer {
+                slot: key.hover.as_deref(),
+                button: key.button,
+            },
             &moment,
         ) {
             Ok(b) => b,
@@ -1095,6 +1253,7 @@ impl State {
             log::warn!("cannot update the flyout: {e}");
             return;
         }
+        self.flyout.pointer_at = pointer;
         self.flyout.drawn(key, geo);
     }
 
@@ -1173,8 +1332,66 @@ impl State {
                 self.flyout.tracking_mouse = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
             }
         }
+        self.flyout.pointer_at = Some((x, y));
         let hover = self.flyout.row_at(x, y);
-        self.set_flyout_hover(hover);
+        if hover != self.flyout.hover {
+            self.set_flyout_hover(hover);
+        } else if self.button_under_pointer() != self.tooltip_button {
+            self.restart_tooltip();
+        }
+    }
+
+    fn on_flyout_mouse_leave(&mut self) {
+        self.flyout.tracking_mouse = false;
+        self.flyout.left = None;
+        self.flyout.right.clear();
+        self.flyout.pointer_at = None;
+        self.set_flyout_hover(None);
+    }
+
+    /// What a left press or release at client pixel `at` of the flyout is on.
+    fn flyout_press(&self, at: (i32, i32)) -> Press {
+        let row = self.flyout.row_at(at.0, at.1);
+        Press::on(row.and_then(|id| self.flyout_button(&id, at)))
+    }
+
+    fn on_flyout_left_down(&mut self, at: (i32, i32)) {
+        self.flyout.left = Some(self.flyout_press(at));
+        self.refresh();
+    }
+
+    fn on_flyout_left_up(&mut self, at: (i32, i32)) {
+        self.flyout_release(at);
+        self.refresh();
+    }
+
+    /// The left button comes up: acts when it went down on the same thing.
+    fn flyout_release(&mut self, at: (i32, i32)) {
+        let press = self.flyout.left.take();
+        if press != Some(self.flyout_press(at)) {
+            return;
+        }
+        match press {
+            Some(Press::Button {
+                instance_id,
+                action,
+            }) => self.click_button(&instance_id, &action),
+            Some(Press::Elsewhere) => self.on_flyout_left_click(at.0, at.1),
+            Some(Press::Disabled) | None => {}
+        }
+    }
+
+    fn click_button(&self, instance_id: &str, action: &str) {
+        log::debug!("click on a button of {instance_id}");
+        (self.on_action)(instance_id, action);
+    }
+
+    /// The pointer went to or from a button of the same widget: that has a
+    /// tooltip and a highlight of its own.
+    fn restart_tooltip(&mut self) {
+        self.hide_tooltip();
+        self.arm_tooltip(true);
+        self.refresh();
     }
 
     fn set_flyout_hover(&mut self, hover: Option<String>) {
@@ -1254,8 +1471,18 @@ impl State {
         self.rot.paused_slot = self.flyout.hover.clone().or_else(|| self.hover.clone());
     }
 
+    /// The place in its frame of the button that the tooltip is about.
+    fn button_under_pointer(&self) -> Option<usize> {
+        let button = match self.flyout.hover {
+            Some(_) => self.hovered_flyout_button(),
+            None => self.hovered_button(),
+        };
+        button.map(|b| b.index)
+    }
+
     /// Starts (or stops) the hover delay before the tooltip shows.
-    fn arm_tooltip(&self, on: bool) {
+    fn arm_tooltip(&mut self, on: bool) {
+        self.tooltip_button = self.button_under_pointer();
         // SAFETY: timers on our own window.
         unsafe {
             if on {
@@ -1288,11 +1515,54 @@ impl State {
                 self.tracking_mouse = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
             }
         }
+        self.pointer_at = Some(at);
         let hover = match self.hit(at) {
             Some(Hit::Slot(id)) => Some(id),
             _ => None,
         };
-        self.set_hover(hover);
+        if hover != self.hover {
+            self.set_hover(hover);
+        } else if self.button_under_pointer() != self.tooltip_button {
+            self.restart_tooltip();
+        }
+    }
+
+    fn on_mouse_leave(&mut self) {
+        self.tracking_mouse = false;
+        // There is no capture: a release off the strip is never seen.
+        self.left = None;
+        self.right.clear();
+        self.pointer_at = None;
+        self.set_hover(None);
+    }
+
+    /// What a left press or release at client pixel `at` of the strip is on.
+    fn press(&self, at: (i32, i32)) -> Press {
+        match self.hit(at) {
+            Some(Hit::Slot(id)) => Press::on(self.strip_button(&self.layout, &id, at)),
+            _ => Press::Elsewhere,
+        }
+    }
+
+    fn on_left_down(&mut self, at: (i32, i32)) {
+        self.left = Some(self.press(at));
+        self.refresh();
+    }
+
+    /// The left button comes up: acts when it went down on the same thing.
+    fn on_left_up(&mut self, at: (i32, i32)) {
+        let press = self.left.take();
+        if press == Some(self.press(at)) {
+            match press {
+                Some(Press::Button {
+                    instance_id,
+                    action,
+                }) => self.click_button(&instance_id, &action),
+                Some(Press::Elsewhere) => self.on_left_click(at),
+                Some(Press::Disabled) | None => {}
+            }
+        }
+        self.refresh();
     }
 
     /// What is under the client coordinates `at` of the strip.
@@ -1304,6 +1574,7 @@ impl State {
     /// The strip leaves from under the pointer.
     fn forget_pointer(&mut self) {
         self.hover = None;
+        self.pointer_at = None;
         self.update_pause();
         self.hide_tooltip();
     }
@@ -1390,9 +1661,19 @@ impl State {
     }
 
     /// The tooltip text and the screen rect it sits next to, for the hovered
-    /// slot or flyout row, and whether it goes beside it instead of above.
+    /// button, slot or flyout row, and whether it goes beside it instead of above.
     fn tooltip_target(&self) -> Option<(String, RECT, bool)> {
+        let scale = self.info.map_or(1.0, |i| i.scale());
         if let Some(id) = self.flyout.hover.as_deref() {
+            if let Some(b) = self.hovered_flyout_button() {
+                let row = self.flyout.row_screen_rect(id)?;
+                let area = RECT {
+                    left: row.left + layout::px(b.drawn.left, scale),
+                    right: row.left + layout::px(b.drawn.right, scale),
+                    ..row
+                };
+                return Some((b.label, area, false));
+            }
             let rows = layout::flyout_rows(&self.model, &self.rot, &[id.into()], &self.renderer);
             let text = tooltip_text(rows.first()?, &self.model, &self.updated)?;
             let r = self.flyout.row_screen_rect(id)?;
@@ -1400,17 +1681,24 @@ impl State {
         }
         let id = self.hover.as_deref()?;
         let slot = self.layout.items.iter().find(|p| p.slot_id == id)?;
-        let text = tooltip_text(slot, &self.model, &self.updated)?;
+        let vertical = self.info.is_some_and(|i| i.vertical);
+        // Where it starts and ends along the taskbar.
+        let (text, start, end) = match self.hovered_button() {
+            Some(b) if vertical => (b.label, b.drawn.top, b.drawn.bottom),
+            Some(b) => (b.label, b.drawn.left, b.drawn.right),
+            None => {
+                let text = tooltip_text(slot, &self.model, &self.updated)?;
+                (text, 0.0, slot.width_dip)
+            }
+        };
         let strip = self.strip?;
-        let scale = self.info.map_or(1.0, |i| i.scale());
         let mut r = RECT::default();
         // SAFETY: our own window; valid out pointer.
         unsafe { GetWindowRect(strip, &mut r) }.ok()?;
-        let vertical = self.info.is_some_and(|i| i.vertical);
         let strip = placement::along(&r, vertical);
         let area = RECT {
-            left: strip.left + layout::px(slot.x_dip, scale),
-            right: strip.left + layout::px(slot.x_dip + slot.width_dip, scale),
+            left: strip.left + layout::px(slot.x_dip + start, scale),
+            right: strip.left + layout::px(slot.x_dip + end, scale),
             ..strip
         };
         Some((text, placement::along(&area, vertical), vertical))
@@ -1481,10 +1769,15 @@ impl State {
         self.tooltip_shown = shown;
     }
 
-    /// Updates a visible tooltip after the hovered slot changed content.
+    /// Updates a visible tooltip after the hovered slot changed content, and
+    /// starts the delay for a button that is new under the pointer.
     fn sync_tooltip(&mut self) {
+        let button = self.button_under_pointer();
         if self.tooltip_shown.is_some() {
+            self.tooltip_button = button;
             self.show_tooltip();
+        } else if button != self.tooltip_button {
+            self.arm_tooltip(true);
         }
     }
 
@@ -2207,26 +2500,15 @@ unsafe extern "system" fn strip_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            with_state(|s| {
-                s.tracking_mouse = false;
-                // There is no capture: a release off the strip is never seen.
-                s.left.clear();
-                s.right.clear();
-                s.set_hover(None);
-            });
+            with_state(State::on_mouse_leave);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            with_state(|s| s.left.down());
+            with_state(|s| s.on_left_down(lparam_point(lparam)));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let at = lparam_point(lparam);
-            with_state(|s| {
-                if s.left.up() {
-                    s.on_left_click(at);
-                }
-            });
+            with_state(|s| s.on_left_up(lparam_point(lparam)));
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
@@ -2327,25 +2609,15 @@ unsafe extern "system" fn flyout_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            with_state(|s| {
-                s.flyout.tracking_mouse = false;
-                s.flyout.left.clear();
-                s.flyout.right.clear();
-                s.set_flyout_hover(None);
-            });
+            with_state(State::on_flyout_mouse_leave);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            with_state(|s| s.flyout.left.down());
+            with_state(|s| s.on_flyout_left_down(lparam_point(lparam)));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let (x, y) = (lparam_x(lparam), lparam_y(lparam));
-            with_state(|s| {
-                if s.flyout.left.up() {
-                    s.on_flyout_left_click(x, y);
-                }
-            });
+            with_state(|s| s.on_flyout_left_up(lparam_point(lparam)));
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
@@ -2403,6 +2675,9 @@ mod tests {
             size: TextSize::Normal,
             width: None,
             scroll: false,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 
@@ -2624,7 +2899,7 @@ mod tests {
     }
 
     #[test]
-    fn button_up_counts_only_after_a_down_on_the_strip() {
+    fn a_right_click_counts_only_after_a_down_on_the_strip() {
         let mut b = ButtonLatch::default();
         // Pressed elsewhere, released over the strip.
         assert!(!b.up());
@@ -2876,6 +3151,7 @@ mod tests {
                 uia,
                 Box::new(|| {}),
                 Box::new(|_| {}),
+                Box::new(|_, _| {}),
             );
             state.recreate(taskbar);
             let mut rig = Rig {
@@ -3160,6 +3436,314 @@ mod tests {
             Some(48),
         ))]);
         assert_eq!(rig.state.animate_in, None);
+    }
+
+    /// What the widget and the settings window were asked, in order:
+    /// (instance, action) for a click on a button, (instance, "settings").
+    type Asked = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    fn icon_button(action: &str, label: &str, disabled: bool) -> Block {
+        Block::Icon {
+            name: Some("next".into()),
+            src: None,
+            tint: false,
+            color: Color::Default,
+            action: Some(action.into()),
+            label: Some(label.into()),
+            disabled,
+        }
+    }
+
+    /// Two icon buttons and a text, with a tooltip of its own.
+    fn buttons(a: Block, b: Block) -> SlotState {
+        let mut o = out(&[("hello", Some("About the widget"))]);
+        o.frames[0].blocks.splice(0..0, [a, b]);
+        SlotState::Ok(o)
+    }
+
+    fn a_and_b() -> SlotState {
+        buttons(
+            icon_button("a", "Do a", false),
+            icon_button("b", "Do b", false),
+        )
+    }
+
+    fn as_model(slot: Slot, generation: u64) -> StripEvent {
+        StripEvent::Model(StripModel {
+            generation,
+            ..model(vec![slot])
+        })
+    }
+
+    /// Where `a`, `b` and the text are on a taskbar at the bottom.
+    const A: (i32, i32) = (10, 20);
+    const B: (i32, i32) = (40, 20);
+    const TEXT: (i32, i32) = (70, 20);
+
+    /// A strip with this slot that records what it asks for.
+    fn asking(slot: Slot) -> (Rig, Asked) {
+        let mut rig = Rig::new();
+        let asked = Asked::default();
+        let (actions, settings) = (asked.clone(), asked.clone());
+        rig.state.on_action = Box::new(move |id, action| {
+            actions.lock().unwrap().push((id.into(), action.into()));
+        });
+        rig.state.on_open_settings = Box::new(move |id| {
+            let id = id.unwrap_or_default();
+            settings.lock().unwrap().push((id, "settings".into()));
+        });
+        rig.send([as_model(slot, 2)]);
+        (rig, asked)
+    }
+
+    fn with_buttons() -> (Rig, Asked) {
+        asking(single("w1", "w1", a_and_b()))
+    }
+
+    fn click(rig: &mut Rig, from: (i32, i32), to: (i32, i32)) {
+        rig.state.on_mouse_move(from);
+        rig.state.on_left_down(from);
+        rig.state.on_mouse_move(to);
+        rig.state.on_left_up(to);
+    }
+
+    fn list(asked: &Asked) -> Vec<String> {
+        let asked = asked.lock().unwrap();
+        asked
+            .iter()
+            .map(|(id, what)| format!("{id} {what}"))
+            .collect()
+    }
+
+    fn mark(rig: &Rig) -> Option<ButtonMark> {
+        rig.state.key.as_ref().unwrap().button
+    }
+
+    #[test]
+    fn a_click_on_a_button_sends_its_action() {
+        let (mut rig, asked) = with_buttons();
+        click(&mut rig, A, A);
+        assert_eq!(list(&asked), ["w1 a"]);
+    }
+
+    #[test]
+    fn two_quick_clicks_are_two_actions() {
+        let (mut rig, asked) = with_buttons();
+        click(&mut rig, B, B);
+        click(&mut rig, B, B);
+        assert_eq!(list(&asked), ["w1 b", "w1 b"]);
+    }
+
+    #[test]
+    fn a_click_beside_a_button_opens_the_settings() {
+        let (mut rig, asked) = with_buttons();
+        click(&mut rig, TEXT, TEXT);
+        assert_eq!(list(&asked), ["w1 settings"]);
+    }
+
+    #[test]
+    fn a_disabled_button_does_nothing() {
+        let state = buttons(
+            icon_button("a", "Do a", true),
+            icon_button("b", "Do b", false),
+        );
+        let (mut rig, asked) = asking(single("w1", "w1", state));
+        click(&mut rig, A, A);
+        assert!(list(&asked).is_empty());
+        assert_eq!(mark(&rig), None);
+    }
+
+    #[test]
+    fn press_and_release_must_be_on_the_same_button() {
+        let (mut rig, asked) = with_buttons();
+        for (from, to) in [(A, B), (A, TEXT), (TEXT, A)] {
+            click(&mut rig, from, to);
+            assert!(list(&asked).is_empty(), "{from:?} to {to:?}");
+        }
+        // A release without a press.
+        rig.state.on_left_up(A);
+        assert!(list(&asked).is_empty());
+    }
+
+    #[test]
+    fn a_button_that_changed_under_the_press_does_nothing() {
+        let (mut rig, asked) = with_buttons();
+        rig.state.on_mouse_move(A);
+        rig.state.on_left_down(A);
+        let other = buttons(
+            icon_button("c", "Do c", false),
+            icon_button("b", "Do b", false),
+        );
+        rig.send([as_model(single("w1", "w1", other), 3)]);
+        rig.state.on_left_up(A);
+        assert!(list(&asked).is_empty());
+    }
+
+    #[test]
+    fn leaving_the_strip_forgets_the_press() {
+        let (mut rig, asked) = with_buttons();
+        for at in [A, TEXT] {
+            rig.state.on_mouse_move(at);
+            rig.state.on_left_down(at);
+            rig.state.on_mouse_leave();
+            assert_eq!(mark(&rig), None);
+            rig.state.on_mouse_move(at);
+            rig.state.on_left_up(at);
+        }
+        assert!(list(&asked).is_empty());
+    }
+
+    #[test]
+    fn a_button_in_a_group_acts_and_the_rest_steps_on() {
+        let members = vec![("m1", a_and_b()), ("m2", a_and_b())];
+        let (mut rig, asked) = asking(group("g", members));
+        click(&mut rig, B, B);
+        assert_eq!(list(&asked), ["m1 b"]);
+        assert_eq!(rig.state.rot.group_index["g"], 0);
+        click(&mut rig, TEXT, TEXT);
+        assert_eq!(rig.state.rot.group_index["g"], 1);
+        click(&mut rig, B, B);
+        assert_eq!(list(&asked), ["m1 b", "m2 b"]);
+    }
+
+    #[test]
+    fn the_tooltip_is_the_label_of_the_button() {
+        let state = |label: &str| {
+            buttons(
+                icon_button("a", label, false),
+                icon_button("b", "Do b", true),
+            )
+        };
+        let (mut rig, _) = asking(single("w1", "w1", state("Pause")));
+        let tip = |rig: &Rig| rig.state.tooltip_target().unwrap();
+        rig.state.on_mouse_move(TEXT);
+        let (text, slot, _) = tip(&rig);
+        assert_eq!(text, "About the widget");
+        rig.state.on_mouse_move(B);
+        let (text, area, beside) = tip(&rig);
+        assert_eq!((text.as_str(), beside), ("Do b", false));
+        // Next to the button, not to the whole widget.
+        assert_eq!((area.left, area.right), (slot.left + 32, slot.left + 56));
+        assert_eq!((area.top, area.bottom), (slot.top, slot.bottom));
+        rig.state.on_mouse_move(A);
+        assert_eq!(tip(&rig).0, "Pause");
+        rig.send([as_model(single("w1", "w1", state("Play")), 3)]);
+        assert_eq!(tip(&rig).0, "Play");
+    }
+
+    #[test]
+    fn a_button_that_appears_under_the_pointer_gets_its_tooltip() {
+        let (mut rig, _) = with_buttons();
+        // Whether the delay before a tooltip was running; stops it.
+        let waiting = |rig: &Rig| {
+            // SAFETY: a timer on our own window.
+            unsafe { KillTimer(Some(rig.ctl), T_TOOLTIP) }.is_ok()
+        };
+        rig.state.on_mouse_move(A);
+        assert!(waiting(&rig));
+        // This widget has no tooltip, so nothing shows after the delay.
+        rig.send([StripEvent::Model(widget("a text as wide as before", 3))]);
+        waiting(&rig);
+        rig.send([as_model(single("w1", "w1", a_and_b()), 4)]);
+        assert!(waiting(&rig));
+        // The same button in a next run does not start it again.
+        rig.send([as_model(single("w1", "w1", a_and_b()), 5)]);
+        assert!(!waiting(&rig));
+    }
+
+    #[test]
+    fn the_highlight_follows_a_new_model() {
+        let (mut rig, _) = with_buttons();
+        let on = |index, pressed| Some(ButtonMark { index, pressed });
+        rig.state.on_mouse_move(TEXT);
+        assert_eq!(mark(&rig), None);
+        rig.state.on_mouse_move(A);
+        assert_eq!(mark(&rig), on(0, false));
+        rig.state.on_mouse_move(B);
+        assert_eq!(mark(&rig), on(1, false));
+        rig.state.on_left_down(B);
+        assert_eq!(mark(&rig), on(1, true));
+        // The press is still for `b` while the pointer is elsewhere.
+        rig.state.on_mouse_move(A);
+        assert_eq!(mark(&rig), on(0, false));
+        rig.state.on_left_up(A);
+        rig.send([StripEvent::Model(widget("a text as wide as before", 3))]);
+        assert_eq!(mark(&rig), None);
+        rig.send([as_model(single("w1", "w1", a_and_b()), 4)]);
+        assert!(mark(&rig).is_some());
+    }
+
+    #[test]
+    fn the_highlight_stays_when_the_strip_grows() {
+        let (mut rig, _) = with_buttons();
+        let left = rig.span().0;
+        rig.state.on_mouse_move(B);
+        let mut wider = a_and_b();
+        if let SlotState::Ok(o) = &mut wider {
+            // The strip ends at the same place, so it starts further left.
+            o.frames[0].blocks.insert(0, text("wide"));
+        }
+        rig.send([as_model(single("w1", "w1", wider), 3)]);
+        assert!(rig.span().0 < left);
+        let (index, pressed) = (2, false);
+        assert_eq!(mark(&rig), Some(ButtonMark { index, pressed }));
+    }
+
+    #[test]
+    fn a_button_works_on_the_side_of_the_screen() {
+        let (mut rig, asked) = with_buttons();
+        rig.see(right_edge(), &[], Search::Always);
+        click(&mut rig, (5, 40), (60, 40));
+        assert_eq!(list(&asked), ["w1 b"]);
+        let (text, area, beside) = rig.state.tooltip_target().unwrap();
+        assert_eq!((text.as_str(), beside), ("Do b", true));
+        assert_eq!((area.right - area.left, area.bottom - area.top), (72, 24));
+    }
+
+    #[test]
+    fn a_button_in_the_flyout_sends_its_action_and_keeps_it_open() {
+        let (mut rig, asked) = with_buttons();
+        let s = &mut rig.state;
+        let key = FlyoutKey {
+            generation: 2,
+            groups: Vec::new(),
+            frames: Vec::new(),
+            moving: Vec::new(),
+            rows: vec!["w1".into()],
+            hover: None,
+            button: None,
+            scroll: 0,
+            palette: s.palette,
+            dpi: 96,
+            anchor: rect(0, 0, 0, 0),
+            work: rect(0, 0, 0, 0),
+            edge: layout::Edge::Bottom,
+        };
+        let geometry = layout::FlyoutGeometry {
+            rect: rect(100, 200, 260, 256),
+            rows: vec![rect(8, 8, 152, 48)],
+        };
+        s.flyout.open = true;
+        s.flyout.drawn(key, geometry);
+        // The same places as on the strip, in the row.
+        let row = |(x, y): (i32, i32)| (x + 8, y + 8);
+        s.flyout.left = Some(s.flyout_press(row(B)));
+        s.flyout_release(row(B));
+        assert_eq!(list(&asked), ["w1 b"]);
+        assert!(s.flyout.open);
+        s.flyout.left = Some(s.flyout_press(row(A)));
+        s.flyout_release(row(TEXT));
+        assert_eq!(list(&asked).len(), 1);
+        assert!(s.flyout.open);
+        s.flyout.hover = Some("w1".into());
+        s.flyout.pointer_at = Some(row(A));
+        let (text, area, _) = s.tooltip_target().unwrap();
+        assert_eq!(text, "Do a");
+        assert_eq!(area, rect(112, 208, 136, 248));
+        s.flyout.left = Some(s.flyout_press(row(TEXT)));
+        s.flyout_release(row(TEXT));
+        assert_eq!(list(&asked), ["w1 b", "w1 settings"]);
+        assert!(!s.flyout.open);
     }
 
     /// A taskbar at the bottom: Start at 800, apps up to 1100, tray at 1700.

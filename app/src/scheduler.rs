@@ -5,6 +5,8 @@
 //! Because the task awaits each run before looping, runs of one instance can
 //! never overlap. `refresh_now` uses `Notify::notify_one`, which stores at most
 //! one permit, so a request made during a run queues exactly one follow-up.
+//! A click on a button (`click`) waits in a queue of its own and always gets
+//! its own run.
 //! At most `MAX_CONCURRENT_RUNS` runs execute at once across all instances.
 //!
 //! All waiting is done with timers (no polling), so an idle scheduler uses no CPU.
@@ -14,7 +16,7 @@
 //! order), so handle methods are safe to call from other threads while it
 //! runs. It must still not call back into the `SchedulerHandle` itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -36,6 +38,8 @@ use crate::strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
 
 const MAX_CONCURRENT_RUNS: usize = 4;
 const MAX_BACKOFF_SECS: u64 = 600;
+/// Clicks that wait for their run, per instance; more are dropped.
+pub const MAX_WAITING_CLICKS: usize = 5;
 const MAX_START_JITTER_MS: u64 = 2000;
 /// How long `shutdown` waits for a pending instances.json write.
 const SHUTDOWN_SAVE_WAIT: Duration = Duration::from_secs(1);
@@ -240,6 +244,9 @@ impl From<WidgetEntry> for Widget {
 
 struct Running {
     notify: Arc<Notify>,
+    /// The actions of clicks that wait for their run. There is a permit in
+    /// `notify` while there are any.
+    clicks: VecDeque<String>,
     task: JoinHandle<()>,
 }
 
@@ -259,6 +266,20 @@ struct Inner {
     /// stopped. A run records the epoch it started in; if the epoch has moved
     /// on by the time it ends, its result is discarded.
     epochs: HashMap<String, u64>,
+}
+
+impl Running {
+    /// The click the run that starts now is for, if any. A run answers every
+    /// request from before it, so their permit goes; the clicks that are left
+    /// get a new one.
+    fn take_click(&mut self) -> Option<String> {
+        let action = self.clicks.pop_front()?;
+        std::pin::pin!(self.notify.notified()).enable();
+        if !self.clicks.is_empty() {
+            self.notify.notify_one();
+        }
+        Some(action)
+    }
 }
 
 impl Inner {
@@ -553,7 +574,15 @@ fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
         notify.clone(),
         guard,
     ));
-    inner.tasks.insert(id, Running { notify, task });
+    let clicks = VecDeque::new();
+    inner.tasks.insert(
+        id,
+        Running {
+            notify,
+            clicks,
+            task,
+        },
+    );
 }
 
 async fn instance_loop(
@@ -573,7 +602,7 @@ async fn instance_loop(
         // A run left over from before a stop may still be executing; its
         // task holds the guard, so wait for it before starting another.
         let run_guard = guard.clone().lock_owned().await;
-        let Some((mut ctx, refresh, epoch)) = make_context(&shared, &id) else {
+        let Some((mut ctx, refresh, epoch)) = make_context(&shared, &id, &notify) else {
             return;
         };
         // Decrypting reads the disk and calls DPAPI: done on the blocking
@@ -661,10 +690,17 @@ async fn instance_loop(
 }
 
 /// Reads the instance's current settings and its widget's approved
-/// permissions. Secrets are added later by `add_secrets`. `None` when the
-/// instance or its widget is gone or blocked.
-fn make_context(shared: &Shared, id: &str) -> Option<(RunContext, u32, u64)> {
-    let inner = shared.lock();
+/// permissions, and takes the first waiting click. Secrets are added later by
+/// `add_secrets`. `None` when the instance or its widget is gone or blocked.
+/// `notify` is the one of the loop that asks: a loop that was just replaced
+/// must not take a click from the new one.
+fn make_context(shared: &Shared, id: &str, notify: &Arc<Notify>) -> Option<(RunContext, u32, u64)> {
+    let mut inner = shared.lock();
+    let action = inner
+        .tasks
+        .get_mut(id)
+        .filter(|running| Arc::ptr_eq(&running.notify, notify))
+        .and_then(Running::take_click);
     let inst = inner.data.instances.iter().find(|i| i.id == id)?;
     let widget = inner
         .widgets
@@ -682,6 +718,7 @@ fn make_context(shared: &Shared, id: &str) -> Option<(RunContext, u32, u64)> {
         permissions: widget.approved.clone(),
         logbook: shared.logbook.clone(),
         redactor: Arc::default(),
+        action,
     };
     Some((ctx, manifest.refresh, inner.epoch(id)))
 }
@@ -728,6 +765,23 @@ impl SchedulerHandle {
         if let Some(running) = self.shared.lock().tasks.get(instance_id) {
             running.notify.notify_one();
         }
+    }
+
+    /// Runs the instance once for a click on its button `action`, right away
+    /// or after the runs before it. Hidden, blocked and unknown instances
+    /// are ignored. Never waits for a run.
+    pub fn click(&self, instance_id: &str, action: &str) {
+        let mut inner = self.shared.lock();
+        let Some(running) = inner.tasks.get_mut(instance_id) else {
+            return;
+        };
+        if running.clicks.len() < MAX_WAITING_CLICKS {
+            running.clicks.push_back(action.to_string());
+            running.notify.notify_one();
+            return;
+        }
+        drop(inner);
+        log::debug!("too many clicks wait for {instance_id}; one is dropped");
     }
 
     /// The installed widgets, by manifest id.
@@ -972,6 +1026,9 @@ mod tests {
                     size: TextSize::Normal,
                     width: None,
                     scroll: false,
+                    action: None,
+                    label: None,
+                    disabled: false,
                 }],
                 tooltip: None,
                 key: None,
@@ -1424,6 +1481,163 @@ mod tests {
         assert!(writes.load(Ordering::SeqCst) <= 2);
         handle.shutdown();
         rt.shutdown_background();
+    }
+
+    type Actions = Arc<Mutex<Vec<Option<String>>>>;
+
+    /// One instance whose runs take `secs`, and the action of each run.
+    fn clickable(secs: u64) -> (Rig, Actions) {
+        let actions: Actions = Arc::default();
+        let seen = actions.clone();
+        let rig = Rig::start_ctx(data(vec![inst(1, false)]), move |ctx| {
+            seen.lock().unwrap().push(ctx.action);
+            Box::pin(async move {
+                advance(secs).await;
+                Ok(out("x"))
+            })
+        });
+        (rig, actions)
+    }
+
+    /// The actions so far, "-" for a run without one.
+    fn seen(actions: &Actions) -> Vec<String> {
+        let actions = actions.lock().unwrap();
+        let name = |a: &Option<String>| a.clone().unwrap_or("-".into());
+        actions.iter().map(name).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_runs_at_once_with_its_action() {
+        let (rig, actions) = clickable(0);
+        advance(3).await;
+        rig.handle.click(&id(1), "next");
+        advance(1).await;
+        assert_eq!(seen(&actions), ["-", "next"]);
+        // It counts as a refresh: the next one is a whole period later.
+        advance(58).await;
+        assert_eq!(seen(&actions).len(), 2);
+        advance(2).await;
+        assert_eq!(seen(&actions), ["-", "next", "-"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_click_is_one_run_in_order() {
+        let (rig, actions) = clickable(5);
+        advance(3).await;
+        for action in ["a", "b", "a"] {
+            rig.handle.click(&id(1), action);
+        }
+        assert_eq!(seen(&actions), ["-"]);
+        advance(70).await;
+        assert_eq!(seen(&actions), ["-", "a", "b", "a"]);
+        advance(12).await;
+        assert_eq!(seen(&actions), ["-", "a", "b", "a", "-"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_five_clicks_wait() {
+        let (rig, actions) = clickable(5);
+        advance(3).await;
+        for action in ["1", "2", "3", "4", "5", "6", "7"] {
+            rig.handle.click(&id(1), action);
+        }
+        advance(45).await;
+        assert_eq!(seen(&actions), ["-", "1", "2", "3", "4", "5"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_just_before_a_normal_run_gives_no_extra_run() {
+        let (rig, actions) = clickable(0);
+        advance(3).await;
+        let guard = rig.handle.shared.lock().guards[&id(1)].clone();
+        let held = guard.lock_owned().await;
+        // The refresh is due and waits for the guard, so the click that comes
+        // now leaves a permit behind.
+        advance(62).await;
+        rig.handle.click(&id(1), "next");
+        advance(1).await;
+        assert_eq!(seen(&actions), ["-"]);
+        drop(held);
+        advance(55).await;
+        assert_eq!(seen(&actions), ["-", "next"]);
+        advance(6).await;
+        assert_eq!(seen(&actions), ["-", "next", "-"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_asked_for_before_a_click_gives_no_run_of_its_own() {
+        let (rig, actions) = clickable(5);
+        advance(3).await;
+        rig.handle.refresh_now(&id(1));
+        rig.handle.click(&id(1), "next");
+        advance(50).await;
+        assert_eq!(seen(&actions), ["-", "next"]);
+        // One that is asked for during the run of the click still counts.
+        rig.handle.click(&id(1), "next");
+        advance(1).await;
+        rig.handle.refresh_now(&id(1));
+        advance(20).await;
+        assert_eq!(seen(&actions), ["-", "next", "next", "-"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_runs_during_the_wait_after_a_failure() {
+        let actions: Actions = Arc::default();
+        let sink = actions.clone();
+        let rig = Rig::start_ctx(data(vec![inst(1, false)]), move |ctx| {
+            let mut runs = sink.lock().unwrap();
+            runs.push(ctx.action);
+            let result = match runs.len() {
+                2 => Err(RunError::Timeout),
+                n => Ok(out(&n.to_string())),
+            };
+            Box::pin(async move { result })
+        });
+        advance(63).await;
+        assert_eq!(single_state(&rig.last(), 0), SlotState::Stale(out("1")));
+        rig.handle.click(&id(1), "next");
+        advance(1).await;
+        assert_eq!(seen(&actions), ["-", "-", "next"]);
+        assert_eq!(single_state(&rig.last(), 0), SlotState::Ok(out("3")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hiding_forgets_waiting_clicks() {
+        let (rig, actions) = clickable(5);
+        advance(3).await;
+        rig.handle.click(&id(1), "next");
+        rig.handle.set_hidden(&id(1), true);
+        rig.handle.set_hidden(&id(1), false);
+        advance(30).await;
+        assert_eq!(seen(&actions), ["-", "-"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clicks_on_blocked_and_unknown_instances_are_ignored() {
+        let actions: Actions = Arc::default();
+        let sink = actions.clone();
+        let blocked = WidgetEntry {
+            blocked: Some("Not allowed".into()),
+            ..entry("wdir")
+        };
+        let mut hidden = inst(2, true);
+        hidden.widget = "v".into();
+        let rig = Rig::start_full(
+            HashMap::from([("w".to_string(), blocked), ("v".to_string(), entry("v"))]),
+            data(vec![inst(1, false), hidden]),
+            Arc::new(move |ctx| {
+                sink.lock().unwrap().push(ctx.action);
+                Box::pin(async { Ok(out("x")) })
+            }),
+        );
+        for instance in [id(1), id(2), id(3)] {
+            rig.handle.click(&instance, "next");
+        }
+        advance(130).await;
+        assert!(seen(&actions).is_empty());
+        rig.handle.set_hidden(&id(2), false);
+        advance(3).await;
+        assert_eq!(seen(&actions), ["-"]);
     }
 
     #[tokio::test(start_paused = true)]
