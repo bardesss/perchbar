@@ -2,6 +2,24 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-31
+
+### Added
+
+- A **Weather** widget, under **Add widget**: the temperature and conditions now in a place you choose, refreshed every hour. Weather data by [Open-Meteo.com](https://open-meteo.com/).
+- A **Rotating Prices** widget, also under **Add widget**: coins and stocks take turns in one spot, each with its price and change. Coins work right away. US stocks need your own free key from [Finnhub](https://finnhub.io/), European stocks your own free key from [Sparcero](https://sparcero.com/).
+
+### Changed
+
+- When you approve a widget, Perchbar no longer mentions files or data sources. Widgets never had access to those. Widgets that still ask for them keep working.
+- A widget that fails no longer tries again sooner than its normal refresh, unless there was no internet connection.
+- When a widget reports a problem, Perchbar shows only the widget's message. The technical details are in the log.
+
+### Fixed
+
+- Clicking a Perchbar notification in the Windows notification centre now opens the right settings. Before, nothing happened.
+- A widget that uses too much memory now always says so.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
@@ -58,6 +76,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 - Your own widgets, each running in a sandbox that only reaches the websites it declares.
 - Start with Windows.
 
+[0.5.0]: https://github.com/bardesss/perchbar/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/bardesss/perchbar/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bardesss/perchbar/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/bardesss/perchbar/releases/tag/v0.2.0
