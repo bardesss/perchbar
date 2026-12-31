@@ -2403,6 +2403,9 @@ mod tests {
             size: TextSize::Normal,
             width: None,
             scroll: false,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 

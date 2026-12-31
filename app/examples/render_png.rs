@@ -49,6 +49,9 @@ fn text(v: &str, color: Color, size: TextSize) -> Block {
         size,
         width: None,
         scroll: false,
+        action: None,
+        label: None,
+        disabled: false,
     }
 }
 
@@ -62,6 +65,9 @@ fn icon(name: &str, color: Color) -> Block {
         src: None,
         tint: false,
         color,
+        action: None,
+        label: None,
+        disabled: false,
     }
 }
 
@@ -153,12 +159,18 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
                     src: Some("logo.svg".into()),
                     tint: false,
                     color: Color::Default,
+                    action: None,
+                    label: None,
+                    disabled: false,
                 },
                 Block::Icon {
                     name: None,
                     src: Some("logo.svg".into()),
                     tint: true,
                     color: Color::Default,
+                    action: None,
+                    label: None,
+                    disabled: false,
                 },
                 t("Logo"),
             ]),

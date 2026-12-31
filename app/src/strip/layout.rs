@@ -477,6 +477,9 @@ fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
         size: *size,
         width: None,
         scroll: false,
+        action: None,
+        label: None,
+        disabled: false,
     };
     parts.into_iter().map(text).collect()
 }
@@ -829,6 +832,9 @@ mod tests {
             size: TextSize::Normal,
             width: None,
             scroll: false,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 
@@ -946,6 +952,9 @@ mod tests {
             src: None,
             tint: false,
             color: Color::Default,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 
@@ -1005,6 +1014,9 @@ mod tests {
             size: TextSize::Normal,
             width: Some(width),
             scroll: false,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 
@@ -1031,7 +1043,12 @@ mod tests {
 
     #[test]
     fn an_image_is_32_wide_and_high() {
-        let image = Block::Image { src: None };
+        let image = Block::Image {
+            src: None,
+            action: None,
+            label: None,
+            disabled: false,
+        };
         assert_eq!(block_width(&image, &Fake), 32.0);
         assert_eq!(line_height(&image), 32.0);
         let f = frame(vec![image]);
@@ -1076,6 +1093,9 @@ mod tests {
                 src: None,
                 tint: false,
                 color: Color::Default,
+                action: None,
+                label: None,
+                disabled: false,
             },
             Block::Bar {
                 value: 0.5,

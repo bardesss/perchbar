@@ -869,6 +869,7 @@ impl Renderer {
                 size,
                 width,
                 scroll,
+                ..
             } => {
                 let left = max_right - x;
                 let room = width.map_or(left, |w| left.min(w as f32));
@@ -896,6 +897,7 @@ impl Renderer {
                 src,
                 tint,
                 color,
+                ..
             } => {
                 let c = resolve(color, pal);
                 let cx = x + ICON_DIP / 2.0;
@@ -956,7 +958,7 @@ impl Renderer {
                 }
                 Ok(())
             }
-            Block::Image { src } => {
+            Block::Image { src, .. } => {
                 let room = IMAGE_DIP.min(max_right - x);
                 let side = room.min(ctx.height - 2.0 * COVER_MARGIN_DIP);
                 let size = px(side, ctx.scale).max(1) as u32;
@@ -1194,6 +1196,9 @@ mod tests {
             size: TextSize::Normal,
             width,
             scroll,
+            action: None,
+            label: None,
+            disabled: false,
         }
     }
 
@@ -1287,6 +1292,9 @@ mod tests {
                 src: None,
                 tint: false,
                 color: Color::Default,
+                action: None,
+                label: None,
+                disabled: false,
             }]);
             let l = layout(&model, &RotationState::default(), &m, &r);
             let b = r
@@ -1304,6 +1312,9 @@ mod tests {
     fn image_strip(r: &mut Renderer, src: Option<&str>, height: f32) -> Bitmap {
         let model = blocks_model(vec![Block::Image {
             src: src.map(String::from),
+            action: None,
+            label: None,
+            disabled: false,
         }]);
         let m = metrics(height, 1.0);
         let l = layout(&model, &RotationState::default(), &m, r);
