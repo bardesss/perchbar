@@ -82,6 +82,8 @@ const RING_STROKE_DIP: f32 = 2.0;
 const SPARK_STROKE_DIP: f32 = 1.5;
 /// Glyph size for built-in icons (the box is `ICON_DIP` square).
 const ICON_GLYPH_DIP: f32 = 16.0;
+/// The player icons fill their whole box, so they are drawn smaller.
+const PLAYER_GLYPH_DIP: f32 = 12.0;
 /// Size of the warning badge over a slot that has an error and old output.
 const BADGE_DIP: f32 = 10.0;
 /// Corner radius of the "+N" flyout.
@@ -901,7 +903,11 @@ impl Renderer {
                     let at = (cx, cy);
                     if let Some(g) = icons::codepoint(n) {
                         let g = String::from(g);
-                        return self.draw_centered(ctx, &g, &self.icon, ICON_GLYPH_DIP, at, c);
+                        let size = match n.as_str() {
+                            "play" | "pause" | "next" | "previous" => PLAYER_GLYPH_DIP,
+                            _ => ICON_GLYPH_DIP,
+                        };
+                        return self.draw_centered(ctx, &g, &self.icon, size, at, c);
                     }
                     if let Some(t) = icons::text_fallback(n) {
                         return self.draw_centered(ctx, t, &self.normal, ICON_GLYPH_DIP, at, c);
@@ -1267,6 +1273,30 @@ mod tests {
                 drawn(&b, px(98.0, scale), px(130.0, scale)),
                 "scale {scale}"
             );
+        }
+    }
+
+    #[test]
+    fn player_icons_keep_space_around_them() {
+        let mut r = Renderer::new().expect("renderer");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let m = metrics(48.0, 2.0);
+        for name in ["play", "pause", "next", "previous"] {
+            let model = blocks_model(vec![Block::Icon {
+                name: Some(name.into()),
+                src: None,
+                tint: false,
+                color: Color::Default,
+            }]);
+            let l = layout(&model, &RotationState::default(), &m, &r);
+            let b = r
+                .render(&l, &model, &m, &pal, None, &still(&model))
+                .expect("render");
+            // As wide as any other icon: its box is from 8 to 40 pixels.
+            assert_eq!(b.width, 48, "{name}");
+            assert!(drawn(&b, 20, 28), "{name}");
+            assert!(!drawn(&b, 8, 11), "{name}");
+            assert!(!drawn(&b, 37, 40), "{name}");
         }
     }
 
