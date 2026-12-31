@@ -6,6 +6,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Added
 
+- Widgets and updates use the proxy that you set by hand in Windows. A SOCKS proxy of version 4a or 5 works too.
 - For people who make widgets: bars that move by themselves, text with a fixed width that can slide past, icons for play, pause, next and previous, and a `key` that starts the frames again. See [Making your own widget](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#moving-bars-and-long-text).
 
 ### Changed
