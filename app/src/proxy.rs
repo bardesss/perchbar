@@ -496,7 +496,7 @@ pub(crate) mod testing {
     use super::*;
     use std::net::SocketAddr;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
     impl Proxies {
         pub fn fixed(servers: &str, exceptions: &str) -> Proxies {
@@ -555,6 +555,7 @@ pub(crate) mod testing {
     /// its own, so that a test may wait for it without letting tokio go on.
     pub struct ScriptServer {
         addr: SocketAddr,
+        name: String,
     }
 
     impl ScriptServer {
@@ -589,15 +590,83 @@ pub(crate) mod testing {
                     });
                 }
             });
-            ScriptServer { addr }
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+            ScriptServer {
+                addr,
+                name: format!("{}-{now}", std::process::id()),
+            }
         }
 
+        /// Windows remembers a script by its address, for all programs. Ports
+        /// come back after a while, so each server has a path of its own.
         pub fn settings(&self) -> Settings {
             Settings {
-                script: Some(format!("http://{}/proxy.pac", self.addr)),
+                script: Some(format!("http://{}/{}.pac", self.addr, self.name)),
                 ..Default::default()
             }
         }
+    }
+
+    /// The next connection from Perchbar itself. Other programs on the PC also
+    /// try open local ports; those are hung up on. They are told apart by their
+    /// process, not by what they ask, so that a request Perchbar should not have
+    /// sent still counts. A connection without a known owner counts too.
+    pub async fn accept(listener: &TcpListener) -> std::io::Result<TcpStream> {
+        loop {
+            let (client, from) = listener.accept().await?;
+            let owner = owner_of(from, client.local_addr()?);
+            if owner.is_none_or(|id| id == std::process::id()) {
+                return Ok(client);
+            }
+        }
+    }
+
+    /// The process that opened the connection `from` one local address `to`
+    /// another. `None` if Windows does not know, as when it is already closed.
+    fn owner_of(from: SocketAddr, to: SocketAddr) -> Option<u32> {
+        use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+        use windows::Win32::NetworkManagement::IpHelper::*;
+        use windows::Win32::Networking::WinSock::AF_INET;
+
+        // Of u32, as the rows need that alignment.
+        let mut table: Vec<u32> = Vec::new();
+        loop {
+            let mut size = size_of_val(&table[..]) as u32;
+            // SAFETY: `size` is how many bytes Windows may write to `table`.
+            let code = unsafe {
+                GetExtendedTcpTable(
+                    Some(table.as_mut_ptr().cast()),
+                    &mut size,
+                    false,
+                    AF_INET.0.into(),
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            };
+            if code == NO_ERROR.0 {
+                break;
+            }
+            assert_eq!(code, ERROR_INSUFFICIENT_BUFFER.0, "the list of connections");
+            // With room for connections that are made meanwhile.
+            table.resize(size as usize / 4 + 256, 0);
+        }
+        // How many rows there are, then the rows.
+        let (count, rows) = table.split_first()?;
+        let row_len = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+        let is = |addr: SocketAddr, ip: u32, port: u32| {
+            addr == SocketAddr::from((ip.to_ne_bytes(), u16::from_be(port as u16)))
+        };
+        // SAFETY: each chunk is one row, which is made of u32 only.
+        let read = |row: &[u32]| unsafe { row.as_ptr().cast::<MIB_TCPROW_OWNER_PID>().read() };
+        rows.chunks_exact(row_len)
+            .take(*count as usize)
+            .map(read)
+            .find(|r| {
+                is(from, r.dwLocalAddr, r.dwLocalPort) && is(to, r.dwRemoteAddr, r.dwRemotePort)
+            })
+            .map(|r| r.dwOwningPid)
+            // 0 is for connections that nobody owns any more.
+            .filter(|id| *id != 0)
     }
 
     /// Speaks HTTP, SOCKS 4a and SOCKS 5: the first byte tells which.
@@ -620,7 +689,7 @@ pub(crate) mod testing {
             };
             let (heads, first) = (proxy.heads.clone(), proxy.first_bytes.clone());
             tokio::spawn(async move {
-                while let Ok((client, _)) = listener.accept().await {
+                while let Ok(client) = accept(&listener).await {
                     let (heads, first) = (heads.clone(), first.clone());
                     tokio::spawn(async move {
                         let _ = tunnel(client, then, &heads, &first).await;
@@ -781,10 +850,15 @@ pub(crate) mod testing {
         }
     }
 
-    /// A local address where nothing listens.
+    /// A local address where nothing listens. The port stays taken until the
+    /// tests end: Windows could give a free one to another program, or to the
+    /// very connection that a test makes to it.
     pub async fn closed_port() -> SocketAddr {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap()
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        std::mem::forget(socket);
+        addr
     }
 }
 
