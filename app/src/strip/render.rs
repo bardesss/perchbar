@@ -43,8 +43,8 @@ use crate::display::{Block, Color, Frame, Output, TextSize};
 use crate::strip::covers::Covers;
 use crate::strip::icons;
 use crate::strip::layout::{
-    block_width, lines, lines_height, px, FrameRef, Measure, Metrics, PlacedSlot, StripLayout,
-    BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_DOTS_DIP, COLUMN_PAD_DIP, FLYOUT_ROW_DIP, ICON_DIP,
+    block_width, lines, lines_top, px, FrameRef, Measure, Metrics, PlacedSlot, StripLayout,
+    BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_PAD_DIP, FLYOUT_ROW_DIP, HOVER_INSET_DIP, ICON_DIP,
     IMAGE_DIP, LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP, SLOT_PAD_DIP, SMALL_TEXT_DIP,
     SPARK_HEIGHT_DIP,
 };
@@ -71,8 +71,6 @@ const STALE_OPACITY: f32 = 0.6;
 const STACK_TOP: f32 = 0.30;
 const STACK_BOTTOM: f32 = 0.72;
 const HOVER_RADIUS_DIP: f32 = 4.0;
-/// Vertical inset of the hover background, like taskbar buttons.
-const HOVER_INSET_DIP: f32 = 4.0;
 const DOT_DIP: f32 = 4.0;
 const ROTATE_DOT_DIP: f32 = 2.0;
 const ROTATE_DOT_STEP_DIP: f32 = 5.0;
@@ -779,9 +777,8 @@ impl Renderer {
         fr: &FrameRef,
     ) -> windows::core::Result<()> {
         let lines = lines(frame, slot.width_dip, self);
-        let dots = if slot.rotating { COLUMN_DOTS_DIP } else { 0.0 };
         let max_right = slot.x_dip + slot.width_dip - COLUMN_PAD_DIP;
-        let mut y = (ctx.height - dots - lines_height(&lines)) / 2.0;
+        let mut y = lines_top(&lines, ctx.height, slot.rotating);
         for line in &lines {
             let x = slot.x_dip + (slot.width_dip - line.width) / 2.0;
             let cy = y + line.height / 2.0;

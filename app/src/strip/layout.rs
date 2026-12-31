@@ -33,6 +33,10 @@ pub const COLUMN_PLUS_N_DIP: f32 = 24.0;
 pub const ICON_DIP: f32 = 16.0;
 pub const RING_DIP: f32 = 16.0;
 pub const IMAGE_DIP: f32 = 32.0;
+/// The least a button takes, so that it is easy to hit.
+pub const BUTTON_MIN_DIP: f32 = 24.0;
+/// Room above and below the highlight of a slot, like taskbar buttons.
+pub const HOVER_INSET_DIP: f32 = 4.0;
 pub const DEFAULT_BAR_WIDTH_DIP: f32 = 32.0;
 pub const BAR_HEIGHT_DIP: f32 = 4.0;
 pub const SPARK_WIDTH_DIP: f32 = 32.0;
@@ -366,7 +370,8 @@ pub(crate) fn state_output(state: &SlotState) -> Option<&Output> {
     out.filter(|o| !o.frames.is_empty())
 }
 
-pub(crate) fn block_width(b: &Block, m: &dyn Measure) -> f32 {
+/// The width of what the block shows.
+pub(crate) fn content_width(b: &Block, m: &dyn Measure) -> f32 {
     match b {
         Block::Text { width: Some(w), .. } => *w as f32,
         Block::Text { value, size, .. } => m.text_width(value, *size),
@@ -375,8 +380,23 @@ pub(crate) fn block_width(b: &Block, m: &dyn Measure) -> f32 {
         Block::Image { .. } => IMAGE_DIP,
         Block::Ring { .. } => RING_DIP,
         Block::Spark { .. } => SPARK_WIDTH_DIP,
-        Block::Stack { top, bottom } => block_width(top, m).max(block_width(bottom, m)),
+        Block::Stack { top, bottom } => content_width(top, m).max(content_width(bottom, m)),
     }
+}
+
+/// `content_width`, for a button at least [`BUTTON_MIN_DIP`].
+pub(crate) fn block_width(b: &Block, m: &dyn Measure) -> f32 {
+    let width = content_width(b, m);
+    match b.button() {
+        Some(_) => width.max(BUTTON_MIN_DIP),
+        None => width,
+    }
+}
+
+/// How far the content of a block starts from its left edge when it takes
+/// `width`: a button has its content in the middle.
+pub(crate) fn content_inset(b: &Block, width: f32, m: &dyn Measure) -> f32 {
+    ((width - content_width(b, m)) / 2.0).max(0.0)
 }
 
 fn frame_content_width(f: &Frame, m: &dyn Measure) -> f32 {
@@ -398,6 +418,8 @@ fn output_width(o: &Output, m: &dyn Measure) -> f32 {
 /// One line of a slot in a column.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
+    /// The block of the frame it comes from.
+    pub index: usize,
     pub block: Block,
     pub width: f32,
     pub height: f32,
@@ -418,11 +440,15 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
     }
     let max = (column - 2.0 * COLUMN_PAD_DIP).max(0.0);
     let mut blocks = Vec::new();
-    frame.blocks.iter().for_each(|b| flatten(b, &mut blocks));
+    for (index, b) in frame.blocks.iter().enumerate() {
+        let mut parts = Vec::new();
+        flatten(b, &mut parts);
+        blocks.extend(parts.into_iter().map(|b| (index, b)));
+    }
     blocks
         .into_iter()
-        .flat_map(|b| wrap(b, max, m))
-        .map(|mut block| {
+        .flat_map(|(index, b)| wrap(b, max, m).into_iter().map(move |b| (index, b)))
+        .map(|(index, mut block)| {
             let wide = block_width(&block, m) > max;
             match &mut block {
                 Block::Text { width: Some(w), .. } if wide => *w = max as u32,
@@ -434,7 +460,12 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
                 Block::Image { .. } => IMAGE_DIP.min(max),
                 _ => line_height(&block),
             };
+            let height = match block.button() {
+                Some(_) => height.max(BUTTON_MIN_DIP),
+                None => height,
+            };
             Line {
+                index,
                 width: block_width(&block, m).min(max),
                 height,
                 block,
@@ -444,13 +475,14 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
 }
 
 /// Splits text between words when it does not fit in `max` even when small.
-/// Text with a width of its own stays on one line.
+/// Text with a width of its own and a button stay on one line.
 fn wrap(b: &Block, max: f32, m: &dyn Measure) -> Vec<Block> {
     let Block::Text {
         value,
         color,
         size,
         width: None,
+        action: None,
         ..
     } = b
     else {
@@ -503,6 +535,13 @@ fn line_height(b: &Block) -> f32 {
 pub fn lines_height(lines: &[Line]) -> f32 {
     let gaps = lines.len().saturating_sub(1) as f32 * LINE_GAP_DIP;
     lines.iter().map(|l| l.height).sum::<f32>() + gaps
+}
+
+/// Where the first of `lines` starts in a slot `height` tall: they are in the
+/// middle, above the dots of a rotating slot.
+pub fn lines_top(lines: &[Line], height: f32, rotating: bool) -> f32 {
+    let dots = if rotating { COLUMN_DOTS_DIP } else { 0.0 };
+    (height - dots - lines_height(lines)) / 2.0
 }
 
 /// A slot's height in a column: its tallest frame plus padding, and room for
@@ -591,6 +630,102 @@ fn place(slot: &Slot, x: f32, width: f32, rot: &RotationState) -> PlacedSlot {
             _ => None,
         },
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// A button of a shown frame, in DIPs from the top left of its slot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ButtonArea {
+    /// Its place in `frame.blocks`.
+    pub index: usize,
+    /// What the highlight covers.
+    pub drawn: Area,
+    /// What a click has to be in. It reaches halfway into the space around
+    /// the button, so that buttons next to each other leave none between them.
+    pub target: Area,
+}
+
+/// The buttons of a slot `width` x `height` DIPs. `column`: on a vertical
+/// taskbar, where its blocks are lines; `rotating`: it has dots below them.
+pub fn button_areas(
+    frame: &Frame,
+    width: f32,
+    height: f32,
+    rotating: bool,
+    column: bool,
+    m: &dyn Measure,
+) -> Vec<ButtonArea> {
+    if frame.blocks.iter().all(|b| b.button().is_none()) {
+        return Vec::new();
+    }
+    let mut areas = Vec::new();
+    if column {
+        let lines = lines(frame, width, m);
+        let mut y = lines_top(&lines, height, rotating);
+        for line in &lines {
+            let bottom = y + line.height;
+            if line.block.button().is_some() {
+                areas.push(ButtonArea {
+                    index: line.index,
+                    drawn: Area {
+                        left: HOVER_INSET_DIP,
+                        top: y,
+                        right: width - HOVER_INSET_DIP,
+                        bottom,
+                    },
+                    target: Area {
+                        left: 0.0,
+                        top: y - LINE_GAP_DIP / 2.0,
+                        right: width,
+                        bottom: bottom + LINE_GAP_DIP / 2.0,
+                    },
+                });
+            }
+            y = bottom + LINE_GAP_DIP;
+        }
+        return areas;
+    }
+    let end = width - SLOT_PAD_DIP;
+    let mut x = SLOT_PAD_DIP;
+    for (index, block) in frame.blocks.iter().enumerate() {
+        if x >= end {
+            break;
+        }
+        let right = x + block_width(block, m);
+        if block.button().is_some() {
+            areas.push(ButtonArea {
+                index,
+                drawn: Area {
+                    left: x,
+                    top: HOVER_INSET_DIP,
+                    right: right.min(end),
+                    bottom: height - HOVER_INSET_DIP,
+                },
+                target: Area {
+                    left: x - BLOCK_GAP_DIP / 2.0,
+                    top: 0.0,
+                    right: (right + BLOCK_GAP_DIP / 2.0).min(end),
+                    bottom: height,
+                },
+            });
+        }
+        x = right + BLOCK_GAP_DIP;
+    }
+    areas
+}
+
+/// The button, disabled or not, at `x`, `y` DIPs from the slot's top left:
+/// its place in the frame.
+pub fn button_at(areas: &[ButtonArea], x: f32, y: f32) -> Option<usize> {
+    let inside = |a: &Area| x >= a.left && x < a.right && y >= a.top && y < a.bottom;
+    areas.iter().find(|b| inside(&b.target)).map(|b| b.index)
 }
 
 fn plus_text(count: usize) -> String {
@@ -1058,6 +1193,117 @@ mod tests {
         };
         assert_eq!(size(48.0), (32.0, 32.0));
         assert_eq!(size(30.0), (26.0, 26.0));
+    }
+
+    /// `b` as a button.
+    fn button(mut b: Block) -> Block {
+        if let Block::Text { action, label, .. }
+        | Block::Icon { action, label, .. }
+        | Block::Image { action, label, .. } = &mut b
+        {
+            (*action, *label) = (Some("a".into()), Some("Do it".into()));
+        }
+        b
+    }
+
+    fn area(left: f32, top: f32, right: f32, bottom: f32) -> Area {
+        Area {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// Two icon buttons and a text.
+    fn with_two_buttons() -> Frame {
+        frame(vec![button(icon()), button(icon()), text("abc")])
+    }
+
+    #[test]
+    fn a_button_is_at_least_24_wide() {
+        assert_eq!(block_width(&icon(), &Fake), 16.0);
+        assert_eq!(block_width(&button(icon()), &Fake), 24.0);
+        assert_eq!(content_width(&button(icon()), &Fake), 16.0);
+        assert_eq!(block_width(&button(text("ab")), &Fake), 24.0);
+        assert_eq!(block_width(&button(text("abcd")), &Fake), 28.0);
+        let image = Block::Image {
+            src: None,
+            action: None,
+            label: None,
+            disabled: false,
+        };
+        assert_eq!(block_width(&button(image), &Fake), 32.0);
+    }
+
+    #[test]
+    fn buttons_next_to_each_other_leave_no_dead_space() {
+        let areas = button_areas(&with_two_buttons(), 94.0, 48.0, false, false, &Fake);
+        let want = [
+            ButtonArea {
+                index: 0,
+                drawn: area(4.0, 4.0, 28.0, 44.0),
+                target: area(2.0, 0.0, 30.0, 48.0),
+            },
+            ButtonArea {
+                index: 1,
+                drawn: area(32.0, 4.0, 56.0, 44.0),
+                target: area(30.0, 0.0, 58.0, 48.0),
+            },
+        ];
+        assert_eq!(areas, want);
+        assert_eq!(button_at(&areas, 29.9, 0.0), Some(0));
+        assert_eq!(button_at(&areas, 30.0, 47.9), Some(1));
+        assert_eq!(button_at(&areas, 1.0, 20.0), None);
+    }
+
+    #[test]
+    fn a_button_is_found_by_its_place_in_the_frame() {
+        let f = frame(vec![text("abc"), button(icon())]);
+        let areas = button_areas(&f, 100.0, 48.0, false, false, &Fake);
+        assert_eq!(button_at(&areas, 40.0, 20.0), Some(1));
+        let areas = button_areas(&f, 48.0, 60.0, false, true, &Fake);
+        assert_eq!(button_at(&areas, 24.0, 40.0), Some(1));
+    }
+
+    #[test]
+    fn the_text_beside_a_button_is_no_button() {
+        let areas = button_areas(&with_two_buttons(), 94.0, 48.0, false, false, &Fake);
+        assert_eq!(button_at(&areas, 70.0, 20.0), None);
+    }
+
+    #[test]
+    fn a_cut_off_button_keeps_its_visible_part() {
+        let areas = button_areas(&with_two_buttons(), 40.0, 48.0, false, false, &Fake);
+        assert_eq!(areas.len(), 2);
+        assert_eq!(areas[1].target, area(30.0, 0.0, 36.0, 48.0));
+        assert_eq!(areas[1].drawn, area(32.0, 4.0, 36.0, 44.0));
+        let areas = button_areas(&with_two_buttons(), 32.0, 48.0, false, false, &Fake);
+        assert_eq!(areas.len(), 1);
+    }
+
+    #[test]
+    fn buttons_in_a_column_have_their_own_lines() {
+        let f = frame(vec![button(icon()), button(icon())]);
+        let slot = single("s1", frames(vec![f.clone()]), None);
+        assert_eq!(slot_height(&slot, 48.0, &Fake), 58.0);
+        let areas = button_areas(&f, 48.0, 58.0, false, true, &Fake);
+        assert_eq!(areas[0].target, area(0.0, 3.0, 48.0, 29.0));
+        assert_eq!(areas[1].target, area(0.0, 29.0, 48.0, 55.0));
+        assert_eq!(areas[0].drawn, area(4.0, 4.0, 44.0, 28.0));
+        // The dots of a rotating slot push them up.
+        let areas = button_areas(&f, 48.0, 64.0, true, true, &Fake);
+        assert_eq!(areas[0].target, area(0.0, 3.0, 48.0, 29.0));
+    }
+
+    #[test]
+    fn a_text_button_in_a_column_stays_on_one_line() {
+        let long = "several quite longwords";
+        assert!(lines(&frame(vec![text(long)]), 48.0, &Fake).len() > 1);
+        let l = lines(&frame(vec![icon(), button(text(long))]), 48.0, &Fake);
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[1].index, l[1].width, l[1].height), (1, 44.0, 24.0));
+        assert!(l[1].block.button().is_some());
     }
 
     #[test]
