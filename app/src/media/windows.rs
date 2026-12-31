@@ -26,9 +26,10 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 
 use super::{Changes, Command, Done, Media, Session, Status, COMMAND_TIMEOUT};
-use crate::strip::covers::{Com, Covers, MAX_COVER_BYTES};
+use crate::strip::covers::{Covers, MAX_COVER_BYTES};
 
 /// How long any call to Windows or a player may take.
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -137,10 +138,12 @@ impl Media for WindowsMedia {
 }
 
 fn run(mut rx: UnboundedReceiver<Msg>, mut listener: Listener) {
-    // The session objects need no thread of their own, but COM must be there.
-    let _com = Com::start()
-        .inspect_err(|e| log::warn!("media thread: COM init failed: {e}"))
-        .ok();
+    // COM stays for the whole process. If this thread started and stopped it,
+    // it could go while other threads, or a call that is still on its way,
+    // use objects of it. SAFETY: no arguments; the cookie is not used.
+    if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+        log::warn!("media thread: cannot start COM: {e}");
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build();
