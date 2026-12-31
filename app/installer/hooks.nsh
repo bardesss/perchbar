@@ -2,51 +2,71 @@
 
 !include LogicLib.nsh
 
-; How often an update looks whether perchbar.exe is free. With 0.2 s in between
-; and the time a look takes, this is about 30 s. The restart helper
-; (app/src/update/helper.rs) waits longer. The test sets another number.
+; How often the installer looks whether perchbar.exe is free. With 0.2 s in
+; between and the time a look takes, an update waits about 30 s. The restart
+; helper (app/src/update/helper.rs) waits longer. An installer that somebody
+; started by hand waits about 10 s, because it says that Perchbar has to be
+; closed only after the wait. The test sets other numbers.
 !ifndef PERCHBAR_WAIT_LOOKS
   !define PERCHBAR_WAIT_LOOKS 100
 !endif
+!ifndef PERCHBAR_WAIT_LOOKS_BY_HAND
+  !define PERCHBAR_WAIT_LOOKS_BY_HAND 33
+!endif
 
-; Tauri closes Perchbar before it copies the new one, but a silent installer
-; ends when a process that it may not close uses perchbar.exe. While an x64
+; Tauri closes Perchbar before it copies the new one, but the installer stops
+; when a process that it may not close uses perchbar.exe. While an x64
 ; Perchbar runs on an ARM PC, the Windows service XtaCache is one, and it lets
 ; go a moment after Perchbar has ended. The updater ends Perchbar just after it
-; starts the installer, so an update waits for that. After the last look Tauri's
-; own check decides. Tested by scripts/test-update-hook.ps1.
-!macro NSIS_HOOK_PREINSTALL
+; starts the installer, and somebody can start an installer just after closing
+; Perchbar, so the installer waits for that. The uninstaller has the same check
+; and waits too: with a window, the installer runs it before an upgrade. After
+; the last look Tauri's own check decides. Tested by
+; scripts/test-update-hook.ps1.
+!macro PERCHBAR_WAIT
+  Push $0 ; result
+  Push $1 ; session of the Restart Manager
+  Push $2 ; not used, a call needs a place for it
+  Push $3 ; reasons why processes cannot be closed
+  Push $4 ; looks left
+
+  StrCpy $4 ${PERCHBAR_WAIT_LOOKS_BY_HAND}
   ${If} $UpdateMode = 1
-    Push $0 ; result
-    Push $1 ; session of the Restart Manager
-    Push $2 ; not used, a call needs a place for it
-    Push $3 ; reasons why processes cannot be closed
-    Push $4 ; number of the look
-
-    ${For} $4 1 ${PERCHBAR_WAIT_LOOKS}
-      ; A new session for each look. In an old one, a process that let go of the
-      ; file stays in the list until it ends, and XtaCache does not end.
-      System::Call 'rstrtmgr::RmStartSession(*i .r1, i 0, w .r2) i .r0'
-      ${If} $0 != 0
-        ${Break}
-      ${EndIf}
-      System::Call 'rstrtmgr::RmRegisterResources(i r1, i 1, *w s, i 0, p 0, i 0, p 0)' "$INSTDIR\${MAINBINARYNAME}.exe"
-      System::Call 'rstrtmgr::RmGetList(i r1, *i .r2, *i 0, p 0, *i .r3) i .r0'
-      System::Call 'rstrtmgr::RmEndSession(i r1)'
-      IntOp $3 $3 & 1 ; RmRebootReasonPermissionDenied
-      ${If} $0 <> 234 ; ERROR_MORE_DATA, somebody uses it
-      ${OrIf} $3 = 0
-        ${Break}
-      ${EndIf}
-      Sleep 200
-    ${Next}
-
-    Pop $4
-    Pop $3
-    Pop $2
-    Pop $1
-    Pop $0
+    StrCpy $4 ${PERCHBAR_WAIT_LOOKS}
   ${EndIf}
+
+  ${DoWhile} $4 > 0
+    ; A new session for each look. In an old one, a process that let go of the
+    ; file stays in the list until it ends, and XtaCache does not end.
+    System::Call 'rstrtmgr::RmStartSession(*i .r1, i 0, w .r2) i .r0'
+    ${If} $0 != 0
+      ${Break}
+    ${EndIf}
+    System::Call 'rstrtmgr::RmRegisterResources(i r1, i 1, *w s, i 0, p 0, i 0, p 0)' "$INSTDIR\${MAINBINARYNAME}.exe"
+    System::Call 'rstrtmgr::RmGetList(i r1, *i .r2, *i 0, p 0, *i .r3) i .r0'
+    System::Call 'rstrtmgr::RmEndSession(i r1)'
+    IntOp $3 $3 & 1 ; RmRebootReasonPermissionDenied
+    ${If} $0 <> 234 ; ERROR_MORE_DATA, somebody uses it
+    ${OrIf} $3 = 0
+      ${Break}
+    ${EndIf}
+    Sleep 200
+    IntOp $4 $4 - 1
+  ${Loop}
+
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro PERCHBAR_WAIT
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro PERCHBAR_WAIT
 !macroend
 
 ; Tauri's uninstaller deletes only Tauri's own folders, named after the bundle
