@@ -62,6 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::{PA_NOACTIVATE, WM_POINTERACTIVATE};
 use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_CLOSE};
 
+use crate::link::View;
 use crate::scheduler::SchedulerHandle;
 use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
@@ -110,14 +111,16 @@ const TOOLTIP_GAP_DIP: f32 = 4.0;
 /// One wheel notch.
 const WHEEL_DELTA: i32 = 120;
 
-/// Menu command ids. `ID_QUIT` and `ID_OPEN_SETTINGS` are also accepted as
-/// a `WM_COMMAND` posted to the control window.
+/// Menu command ids. `ID_QUIT` and those of [`settings_command`] are also
+/// accepted as a `WM_COMMAND` posted to the control window.
 const ID_REFRESH: u32 = 1;
 const ID_HIDE: u32 = 2;
 const ID_QUIT: u32 = 3;
 const ID_WIDGET_SETTINGS: u32 = 4;
 const ID_OPEN_SETTINGS: u32 = 5;
 const ID_UPDATE: u32 = 6;
+/// Not in the menu: only posted by another start.
+const ID_WHATS_NEW: u32 = 7;
 /// A WM_TIMER can fire a little early; this keeps such a tick from missing
 /// a rotation that is due.
 const ROTATE_SLACK: Duration = Duration::from_millis(100);
@@ -146,7 +149,7 @@ pub fn wake() {
 }
 
 /// See [`crate::strip::open_running_settings`].
-pub fn open_running_settings() -> bool {
+pub fn open_running_settings(view: Option<View>) -> bool {
     // SAFETY: plain window lookup and a posted message, no pointers.
     unsafe {
         let Ok(ctl) = FindWindowW(CTL_CLASS, None) else {
@@ -155,9 +158,26 @@ pub fn open_running_settings() -> bool {
         // This process was just started by the user, so it may hand the
         // foreground to the one that opens the window.
         let _ = AllowSetForegroundWindow(placement::window_pid(ctl));
-        let cmd = WPARAM(ID_OPEN_SETTINGS as usize);
+        let cmd = WPARAM(settings_command(view) as usize);
         PostMessageW(Some(ctl), WM_COMMAND, cmd, LPARAM(0)).is_ok()
     }
+}
+
+/// The command that opens the settings window at `view`.
+fn settings_command(view: Option<View>) -> u32 {
+    match view {
+        None => ID_OPEN_SETTINGS,
+        Some(View::Update) => ID_UPDATE,
+        Some(View::WhatsNew) => ID_WHATS_NEW,
+    }
+}
+
+/// What command `id` shows in the settings window. None when it is another
+/// command.
+fn settings_view(id: u32) -> Option<Option<View>> {
+    [None, Some(View::Update), Some(View::WhatsNew)]
+        .into_iter()
+        .find(|view| settings_command(*view) == id)
 }
 
 struct State {
@@ -1949,8 +1969,10 @@ unsafe extern "system" fn ctl_proc(
             }
             LRESULT(0)
         }
-        WM_COMMAND if (wparam.0 & 0xFFFF) as u32 == ID_OPEN_SETTINGS => {
-            if with_state(|s| (s.on_open_settings)(None)).is_none() {
+        WM_COMMAND if settings_view((wparam.0 & 0xFFFF) as u32).is_some() => {
+            let view = settings_view((wparam.0 & 0xFFFF) as u32).flatten();
+            let focus = view.map(|v| v.focus().to_string());
+            if with_state(|s| (s.on_open_settings)(focus)).is_none() {
                 post_to_ctl_with(WM_COMMAND, wparam);
             }
             LRESULT(0)
@@ -2894,6 +2916,16 @@ mod tests {
         let spec = context_menu_spec(None, Some("0.5.0"));
         rig.state.on_menu(ID_UPDATE, &spec);
         assert_eq!(focus.try_recv().unwrap().as_deref(), Some("@update"));
+    }
+
+    #[test]
+    fn another_start_names_what_the_settings_show() {
+        for view in [None, Some(View::Update), Some(View::WhatsNew)] {
+            assert_eq!(settings_view(settings_command(view)), Some(view));
+        }
+        for id in [0, ID_REFRESH, ID_HIDE, ID_QUIT, ID_WIDGET_SETTINGS, 99] {
+            assert_eq!(settings_view(id), None, "{id}");
+        }
     }
 
     #[test]
