@@ -122,6 +122,9 @@ impl ReqwestClient {
     }
 }
 
+/// How hyper-util ends its error when it cannot connect to a SOCKS proxy.
+const NO_SOCKS_CONNECTION: &str = "failed to create underlying connection";
+
 /// Offline only when no connection was made at all: the name lookup or the
 /// TCP connection failed with an error from Windows. `is_connect` alone is too
 /// wide, because it includes a TLS handshake that a server broke off. With a
@@ -129,12 +132,14 @@ impl ReqwestClient {
 fn send_error(e: &reqwest::Error, proxies: Option<&Proxies>) -> HttpError {
     use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
     let redirected = REDIRECTED.try_with(Cell::get).unwrap_or(true);
-    let causes = std::iter::successors(std::error::Error::source(e), |e| e.source());
-    let no_connection = causes
-        .filter_map(|e| e.downcast_ref::<std::io::Error>())
-        .any(|e| {
+    let mut causes = std::iter::successors(std::error::Error::source(e), |e| e.source());
+    let no_connection = causes.any(|e| match e.downcast_ref::<std::io::Error>() {
+        Some(e) => {
             e.raw_os_error().is_some() && !matches!(e.kind(), ConnectionAborted | ConnectionReset)
-        });
+        }
+        // For a SOCKS proxy hyper-util does not pass on the error from Windows.
+        None => e.to_string().ends_with(NO_SOCKS_CONNECTION),
+    });
     let through_proxy = e.is_connect()
         && e.url()
             .zip(proxies)
@@ -405,7 +410,7 @@ mod tests {
     use super::super::RunContext;
     use super::*;
     use crate::display::Block;
-    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then};
+    use crate::proxy::testing::{closed_port, TestProxy, TestSite, Then, KINDS};
     use crate::proxy::Settings;
 
     /// Serves one canned raw HTTP response to each of `n` connections.
@@ -547,33 +552,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_proxy_cannot_pose_as_the_website() {
-        // A certificate nobody trusts, and one for another website.
-        let site = TestSite::start(&["api.example.com"], HI).await;
-        let proxy = TestProxy::start(Then::Join(site.addr)).await;
-        let untrusting = ReqwestClient::build(Some(proxy.proxies()), |c| c);
-        let trusting = trusting(&site, proxy.proxies());
-        for (client, url) in [
-            (untrusting, "https://api.example.com/"),
-            (trusting, "https://other.example.com/"),
+    async fn a_socks_proxy_gets_only_the_host_name() {
+        for (kind, sent) in [
+            (
+                "socks=",
+                r"\x04\x01\x01\xbb\x00\x00\x00\xff\x00api.example.com\x00",
+            ),
+            (
+                "socks5://",
+                r"\x05\x01\x00\x05\x01\x00\x03\x0fapi.example.com\x01\xbb",
+            ),
         ] {
-            let err = client.send(get(url, &[])).await.unwrap_err();
-            assert!(err.to_string().contains("certificate"), "{err}");
-            assert!(matches!(err, HttpError::Other(_)), "{err:?}");
+            let site = TestSite::start(&["api.example.com"], HI).await;
+            let proxy = TestProxy::start(Then::Join(site.addr)).await;
+            let client = trusting(&site, proxy.proxies_as(kind));
+            let mut req = get("https://api.example.com/path?q=1", &["api.example.com"]);
+            req.headers = vec![("X-Api-Key".into(), "s3cret".into())];
+            let resp = client.send(req).await.unwrap();
+            assert_eq!((resp.status, resp.body.as_str()), (200, "hi"));
+            let heads = proxy.heads.lock().unwrap().clone();
+            assert_eq!(heads.len(), 1);
+            assert_eq!(heads[0].lines().nth(1), Some(sent));
+            // 22 is the start of a TLS handshake.
+            assert_eq!(*proxy.first_bytes.lock().unwrap(), [22]);
         }
-        assert_eq!(proxy.asked().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn without_a_proxy_a_request_goes_direct() {
+        let site = TestSite::start(&["api.example.com"], HI).await;
+        let cert = reqwest::Certificate::from_der(&site.cert).unwrap();
+        let client = ReqwestClient::build(Some(Proxies::reading(|| None)), |c| {
+            c.add_root_certificate(cert)
+                .resolve("api.example.com", site.addr)
+        });
+        let url = format!("https://api.example.com:{}/", site.addr.port());
+        let resp = client.send(get(&url, &["api.example.com"])).await.unwrap();
+        assert_eq!(resp.body, "hi");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_cannot_pose_as_the_website() {
+        for (kind, _) in KINDS {
+            // A certificate nobody trusts, and one for another website.
+            let site = TestSite::start(&["api.example.com"], HI).await;
+            let proxy = TestProxy::start(Then::Join(site.addr)).await;
+            let untrusting = ReqwestClient::build(Some(proxy.proxies_as(kind)), |c| c);
+            let trusting = trusting(&site, proxy.proxies_as(kind));
+            for (client, url) in [
+                (untrusting, "https://api.example.com/"),
+                (trusting, "https://other.example.com/"),
+            ] {
+                let err = client.send(get(url, &[])).await.unwrap_err();
+                assert!(err.to_string().contains("certificate"), "{err}");
+                assert!(matches!(err, HttpError::Other(_)), "{err:?}");
+            }
+            assert_eq!(proxy.asked().len(), 2, "{kind}");
+        }
     }
 
     #[tokio::test]
     async fn redirects_are_checked_behind_a_proxy() {
         let to = "HTTP/1.1 302 Found\r\nLocation: https://evil.com/x\r\nContent-Length: 0\r\n\r\n";
-        let site = TestSite::start(&["api.example.com", "evil.com"], to).await;
-        let proxy = TestProxy::start(Then::Join(site.addr)).await;
-        let client = trusting(&site, proxy.proxies());
-        let req = get("https://api.example.com/", &["api.example.com"]);
-        let err = client.send(req).await.unwrap_err();
-        assert!(err.to_string().contains("redirect blocked"), "{err}");
-        assert_eq!(proxy.asked(), ["CONNECT api.example.com:443 HTTP/1.1"]);
+        for (kind, line) in KINDS {
+            let site = TestSite::start(&["api.example.com", "evil.com"], to).await;
+            let proxy = TestProxy::start(Then::Join(site.addr)).await;
+            let client = trusting(&site, proxy.proxies_as(kind));
+            let req = get("https://api.example.com/", &["api.example.com"]);
+            let err = client.send(req).await.unwrap_err();
+            assert!(err.to_string().contains("redirect blocked"), "{err}");
+            assert_eq!(proxy.asked(), [line("api.example.com")]);
+        }
     }
 
     #[tokio::test]
@@ -581,26 +630,51 @@ mod tests {
         let to =
             "HTTP/1.1 302 Found\r\nLocation: https://b.example.com/\r\nContent-Length: 0\r\n\r\n";
         let hosts = ["a.example.com", "b.example.com"];
-        let site = TestSite::start(&hosts, to).await;
-        let proxy = TestProxy::start(Then::Join(site.addr)).await;
-        let client = trusting(&site, proxy.proxies());
-        // It redirects for ever, until Perchbar stops.
-        let _ = client.send(get("https://a.example.com/", &hosts)).await;
-        let asked = proxy.asked();
-        assert_eq!(asked[0], "CONNECT a.example.com:443 HTTP/1.1");
-        assert_eq!(asked[1], "CONNECT b.example.com:443 HTTP/1.1");
+        for (kind, line) in KINDS {
+            let site = TestSite::start(&hosts, to).await;
+            let proxy = TestProxy::start(Then::Join(site.addr)).await;
+            let client = trusting(&site, proxy.proxies_as(kind));
+            // It redirects for ever, until Perchbar stops.
+            let _ = client.send(get("https://a.example.com/", &hosts)).await;
+            assert_eq!(proxy.asked()[..2], hosts.map(line));
+        }
     }
 
     #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_offline() {
-        let proxies = Proxies::fixed(&closed_port().await.to_string(), "");
-        let client = ReqwestClient::build(Some(proxies), |c| c);
-        let req = get("https://api.example.com/", &["api.example.com"]);
-        let err = client.send(req).await.unwrap_err();
-        assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
-        let text = err.to_string();
-        assert!(text.contains("the proxy set in Windows"), "{text}");
-        assert!(!text.contains("127.0.0.1"), "not for the widget: {text}");
+        for (kind, _) in KINDS {
+            let servers = format!("{kind}{}", closed_port().await);
+            let client = ReqwestClient::build(Some(Proxies::fixed(&servers, "")), |c| c);
+            let req = get("https://api.example.com/", &["api.example.com"]);
+            let err = client.send(req).await.unwrap_err();
+            assert!(matches!(err, HttpError::Offline(_)), "{err:?}");
+            let text = err.to_string();
+            assert!(
+                text.contains("cannot reach the proxy set in Windows"),
+                "{text}"
+            );
+            assert!(!text.contains("127.0.0.1"), "not for the widget: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socks_proxy_that_refuses_is_not_offline() {
+        for (kind, answer) in [
+            ("socks=", "\0\x5b\0\0\0\0\0\0"),
+            ("socks5://", "\x05\x05\0\x01\0\0\0\0\0\0"),
+            // It hangs up without an answer.
+            ("socks=", ""),
+            ("socks5://", ""),
+        ] {
+            let proxy = TestProxy::start(Then::Say(answer)).await;
+            let client = ReqwestClient::build(Some(proxy.proxies_as(kind)), |c| c);
+            let req = get("https://api.example.com/", &["api.example.com"]);
+            let err = client.send(req).await.unwrap_err();
+            assert!(matches!(err, HttpError::Other(_)), "{err:?}");
+            let text = err.to_string();
+            assert!(text.contains("through the proxy set in Windows"), "{text}");
+            assert!(!text.contains("127.0.0.1"), "not for the widget: {text}");
+        }
     }
 
     #[tokio::test]
@@ -666,23 +740,27 @@ mod tests {
     async fn a_widget_works_through_a_proxy() {
         let answer =
             "HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"data\":{\"amount\":\"67120.41\"}}";
-        let site = TestSite::start(&["api.coinbase.com"], answer).await;
-        let proxy = TestProxy::start(Then::Join(site.addr)).await;
-        let blocks = bitcoin_price(trusting(&site, proxy.proxies())).await;
-        let price = |b: &Block| matches!(b, Block::Text { value, .. } if value == "$67,120");
-        assert!(blocks.iter().any(price), "{blocks:?}");
-        assert_eq!(proxy.asked(), ["CONNECT api.coinbase.com:443 HTTP/1.1"]);
+        for (kind, line) in KINDS {
+            let site = TestSite::start(&["api.coinbase.com"], answer).await;
+            let proxy = TestProxy::start(Then::Join(site.addr)).await;
+            let blocks = bitcoin_price(trusting(&site, proxy.proxies_as(kind))).await;
+            let price = |b: &Block| matches!(b, Block::Text { value, .. } if value == "$67,120");
+            assert!(blocks.iter().any(price), "{blocks:?}");
+            assert_eq!(proxy.asked(), [line("api.coinbase.com")]);
+        }
     }
 
     /// The same with the real Coinbase.
     #[tokio::test]
     #[ignore = "uses the network"]
     async fn a_widget_reaches_its_service_through_a_proxy() {
-        let proxy = TestProxy::start(Then::JoinAsked).await;
-        let client = ReqwestClient::build(Some(proxy.proxies()), |c| c);
-        let blocks = bitcoin_price(client).await;
-        assert!(blocks.len() >= 2, "{blocks:?}");
-        assert_eq!(proxy.asked(), ["CONNECT api.coinbase.com:443 HTTP/1.1"]);
+        for (kind, line) in KINDS {
+            let proxy = TestProxy::start(Then::JoinAsked).await;
+            let client = ReqwestClient::build(Some(proxy.proxies_as(kind)), |c| c);
+            let blocks = bitcoin_price(client).await;
+            assert!(blocks.len() >= 2, "{blocks:?}");
+            assert_eq!(proxy.asked(), [line("api.coinbase.com")]);
+        }
     }
 
     #[test]

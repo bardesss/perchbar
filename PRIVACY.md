@@ -32,7 +32,8 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 If you set a proxy by hand in the settings of Windows, Perchbar uses it for widgets and for updates. Whoever runs that proxy, for example your employer, can see:
 
 - which hosts Perchbar contacts and when, such as `github.com` or `api.coinbase.com`, and how much data goes back and forth
-- your IP address, and the name and version of the part that asks: Perchbar, or `tauri-plugin-updater` for updates
+- your IP address
+- the name and version of the part that asks: Perchbar, or `tauri-plugin-updater` for updates. A SOCKS proxy does not get these.
 
 The connection to the website stays encrypted, so the proxy cannot see which page is asked for, your API keys or the answer. This is different on a PC where the owner of the proxy has installed a certificate to look into encrypted connections, as some companies do. The website sees the IP address of the proxy instead of yours.
 
