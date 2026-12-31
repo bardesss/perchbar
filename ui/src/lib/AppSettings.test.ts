@@ -554,7 +554,7 @@ const button = (name: string) => screen.getByRole("button", { name });
 
 /** The controls of the section, by name, in page order. */
 const controlNames = () =>
-  [...screen.getByRole("region", { name: "Perchbar" }).querySelectorAll("input, select, button")].map(
+  [...screen.getByRole("region", { name: "Settings" }).querySelectorAll("input, select, button")].map(
     (el) => ((el as HTMLInputElement).labels?.[0] ?? el).textContent?.trim(),
   );
 
@@ -601,7 +601,7 @@ test("an error of Start with Windows stays with its switch, apart from the botto
   const { user, autostart, side } = await mount(refuse("No luck"));
   await user.click(autostart);
   const alert = await screen.findByRole("alert");
-  expect(screen.getByRole("group", { name: "Taskbar" }).contains(alert)).toBe(true);
+  expect(screen.getByRole("group", { name: "General" }).contains(alert)).toBe(true);
   expect(inOrder(autostart, alert, side)).toBe(true);
 });
 
@@ -625,7 +625,7 @@ test.each([
 test("the settings are in groups, named where the section's name is not enough", async () => {
   await mount();
   const group = (name: string) => screen.getByRole("group", { name });
-  expect(group("Taskbar").contains(screen.getByLabelText("Extra space at the edge"))).toBe(true);
+  expect(group("General").contains(screen.getByLabelText("Extra space at the edge"))).toBe(true);
   expect(group("Updates").contains(screen.getByText("Version 1.2.3"))).toBe(true);
   expect(group("Updates").contains(automatic())).toBe(true);
   // The card with the two buttons has no name of its own: the section's is enough.
@@ -634,7 +634,7 @@ test("the settings are in groups, named where the section's name is not enough",
 
 test("every button has the same style, and only installing stands out", async () => {
   await mount(undefined, { update: AVAILABLE });
-  const buttons = [...screen.getByRole("region", { name: "Perchbar" }).querySelectorAll("button")];
+  const buttons = [...screen.getByRole("region", { name: "Settings" }).querySelectorAll("button")];
   expect(buttons.filter((b) => !b.classList.contains("btn"))).toEqual([]);
   expect(buttons.filter((b) => b.classList.contains("subtle"))).toEqual([]);
   expect(buttons.filter((b) => b.classList.contains("accent"))).toEqual([button("Install")]);

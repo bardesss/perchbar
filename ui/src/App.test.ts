@@ -67,10 +67,15 @@ async function mount(view: () => StateView | Promise<StateView>) {
   await waitFor(() => expect(ready).toBe(true));
 }
 
+const gear = () => screen.getByRole("button", { name: /^Settings/ });
+const startSwitch = () => screen.queryByRole("switch", { name: "Start with Windows" });
+
 const checkButton = () => screen.findByRole<HTMLButtonElement>("button", { name: "Check for updates" });
 
 test("a request for the update scrolls to it and focuses its first button", async () => {
   await mount(() => state(AVAILABLE));
+  const user = userEvent.setup();
+  await user.click(gear());
   const button = await checkButton();
   expect(document.activeElement).not.toBe(button);
   await emit(FOCUS, "@update");
@@ -91,8 +96,8 @@ test("a request for the update waits for the state", async () => {
 test("a request for the update during a check focuses the button after it", async () => {
   let update: UpdateView = { ...AVAILABLE, phase: "checking" };
   await mount(() => state(update));
-  const button = await checkButton();
   await emit(FOCUS, "@update");
+  const button = await checkButton();
   await waitFor(() => expect(scrolled).toHaveBeenCalled());
   expect(document.activeElement).toBe(document.body);
   update = AVAILABLE;
@@ -100,13 +105,37 @@ test("a request for the update during a check focuses the button after it", asyn
   await waitFor(() => expect(document.activeElement).toBe(button));
 });
 
-test("a request for the update does nothing in the Store version", async () => {
+test("a request for the update opens only the settings in the Store version", async () => {
   await mount(() => state(null));
-  await screen.findByRole("switch", { name: "Start with Windows" });
   await emit(FOCUS, "@update");
+  await waitFor(() => expect(startSwitch()).toBeTruthy());
   await new Promise((done) => setTimeout(done));
   expect(scrolled).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(document.body);
+});
+
+test("the gear opens the settings", async () => {
+  await mount(() => state(AVAILABLE));
+  const user = userEvent.setup();
+  expect(startSwitch()).toBeNull();
+  expect(gear().getAttribute("aria-current")).toBeNull();
+  await user.click(gear());
+  expect(startSwitch()).toBeTruthy();
+  expect(gear().getAttribute("aria-current")).toBe("true");
+});
+
+test("the gear says when there is a new version", async () => {
+  let update: UpdateView = { ...AVAILABLE, phase: "idle", version: null };
+  await mount(() => state(update));
+  await screen.findByRole("button", { name: "Settings" });
+  update = AVAILABLE;
+  await emit("perchbar://state-changed");
+  await screen.findByRole("button", { name: "Settings, new version available" });
+});
+
+test("with nothing on the taskbar the page says where to start", async () => {
+  await mount(() => state(AVAILABLE));
+  await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
 });
 
 const nothing = { network: [] };
@@ -149,6 +178,7 @@ async function openNews(ids: string[] = ["a", "b"]) {
   const saved = { view: withWidgets(ids, { ...AVAILABLE, phase: "idle", version: null }) };
   await mount(() => saved.view);
   const user = userEvent.setup();
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
   expect(title()).toBeTruthy();
   return { user, saved };
@@ -158,9 +188,10 @@ test("What's new opens in place of the widget and closes for one", async () => {
   await mount(() => withWidgets(["a", "b"]));
   const user = userEvent.setup();
   await waitFor(() => expect(current()).toContain("Clock"));
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
   expect(document.activeElement).toBe(title());
-  expect(current()).toBeUndefined();
+  expect(current()).toBe("Settings");
   // The one that was selected before.
   await user.click(await row(/^Clock(?! 2)/));
   expect(title()).toBeNull();
@@ -170,7 +201,7 @@ test("What's new opens in place of the widget and closes for one", async () => {
 
 test("What's new works without widgets", async () => {
   await openNews([]);
-  expect(screen.getByRole("main").textContent).not.toContain("Nothing on your taskbar yet.");
+  expect(screen.getByRole("main").textContent).not.toContain("Switch on a widget");
 });
 
 test("a request opens What's new, also before the state is there", async () => {
@@ -215,7 +246,7 @@ test("What's new stays open when the selected widget goes", async () => {
 
 test("a version found while What's new is open appears in it", async () => {
   const { saved } = await openNews();
-  const button = await row(/^What's new$/);
+  const button = gear();
   button.focus();
   const notes = "## [0.5.0] - 2027-01-02\n\n### Added\n\n- Brand new.\n";
   saved.view = withWidgets(["a", "b"], { ...AVAILABLE, notes });
@@ -240,8 +271,9 @@ test("What's new that comes back after a failed read leaves the focus alone", as
     return withWidgets(["a"]);
   });
   const user = userEvent.setup();
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
-  const field = screen.getByLabelText("Extra space at the edge");
+  const field = gear();
   field.focus();
   fail = true;
   await emit("perchbar://state-changed");
@@ -255,8 +287,45 @@ test("What's new that comes back after a failed read leaves the focus alone", as
 test("What's new gets the focus each time it is opened", async () => {
   const { user } = await openNews();
   await user.click(await row(/^Clock 2/));
+  await user.click(gear());
   await user.click(await row(/^What's new$/));
   expect(document.activeElement).toBe(title());
-  await user.click(await row(/^What's new$/));
-  expect(document.activeElement).toBe(title());
+  gear().focus();
+  await emit(FOCUS, "@whats-new");
+  await waitFor(() => expect(document.activeElement).toBe(title()));
+});
+
+test("Back goes from What's new to its button in the settings", async () => {
+  const { user } = await openNews();
+  await user.click(await row(/^Back$/));
+  expect(title()).toBeNull();
+  expect(startSwitch()).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "What's new" })));
+});
+
+test("a request for the update opens the settings at the update", async () => {
+  await mount(() => withWidgets(["a"], AVAILABLE));
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  await emit(FOCUS, "@update");
+  const button = await checkButton();
+  await waitFor(() => expect(document.activeElement).toBe(button));
+  expect(editor("Clock")).toBeNull();
+});
+
+test("a failed read keeps what is typed in the settings", async () => {
+  let fail = false;
+  await mount(() => {
+    if (fail) throw { message: "No state" };
+    return withWidgets(["a"]);
+  });
+  const user = userEvent.setup();
+  await user.click(gear());
+  const field = screen.getByLabelText<HTMLInputElement>("Extra space at the edge");
+  await user.clear(field);
+  await user.type(field, "24");
+  fail = true;
+  await emit("perchbar://state-changed");
+  await screen.findByText("No state");
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("24");
 });

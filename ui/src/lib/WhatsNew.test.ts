@@ -7,7 +7,7 @@ import WhatsNew from "./WhatsNew.svelte";
 const NOTES = "## [99.0.0] - 2099-01-02\n\n### Added\n\n- <img src=x> and [a link](https://x.test), **bold**, `code`.\n";
 
 const show = (found: string | null, notes: string | null) =>
-  render(WhatsNew, { version: conf.version, found, notes, takeFocus: () => true });
+  render(WhatsNew, { version: conf.version, found, notes, takeFocus: () => true, onback: () => {} });
 
 const versions = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
 

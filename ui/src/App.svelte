@@ -15,6 +15,7 @@
   import GroupEditor from "./lib/GroupEditor.svelte";
   import { instanceLabels } from "./lib/form";
   import { latestRefresher } from "./lib/latest";
+  import type { Page } from "./lib/page";
   import { keyedSavers } from "./lib/saving";
   import WidgetEditor from "./lib/WidgetEditor.svelte";
   import WidgetList from "./lib/WidgetList.svelte";
@@ -23,15 +24,12 @@
   let view: StateView | null = $state(null);
   let loadError: string | null = $state(null);
   let notice: string | null = $state(null);
-  /** The instance or group shown in the main pane. */
-  let selectedId: string | null = $state(null);
+  /** Null until there is something to show. */
+  let page: Page | null = $state(null);
   /** Goes up on every state change; open logs refetch on it. */
   let changes = $state(0);
   let adding = $state(false);
-  /**
-   * Whether What's new takes the place of the selected widget. Counts up each
-   * time it is asked for, so it then starts at the top again.
-   */
+  /** Counts up each time What's new is asked for, so it starts at the top again. */
   let news = $state(0);
   /** What's new takes the focus when asked for, not after a failed read. */
   let focusNews = false;
@@ -39,9 +37,12 @@
 
   // What takes the place of something else starts at its top.
   $effect(() => {
-    void [selectedId, news];
+    void [page, news];
     if (main) main.scrollTop = 0;
   });
+
+  /** What's new belongs to the settings. */
+  const inSettings = $derived(page?.kind === "settings" || page?.kind === "news");
 
   /** Instance ids in strip order, group members in place of their group. */
   const stripInstances = $derived.by(() => {
@@ -53,9 +54,10 @@
   });
   // Numbered in the order they were added, so names stay put on reorder.
   const labels = $derived(view ? instanceLabels(view.instances, view.widgets) : {});
-  const selected = $derived(view?.instances.find((i) => i.id === selectedId));
+  const itemId = $derived(page?.kind === "item" ? page.id : null);
+  const selected = $derived(view?.instances.find((i) => i.id === itemId));
   const selectedWidget = $derived(view?.widgets.find((w) => w.id === selected?.widget));
-  const selectedGroup = $derived(view?.groups.find((g) => g.id === selectedId));
+  const selectedGroup = $derived(view?.groups.find((g) => g.id === itemId));
 
   /** A focus request for an instance the state does not have yet. */
   let wantedId: string | null = null;
@@ -69,7 +71,7 @@
     (next) => {
       view = next;
       loadError = null;
-      reconcileSelection();
+      reconcilePage();
     },
     (e) => (loadError = (e as CommandError).message),
   );
@@ -79,31 +81,46 @@
   let list: WidgetList | undefined = $state();
   let settings: AppSettings | undefined = $state();
 
-  function reconcileSelection() {
+  /** Whether what the page is about is still there. */
+  function pageStands(v: StateView): boolean {
+    if (page?.kind !== "item") return page !== null;
+    const { id } = page;
+    return v.instances.some((i) => i.id === id) || v.groups.some((g) => g.id === id);
+  }
+
+  function reconcilePage() {
     if (!view) return;
-    const has = (id: string | null) => id !== null && view!.instances.some((i) => i.id === id);
-    const isGroup = (id: string | null) => id !== null && view!.groups.some((g) => g.id === id);
-    if (wantedId && has(wantedId)) {
-      selectedId = wantedId;
+    if (wantedId && view.instances.some((i) => i.id === wantedId)) {
+      page = { kind: "item", id: wantedId };
       wantedId = null;
-    } else if (!has(selectedId) && !isGroup(selectedId)) {
-      selectedId = stripInstances[0] ?? null;
+    } else if (!pageStands(view)) {
+      const first = stripInstances[0];
+      page = first ? { kind: "item", id: first } : null;
     }
+  }
+
+  function open(next: Page) {
+    page = next;
+    wantedId = null;
+    notice = null;
   }
 
   function showNews() {
     news++;
     focusNews = true;
-    notice = null;
+    open({ kind: "news" });
   }
 
-  function select(id: string) {
-    selectedId = id;
-    news = 0;
-    notice = null;
+  const select = (id: string) => open({ kind: "item", id });
+
+  async function backToSettings() {
+    open({ kind: "settings" });
+    await tick();
+    settings?.focusWhatsNew();
   }
 
   async function showUpdate() {
+    open({ kind: "settings" });
     // The page may still be loading, or not know about the update yet.
     await refresh();
     await tick();
@@ -115,7 +132,6 @@
       showNews();
       return;
     }
-    news = 0;
     if (id === FOCUS_UPDATE) {
       void showUpdate();
     } else if (view?.instances.some((i) => i.id === id)) {
@@ -163,7 +179,7 @@
           {view}
           {forGroup}
           {labels}
-          selectedId={news ? null : selectedId}
+          selectedId={itemId}
           onselect={select}
           onchanged={refresh}
           onerror={(m) => (notice = m)}
@@ -176,7 +192,34 @@
         Add widget
       </button>
     </div>
-    {#if view}
+    <div class="bottom">
+      <button
+        type="button"
+        class="gear"
+        class:selected={inSettings}
+        aria-current={inSettings ? "true" : undefined}
+        aria-label={view?.update?.version ? "Settings, new version available" : undefined}
+        onclick={() => open({ kind: "settings" })}
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="2" />
+          <path
+            d="M6.9 1.8h2.2l.4 1.7 1.2.7 1.7-.5 1.1 1.9-1.3 1.2v1.4l1.3 1.2-1.1 1.9-1.7-.5-1.2.7-.4 1.7H6.9l-.4-1.7-1.2-.7-1.7.5-1.1-1.9 1.3-1.2V6.8L2.5 5.6l1.1-1.9 1.7.5 1.2-.7z"
+          />
+        </svg>
+        <span>Settings</span>
+        {#if view?.update?.version}<span class="dot" aria-hidden="true"></span>{/if}
+      </button>
+    </div>
+  </aside>
+
+  <main bind:this={main}>
+    {#if notice}<p class="notice field-error" role="alert">{notice}</p>{/if}
+    {#if loadError}<p class="notice field-error" role="alert">{loadError}</p>{/if}
+    <!-- After a failed read the page stays, with what is typed in it. -->
+    {#if !view}
+      {#if !loadError}<p class="muted">Loading</p>{/if}
+    {:else if page?.kind === "settings"}
       <AppSettings
         bind:this={settings}
         autostart={view.autostart}
@@ -190,16 +233,7 @@
         onchanged={refresh}
         onwhatsnew={showNews}
       />
-    {/if}
-  </aside>
-
-  <main bind:this={main}>
-    {#if notice}<p class="notice field-error" role="alert">{notice}</p>{/if}
-    {#if loadError}
-      <p class="field-error" role="alert">{loadError}</p>
-    {:else if !view}
-      <p class="muted">Loading</p>
-    {:else if news}
+    {:else if page?.kind === "news"}
       {#key news}
         <WhatsNew
           version={view.version}
@@ -210,6 +244,7 @@
             focusNews = false;
             return asked;
           }}
+          onback={backToSettings}
         />
       {/key}
     {:else if selectedGroup}
@@ -234,14 +269,11 @@
           label={labels[selected.id] ?? selected.widget}
           {changes}
           onchanged={refresh}
-          onremoved={() => (selectedId = null)}
+          onremoved={() => (page = null)}
         />
       {/key}
     {:else}
-      <div class="empty">
-        <p>Nothing on your taskbar yet.</p>
-        <button type="button" class="btn accent" onclick={() => (adding = true)}>Add widget</button>
-      </div>
+      <p class="muted">Switch on a widget on the left to put it on your taskbar.</p>
     {/if}
   </main>
 </div>
@@ -255,7 +287,6 @@
     onclose={() => (adding = false)}
     onadded={(id) => {
       adding = false;
-      news = 0;
       wantedId = id;
       void refresh();
     }}
@@ -272,11 +303,8 @@
   aside {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    /*
-     * The list keeps room for two whole widgets, and for one when the window is
-     * low in CSS pixels (large Windows text), so the settings keep room too.
-     */
-    grid-template-rows: auto minmax(clamp(56px, 23vh, 116px), 1fr) auto minmax(0, auto);
+    /* Only the list scrolls. */
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
     min-height: 0;
   }
 
@@ -291,7 +319,7 @@
   .list {
     min-height: 0;
     overflow: auto;
-    /* Like the settings below: the same edges, scrollbar or not. */
+    /* The same edges, scrollbar or not. */
     padding: 0 1px 0 12px;
     scrollbar-width: thin;
     scrollbar-gutter: stable;
@@ -301,13 +329,75 @@
     padding: 8px 12px 12px;
   }
 
+  .bottom {
+    padding: 8px 12px;
+    border-top: 1px solid var(--divider);
+  }
+
+  .gear {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 12px;
+    border: none;
+    border-radius: var(--radius);
+    background: transparent;
+    text-align: left;
+    cursor: default;
+  }
+
+  .gear:hover {
+    background: var(--subtle-hover);
+  }
+
+  .gear.selected {
+    background: var(--selected);
+  }
+
+  /* Windows 11 selection pill, as in the lists. */
+  .gear.selected::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 3px;
+    height: 16px;
+    margin-top: -8px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  .gear svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.2;
+    stroke-linejoin: round;
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    margin-left: auto;
+    border-radius: 50%;
+    background: var(--accent);
+    /* Also there in a high contrast theme, which drops backgrounds. */
+    forced-color-adjust: none;
+  }
+
   @media (max-height: 360px) {
     h1 {
       padding-block: 8px 4px;
     }
 
-    .add {
-      padding-block: 4px 8px;
+    .add,
+    .bottom {
+      padding-block: 4px;
     }
   }
 
@@ -323,15 +413,5 @@
 
   .notice {
     margin: 0 0 12px;
-  }
-
-  .empty {
-    display: grid;
-    justify-items: start;
-    gap: 12px;
-  }
-
-  .empty p {
-    margin: 0;
   }
 </style>

@@ -160,7 +160,7 @@
         {#if line.progress}<span class="muted">{line.progress}</span>{/if}
       </div>
     </div>
-    <button type="button" class="btn news-button" onclick={onwhatsnew}>What's new</button>
+    <button type="button" class="btn news-button" data-whats-new onclick={onwhatsnew}>What's new</button>
   </div>
   <div
     class="buttons"
