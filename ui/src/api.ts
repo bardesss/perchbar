@@ -50,6 +50,8 @@ export interface WidgetView {
    * which is not used.
    */
   bundled: string | null;
+  /** What is there once it is removed. */
+  afterRemove: AfterRemove | null;
 }
 
 /** What inspect_folder found in a folder. All text comes from the folder. */
@@ -70,10 +72,19 @@ export interface FolderReport {
   errors: string[];
 }
 
-/** The missing widget an install would replace. */
+/** What has the id of a local widget once that one is removed. */
+export interface AfterRemove {
+  name: string;
+  /** The one of Perchbar. Else a folder in its widgets folder. */
+  bundled: boolean;
+}
+
+/** The widget an install would replace: a missing one, or one of Perchbar. */
 export interface ReplacedView {
   /** Its old folder, or null when it was not a local widget. */
   folder: string | null;
+  /** The name of the widget of Perchbar whose place it takes, if it does. */
+  bundled: string | null;
   instances: number;
   /** Whether any of its instances has a saved secret. */
   secrets: boolean;
@@ -111,6 +122,8 @@ export interface MissingLocalView {
   folder: string;
   /** See WidgetView. */
   bundled: string | null;
+  /** What is there once it is removed. */
+  afterRemove: AfterRemove | null;
 }
 
 /** The end of the taskbar the strip sits at. */

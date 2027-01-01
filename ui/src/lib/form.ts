@@ -2,7 +2,7 @@
 // mistakes show while typing; the core still checks everything and its
 // answer wins.
 
-import type { CommandError, InstanceView, SettingField, SettingKind, WidgetView } from "../api";
+import type { AfterRemove, CommandError, InstanceView, SettingField, SettingKind, WidgetView } from "../api";
 
 /** Longest `text` value, in characters (validate.rs TEXT_MAX_CHARS). */
 export const TEXT_MAX_CHARS = 2000;
@@ -249,11 +249,14 @@ export function instanceLabels(
 }
 
 /**
- * The question before a local widget goes. `bundled` is the widget of Perchbar
- * with the same id, which can be used from then on.
+ * The question before a local widget goes. `next` is what has its id from
+ * then on: a widget of Perchbar, or a folder in its widgets folder.
  */
-export function removeQuestion(what: string, bundled: string | null | undefined): string {
-  const back = bundled ? ` ${bundled} of Perchbar is then under Available widgets.` : "";
+export function removeQuestion(what: string, next: AfterRemove | null | undefined): string {
+  let back = "";
+  if (next?.bundled) back = ` ${next.name} of Perchbar is then under Available widgets.`;
+  else if (next)
+    back = ` ${next.name} in the widgets folder is then under Available widgets. To remove that one too, delete its folder.`;
   return `Remove ${what}? The folder stays.${back}`;
 }
 

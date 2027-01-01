@@ -74,6 +74,8 @@ struct SaverState {
     /// The newest snapshot not yet written.
     latest: Option<Instances>,
     writing: bool,
+    /// The last write failed, so the file is behind.
+    failed: bool,
     closed: bool,
 }
 
@@ -120,11 +122,13 @@ impl Saver {
                     if let Some(snapshot) = s.latest.take() {
                         s.writing = true;
                         drop(s);
-                        if let Err(e) = writer(&path, &snapshot) {
+                        let written = writer(&path, &snapshot);
+                        if let Err(e) = &written {
                             log::warn!("cannot save instances: {e}");
                         }
                         s = lock.lock().unwrap_or_else(|p| p.into_inner());
                         s.writing = false;
+                        s.failed = written.is_err();
                         cv.notify_all();
                     } else if s.closed {
                         return;
@@ -147,19 +151,27 @@ impl Saver {
     /// Queues a snapshot. Never blocks on the disk, except in the fallback
     /// mode where there is no saver thread.
     fn submit(&self, snapshot: Instances) {
+        let (lock, cv) = &*self.state;
         if let Some((path, writer)) = &self.fallback {
-            if let Err(e) = writer(path, &snapshot) {
+            let written = writer(path, &snapshot);
+            if let Err(e) = &written {
                 log::warn!("cannot save instances: {e}");
             }
+            lock.lock().unwrap_or_else(|p| p.into_inner()).failed = written.is_err();
             return;
         }
-        let (lock, cv) = &*self.state;
         lock.lock().unwrap_or_else(|p| p.into_inner()).latest = Some(snapshot);
         cv.notify_all();
     }
 
+    /// Whether the last write failed and nothing newer is on its way.
+    fn failed(&self) -> bool {
+        let s = self.state.0.lock().unwrap_or_else(|p| p.into_inner());
+        s.failed && s.latest.is_none() && !s.writing
+    }
+
     /// Waits up to `timeout` for queued snapshots to reach the disk. Returns
-    /// whether everything was written.
+    /// whether the file has the newest one.
     fn flush(&self, timeout: Duration) -> bool {
         let (lock, cv) = &*self.state;
         let deadline = std::time::Instant::now() + timeout;
@@ -174,7 +186,7 @@ impl Saver {
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
-        true
+        !s.failed
     }
 }
 
@@ -815,7 +827,8 @@ fn make_context(shared: &Shared, id: &str, notify: &Arc<Notify>) -> Option<(RunC
     Some((ctx, manifest.refresh, inner.epoch(id)))
 }
 
-/// Overlays the stored secrets on the run settings and builds the run's
+/// Overlays the stored secrets that the widget has a setting for on the run
+/// settings (others may be left from a widget whose place it took) and builds the run's
 /// redactor from every stored secret and every `secret`-kind value in the
 /// final settings (one that could not be moved out of `instances.json` is
 /// still hidden).
@@ -832,7 +845,16 @@ fn add_secrets(ctx: &mut RunContext, secrets: SecretLoad) {
         _ => None,
     };
     let mut hidden: Vec<String> = secrets.values.values().filter_map(text).collect();
-    ctx.settings.extend(secrets.values);
+    let asked = |key: &String| {
+        let mut fields = ctx.manifest.settings.iter();
+        fields.any(|f| f.kind == SettingKind::Secret && f.key == *key)
+    };
+    let values: Vec<_> = secrets
+        .values
+        .into_iter()
+        .filter(|(key, _)| asked(key))
+        .collect();
+    ctx.settings.extend(values);
     hidden.extend(
         ctx.manifest
             .settings
@@ -1078,10 +1100,23 @@ impl SchedulerHandle {
         }
     }
 
-    /// Waits up to `timeout` for pending `instances.json` writes. Returns
-    /// whether everything reached the disk.
+    /// Waits up to `timeout` for pending `instances.json` writes, and tries
+    /// once more when the last one failed. Returns whether everything reached
+    /// the disk.
     pub fn flush_saves(&self, timeout: Duration) -> bool {
-        self.shared.saver.flush(timeout)
+        let saver = &self.shared.saver;
+        if saver.flush(timeout) {
+            return true;
+        }
+        if !saver.failed() {
+            return false;
+        }
+        {
+            // Under the state lock, like every other snapshot.
+            let inner = self.shared.lock();
+            saver.submit(inner.data.clone());
+        }
+        saver.flush(timeout)
     }
 
     /// Stops all instance loops. A run already executing finishes on its own
@@ -1097,7 +1132,7 @@ impl SchedulerHandle {
         }
         self.shared.follow_media();
         if !self.flush_saves(SHUTDOWN_SAVE_WAIT) {
-            log::warn!("instances.json was not saved within {SHUTDOWN_SAVE_WAIT:?}");
+            log::warn!("instances.json was not saved");
         }
     }
 }
@@ -1149,7 +1184,8 @@ mod tests {
     fn manifest() -> Arc<Manifest> {
         Arc::new(
             serde_json::from_value(json!({
-                "id": "w", "name": "W", "formatVersion": 1, "refresh": 60
+                "id": "w", "name": "W", "formatVersion": 1, "refresh": 60,
+                "settings": [{"key": "apiKey", "label": "API key", "kind": "secret"}]
             }))
             .unwrap(),
         )
@@ -1498,6 +1534,32 @@ mod tests {
         assert_eq!(last.slots.len(), 1);
         handle.shutdown();
         rt.shutdown_background();
+    }
+
+    #[test]
+    fn a_flush_tells_whether_the_last_write_worked() {
+        for thread in [true, false] {
+            let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let b = broken.clone();
+            let writer: Writer = Arc::new(move |_: &Path, _: &Instances| {
+                if b.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::other("disk full"));
+                }
+                Ok(())
+            });
+            let saver = Saver::start_with(PathBuf::from("x"), writer, |job| {
+                if !thread {
+                    return Err(std::io::Error::other("no threads"));
+                }
+                std::thread::Builder::new().spawn(job).map(|_| ())
+            });
+            assert!(saver.flush(Duration::from_secs(5)));
+            saver.submit(data(vec![inst(1, true)]));
+            assert!(!saver.flush(Duration::from_secs(5)));
+            broken.store(false, Ordering::SeqCst);
+            saver.submit(data(vec![inst(1, true)]));
+            assert!(saver.flush(Duration::from_secs(5)));
+        }
     }
 
     #[test]
@@ -2302,9 +2364,12 @@ mod tests {
         });
         // The first run waits for its start jitter, so this lands before it.
         rig.secrets.set(&id(1), "apiKey", "sk-12345").unwrap();
+        // Left from another widget: this one has no setting for it.
+        rig.secrets.set(&id(1), "otherKey", "sk-67890").unwrap();
         advance(3).await;
         let settings = got.lock().unwrap().clone().expect("a run");
         assert_eq!(settings["apiKey"], json!("sk-12345"));
+        assert!(!settings.contains_key("otherKey"));
         assert_eq!(settings["city"], json!("Oslo"));
         // Nothing secret went into the instance data.
         assert!(!rig.handle.snapshot().instances[0]

@@ -343,8 +343,8 @@
     {#if loadError}<p class="notice field-error" role="alert">{loadError}</p>{/if}
     {#if view?.localUnreadable}
       <p class="notice field-error" role="alert">
-        Perchbar cannot read the list of your own widgets, so they are not on the taskbar. Close Perchbar, delete {view.localUnreadable},
-        start Perchbar and load your folders again. The settings of your widgets stay.
+        Perchbar cannot read the list of your own widgets, so they are not on the taskbar. Restart Perchbar first. If this
+        message stays, close Perchbar, delete {view.localUnreadable}, start Perchbar and load your folders again. The settings of your widgets stay.
       </p>
     {/if}
     <!-- After a failed read the page stays, with what is typed in it. -->
