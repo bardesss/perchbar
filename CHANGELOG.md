@@ -20,6 +20,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 - When your own widget takes the place of a widget of Perchbar, an API key that Perchbar could not store encrypted is now deleted too, and the question before it says so.
 - Programs that uninstall other programs, such as winget, can now remove Perchbar without opening its uninstall window. Your widgets and settings stay. Before, `winget uninstall` said that Perchbar was uninstalled while that window still waited for a click.
+- An open tooltip moves along with its widget when the widgets move on the taskbar, for example when you change **Extra space at the edge** or when another app puts a widget there.
 
 ## [0.6.0] - 2027-01-01
 

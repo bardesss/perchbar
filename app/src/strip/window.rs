@@ -599,6 +599,7 @@ impl State {
         if let Some(p) = place.filter(|&p| p != self.place) {
             self.place = p;
             self.refresh();
+            self.sync_tooltip();
         }
         if dots != self.dots {
             self.dots = dots;
@@ -790,6 +791,8 @@ impl State {
             }
         }
         self.refresh();
+        // Another widget or a wider tray moves the strip.
+        self.sync_tooltip();
     }
 
     /// Redraws when the icon worker delivered something visible.
@@ -818,6 +821,7 @@ impl State {
             }
             self.buttons = Some(buttons);
             self.refresh();
+            self.sync_tooltip();
         }
     }
 
@@ -4172,6 +4176,61 @@ mod tests {
             assert_eq!(steps[0], steps[1]);
             assert!(steps[1].windows(2).all(|w| w[0] != w[1]), "{:?}", steps[1]);
         }
+    }
+
+    /// Where the tooltip is open, along the taskbar, and where the only
+    /// widget is.
+    fn tooltip_and_widget(rig: &Rig) -> (Option<(i32, i32)>, (i32, i32)) {
+        let shown = rig.state.tooltip_shown.as_ref();
+        (shown.map(|(_, r)| (r.left, r.right)), rig.span())
+    }
+
+    /// A strip at `side` with the tooltip of its widget open.
+    fn with_open_tooltip(side: Side) -> Rig {
+        let mut rig = Rig::new();
+        let tip = SlotState::Ok(out(&[("12:34", Some("About the widget"))]));
+        rig.send([as_model(single("w1", "w1", tip), 2), place(side, 0)]);
+        rig.state.on_mouse_move((10, 20));
+        rig.state.show_tooltip();
+        let (tooltip, widget) = tooltip_and_widget(&rig);
+        assert_eq!(tooltip, Some(widget));
+        rig
+    }
+
+    #[test]
+    fn an_open_tooltip_follows_the_extra_space() {
+        for side in [Side::Tray, Side::Left] {
+            let mut rig = with_open_tooltip(side);
+            let before = rig.span();
+            rig.send([place(side, 100)]);
+            let (tooltip, widget) = tooltip_and_widget(&rig);
+            assert_ne!(widget, before);
+            assert_eq!(tooltip, Some(widget));
+        }
+    }
+
+    #[test]
+    fn an_open_tooltip_closes_when_the_strip_goes_to_the_other_end() {
+        for (from, to) in [(Side::Tray, Side::Left), (Side::Left, Side::Tray)] {
+            let mut rig = with_open_tooltip(from);
+            rig.send([place(to, 0)]);
+            assert_eq!(tooltip_and_widget(&rig).0, None);
+        }
+    }
+
+    #[test]
+    fn an_open_tooltip_follows_when_others_move_the_strip() {
+        let mut rig = with_open_tooltip(Side::Tray);
+        rig.see(bottom(), &[row(1500, 1690)], Search::IfRowChanged);
+        assert_eq!(rig.span().1, 1498);
+        let (tooltip, widget) = tooltip_and_widget(&rig);
+        assert_eq!(tooltip, Some(widget));
+        // The weather button, which a search finds.
+        let mut rig = with_open_tooltip(Side::Left);
+        rig.answer(Some(with_weather()));
+        assert_eq!(rig.span().0, 152);
+        let (tooltip, widget) = tooltip_and_widget(&rig);
+        assert_eq!(tooltip, Some(widget));
     }
 
     #[test]
