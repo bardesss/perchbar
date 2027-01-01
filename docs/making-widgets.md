@@ -380,10 +380,12 @@ export default async function update({ media, action }) {
       { type: "icon", name: "next", action: "next", label: "Next", disabled: !player.canNext },
     ],
     tooltip: [title, player.artist].filter(Boolean).join(" by "),
-    key: title.slice(0, 300),
+    key: [...title].slice(0, 300).join(""),
   };
 }
 ```
+
+The widget **Now Playing** that comes with Perchbar is a complete example, with settings and with the title and artist in turn: [`widgets/now-playing`](../widgets/now-playing).
 
 Perchbar itself never writes a title, artist or album to its log file. When your widget fails, that file only says what kind of error it was. The message is in the **Log** of the widget, which Perchbar forgets when it closes. What you give to `log`, `storage` or `fetch` does leave the widget, so leave titles out there.
 
