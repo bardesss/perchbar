@@ -199,14 +199,14 @@ unsafe fn read_entry(entry: &WINHTTP_PROXY_RESULT_ENTRY) -> Option<Option<Url>> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::ScriptServer;
+    use super::super::testing::{ask_in_turn, ScriptServer};
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
 
     fn answer(settings: &Settings, host: &str) -> Answer {
         let (tx, rx) = mpsc::channel();
-        ask(settings, host, Box::new(move |a| tx.send(a).unwrap()));
+        ask_in_turn(settings, host, Box::new(move |a| tx.send(a).unwrap()));
         rx.recv_timeout(Duration::from_secs(30)).unwrap()
     }
 

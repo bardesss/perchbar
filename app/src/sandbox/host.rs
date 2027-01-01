@@ -805,7 +805,8 @@ mod tests {
             proxy.addr
         );
         let server = ScriptServer::answering("200 OK", &script, Duration::from_secs(5));
-        let (client, url) = direct(&site, Proxies::of(server.settings()));
+        let proxies = Proxies::asking_at_once(server.settings());
+        let (client, url) = direct(&site, proxies);
         // Other hosts of the widget are asked for at the same time.
         let allowed = ["api.example.com", "b.example.com", "c.example.com"];
         let started = Instant::now();
@@ -814,10 +815,14 @@ mod tests {
         let waited = started.elapsed().as_millis();
         assert!((2_900..4_500).contains(&waited), "{waited}");
         assert!(proxy.asked().is_empty(), "direct for now");
-        // The answer came later, and is there for a next run.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let resp = client.send(get(&url, &allowed)).await.unwrap();
-        assert_eq!(resp.body, "hi");
+        // The answer comes later, and is there for a next run. When depends on
+        // Windows, which can be busy with the scripts of other programs.
+        while proxy.asked().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(60), "no answer");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let resp = client.send(get(&url, &allowed)).await.unwrap();
+            assert_eq!(resp.body, "hi");
+        }
         assert_eq!(proxy.asked().len(), 1);
     }
 

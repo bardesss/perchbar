@@ -329,10 +329,13 @@ mod tests {
 
     #[test]
     fn a_second_perchbar_does_not_keep_the_mutex() {
-        use windows::core::{w, Owned};
+        use windows::core::{Owned, HSTRING};
         use windows::Win32::System::Threading::CreateMutexW;
-        let name = w!("Local\\Perchbar-test-claim");
-        // SAFETY: a static name; the new handle has one owner.
+        // Other runs of the tests on this PC see the same mutexes.
+        let name = format!("Local\\Perchbar-test-claim-{}", std::process::id());
+        let name = HSTRING::from(name);
+        let name = PCWSTR(name.as_ptr());
+        // SAFETY: `name` is valid until the test ends; the new handle has one owner.
         let first = unsafe { Owned::new(CreateMutexW(None, false, name).unwrap()) };
         assert!(!claim(name));
         drop(first);

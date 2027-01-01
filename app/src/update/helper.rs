@@ -334,6 +334,7 @@ mod tests {
     use std::io::Read;
     use std::os::windows::io::AsRawHandle;
     use std::time::Instant;
+    use windows::core::HSTRING;
     use windows::Win32::Security::{
         AdjustTokenPrivileges, ImpersonateSelf, InitializeSecurityDescriptor, RevertToSelf,
         SecurityImpersonation, SetKernelObjectSecurity, SetSecurityDescriptorDacl, ACL,
@@ -513,7 +514,7 @@ mod tests {
     fn perchbar_is_started_when_the_installer_did_not() {
         let begin = Instant::now();
         let mut old = old_perchbar();
-        let (end, _) = watch(old.id(), w!("Local\\Perchbar-test-none"), POLL);
+        let (end, _) = watch(old.id(), text(&mutex("none")), POLL);
         assert_eq!(end, Step::StartPerchbar);
         let took = begin.elapsed();
         assert!(took > Duration::from_millis(1500), "too early: {took:?}");
@@ -531,6 +532,12 @@ mod tests {
             .spawn()
             .unwrap();
         child.wait().unwrap();
+        // Its conhost.exe ends a moment later, and would count as the installer.
+        // SAFETY: a constant pseudo handle.
+        let since = started_at(unsafe { GetCurrentProcess() }).unwrap();
+        let closed_off = closed_off_children(child.id());
+        let ended = soon(|| !installer_runs(child.id(), since, &closed_off));
+        assert!(ended, "left behind: {}", describe(child.id()));
         child
     }
 
@@ -541,20 +548,14 @@ mod tests {
         let exe = small_exe(dir.path(), "perchbar.exe");
         let mut busy = Some(File::options().read(true).share_mode(0).open(&exe).unwrap());
         let mut results = Vec::new();
-        run(
-            gone().id(),
-            &exe,
-            w!("Local\\Perchbar-test-busy"),
-            POLL,
-            |exe| {
-                let result = start(exe);
-                results.push(result.is_ok());
-                if results.len() == 2 {
-                    busy = None;
-                }
-                result
-            },
-        );
+        run(gone().id(), &exe, text(&mutex("busy")), POLL, |exe| {
+            let result = start(exe);
+            results.push(result.is_ok());
+            if results.len() == 2 {
+                busy = None;
+            }
+            result
+        });
         assert_eq!(results, [false, false, true]);
     }
 
@@ -563,20 +564,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("perchbar.exe");
         let mut results = Vec::new();
-        run(
-            gone().id(),
-            &exe,
-            w!("Local\\Perchbar-test-missing"),
-            POLL,
-            |exe| {
-                let result = start(exe);
-                results.push(result.is_ok());
-                if results.len() == 2 {
-                    small_exe(dir.path(), "perchbar.exe");
-                }
-                result
-            },
-        );
+        run(gone().id(), &exe, text(&mutex("missing")), POLL, |exe| {
+            let result = start(exe);
+            results.push(result.is_ok());
+            if results.len() == 2 {
+                small_exe(dir.path(), "perchbar.exe");
+            }
+            result
+        });
         assert_eq!(results, [false, false, true]);
     }
 
@@ -584,7 +579,8 @@ mod tests {
     fn a_perchbar_that_comes_during_the_tries_ends_them() {
         let dir = tempfile::tempdir().unwrap();
         let exe = small_exe(dir.path(), "perchbar.exe");
-        let name = w!("Local\\Perchbar-test-late");
+        let name = mutex("late");
+        let name = text(&name);
         let (mut tries, mut running) = (0, None);
         run(gone().id(), &exe, name, POLL, |_| {
             tries += 1;
@@ -599,7 +595,8 @@ mod tests {
 
     #[test]
     fn a_perchbar_is_watched_for_three_polls() {
-        let name = w!("Local\\Perchbar-test-three");
+        let name = mutex("three");
+        let name = text(&name);
         let _running = hold(name);
         assert_eq!(watch(gone().id(), name, POLL), (Step::Done, 2));
     }
@@ -608,22 +605,20 @@ mod tests {
     fn another_program_is_never_started() {
         let dir = tempfile::tempdir().unwrap();
         let exe = small_exe(dir.path(), "other.exe");
-        run(
-            gone().id(),
-            &exe,
-            w!("Local\\Perchbar-test-other"),
-            POLL,
-            |_| panic!("started"),
-        );
+        run(gone().id(), &exe, text(&mutex("other")), POLL, |_| {
+            panic!("started")
+        });
     }
 
     #[test]
     fn only_a_child_that_started_later_is_the_installer() {
+        // Runs until its input ends. On a busy PC one look at the processes can
+        // take seconds, so a child that ends by itself could be missed.
         let mut old = Command::new(system32("cmd.exe"))
-            .args(["/d", "/c", "ping.exe", "-n", "3", "127.0.0.1"])
+            .args(["/d", "/c", "findstr.exe", "x"])
             .current_dir(system32(""))
             .creation_flags(CREATE_NO_WINDOW.0)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -631,8 +626,10 @@ mod tests {
         let since = started_at(HANDLE(old.as_raw_handle())).unwrap();
         let closed_off = closed_off_children(old.id());
         assert!(soon(|| installer_runs(old.id(), since, &closed_off)));
-        // As for WebView2, which Perchbar started before the helper.
-        assert!(!installer_runs(old.id(), u64::MAX, &closed_off));
+        // As for WebView2, which Perchbar started before the helper. A child that
+        // cannot be opened yet counts for a moment.
+        assert!(soon(|| !installer_runs(old.id(), u64::MAX, &closed_off)));
+        // Also closes its input.
         old.wait().unwrap();
         // Without a console to share, cmd.exe has a conhost.exe that ends a
         // moment later.
@@ -738,7 +735,7 @@ mod tests {
         // SAFETY: the handle is open and may end the process.
         unsafe { TerminateProcess(*old, 0).unwrap() };
         outer.wait().unwrap();
-        let (end, elapsed) = watch(old_pid, w!("Local\\Perchbar-test-closed"), POLL);
+        let (end, elapsed) = watch(old_pid, text(&mutex("closed")), POLL);
         // SAFETY: the handle is open and may end the process.
         unsafe { TerminateProcess(*child, 0).unwrap() };
         assert_eq!(refused, Some(code(ERROR_ACCESS_DENIED)));
@@ -748,11 +745,11 @@ mod tests {
         assert!(elapsed < LIMIT_SECS / 2, "{elapsed}");
     }
 
-    /// Whether `met` becomes true within a few seconds.
+    /// Whether `met` becomes true within half a minute.
     fn soon(mut met: impl FnMut() -> bool) -> bool {
         let begin = Instant::now();
         while !met() {
-            if begin.elapsed() > Duration::from_secs(5) {
+            if begin.elapsed() > Duration::from_secs(30) {
                 return false;
             }
             std::thread::sleep(POLL);
@@ -765,14 +762,26 @@ mod tests {
         String::from_utf16_lossy(&name.copied().collect::<Vec<_>>())
     }
 
+    /// A name for one test in this run. Other runs of the tests on this PC see
+    /// the same mutexes.
+    fn mutex(test: &str) -> HSTRING {
+        format!("Local\\Perchbar-test-{test}-{}", std::process::id()).into()
+    }
+
+    /// Valid as long as `name` is.
+    fn text(name: &HSTRING) -> PCWSTR {
+        PCWSTR(name.as_ptr())
+    }
+
     fn hold(mutex: PCWSTR) -> Owned<HANDLE> {
-        // SAFETY: a static name; the new handle has one owner.
+        // SAFETY: the callers keep the name; the new handle has one owner.
         unsafe { Owned::new(CreateMutexW(None, false, mutex).unwrap()) }
     }
 
     #[test]
     fn a_new_perchbar_ends_the_helper() {
-        let name = w!("Local\\Perchbar-test-running");
+        let name = mutex("running");
+        let name = text(&name);
         let _running = hold(name);
         let mut old = old_perchbar();
         let (end, _) = watch(old.id(), name, POLL);
