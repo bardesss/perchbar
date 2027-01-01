@@ -271,21 +271,19 @@ fn main() {
     metrics.available_dip = layout(&model, &rot, &metrics, &r).width_dip - 60.0;
     let l = layout(&model, &rot, &metrics, &r);
     // Custom icons rasterize in the background: draw once, then wait.
-    let (_, sys) = theme::current();
     let motion = Motion::default();
     let moment = Moment::new(&model, &motion, std::time::Instant::now());
     let _ = r.render(
         &l,
         &model,
         &metrics,
-        &theme::palette(true, sys.accent),
+        &theme::of_windows(true),
         Pointer::default(),
         &moment,
     );
     r.settle_icons(std::time::Duration::from_secs(10));
     for (name, dark, bg) in [("dark", true, DARK_BG), ("light", false, LIGHT_BG)] {
-        let (_, sys) = theme::current();
-        let pal = theme::palette(dark, sys.accent);
+        let pal = theme::of_windows(dark);
         let pointer = Pointer {
             slot: Some("cpu"),
             button: None,
