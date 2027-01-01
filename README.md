@@ -18,10 +18,10 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/strip-dark.png">
-    <img src="docs/images/strip-light.png" width="460" alt="Perchbar widgets on the taskbar: Bitcoin price, weather, CPU, unread mail and a clock">
+    <img src="docs/images/strip-light.png" width="490" alt="Perchbar widgets on the taskbar: the Bitcoin price, a song with its cover, progress and buttons, the weather and the time in Tokyo">
   </picture>
   <br>
-  <sub>Drawn by Perchbar's own renderer. Some of these widgets are still on the way.</sub>
+  <sub>Drawn by Perchbar's own renderer. These widgets all come with Perchbar; the song and the numbers are made up.</sub>
 </p>
 
 Windows already puts weather and stock prices on your taskbar. Perchbar lets you decide what goes there instead: the Bitcoin price, the time in Tokyo, your Claude usage, the song that is playing, your headphones' battery. Widgets sit next to the clock and look like they shipped with Windows.
@@ -87,10 +87,10 @@ A widget folder you copy by hand into Perchbar's `widgets` folder also needs one
 
 ## Status
 
-Perchbar is in early development. The taskbar strip, the sandbox, the settings window and the first two templates work today. Next up:
+Perchbar is in early development. The taskbar strip, the sandbox, the settings window and five widgets work today: Bitcoin price, World clock, Rotating prices, Weather and Now playing. Next up:
 
-1. A catalog in this repo, browsable from the app, plus a Share button that turns your widget into a pull request.
-2. The remaining templates.
+1. A [catalog](https://github.com/bardesss/perchbar/issues/43) of widgets made by others, which you browse and install from the app. A button to share your own widget comes with it or later.
+2. The widgets marked *coming soon* in the table above: Claude limit and Device battery.
 
 ## Install
 
