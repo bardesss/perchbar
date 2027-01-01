@@ -35,7 +35,7 @@
           target,
           key: `bundled:${row.id}`,
           name: widget?.bundled ?? view.missingLocal.find((m) => m.id === row.id)?.bundled ?? row.id,
-          line: "Your own widget with this id is used",
+          line: "Your own widget has this id",
           attention: false,
           locked: true,
           selected: false,

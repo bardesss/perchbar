@@ -205,10 +205,14 @@ fn unreadable_error(path: &Path) -> io::Error {
 }
 
 /// Reads `local.json`. Entries that are not absolute paths are dropped.
-/// An error means the file exists but cannot be read; it must not be
-/// saved over.
+/// An error means the file exists but cannot be read, or is damaged; it must
+/// not be saved over. A damaged one stays where it is: without it nobody
+/// knows which ids, and which approvals, are of local widgets.
 pub fn load_local(path: &Path) -> io::Result<LocalFolders> {
-    let mut local: LocalFolders = read_json(path)?;
+    let Some(text) = read_text(path)? else {
+        return Ok(LocalFolders::new());
+    };
+    let mut local: LocalFolders = serde_json::from_str(&text)?;
     local.retain(|id, dir| {
         let ok = dir.is_absolute();
         if !ok {
@@ -226,17 +230,24 @@ pub fn save_local(path: &Path, local: &LocalFolders) -> io::Result<()> {
     write_json(path, local)
 }
 
+/// The text of a file without its byte order mark, or None when there is no
+/// such file.
+fn read_text(path: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text.trim_start_matches('\u{feff}').to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Missing gives the default; a corrupt file is renamed to
 /// `<name>.bak-<unix seconds>` and gives the default. Any other read
 /// error, or a corrupt file that cannot be moved aside, is an error.
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(e) => return Err(e),
+    let Some(text) = read_text(path)? else {
+        return Ok(T::default());
     };
-    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    match serde_json::from_str(json) {
+    match serde_json::from_str(&text) {
         Ok(v) => Ok(v),
         Err(e) => {
             log::warn!("{} is not valid ({e}); starting without it", path.display());

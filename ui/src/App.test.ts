@@ -578,8 +578,8 @@ function ownClock(ids: string[]): StateView {
   return start;
 }
 
-const NOT_USED = /^World Clock\s*Your own widget with this id is used$/;
-const BOTH = /^Perchbar also has a widget with the id clock: World Clock\. Yours is used\./;
+const NOT_USED = /^World Clock\s*Your own widget has this id$/;
+const BOTH = /^Perchbar also has a widget with the id clock: World Clock\. Yours goes first\./;
 
 test("an own widget with the id of one of Perchbar says so on its page", async () => {
   const { user, saved } = await backend(ownClock(["a"]));
@@ -616,7 +616,7 @@ test("another own widget says nothing about Perchbar", async () => {
   start.widgets[0].bundled = null;
   await backend(start);
   expect(screen.queryByText(/Perchbar also has/)).toBeNull();
-  expect(screen.queryByText("Your own widget with this id is used")).toBeNull();
+  expect(screen.queryByText("Your own widget has this id")).toBeNull();
 });
 
 test("switching off a member of a group opens that widget", async () => {

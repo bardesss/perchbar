@@ -83,9 +83,9 @@ You don't need to be a developer. The guide has a prompt for your own AI assista
 
 To try your widget, open the settings window and choose **Load from folder...**. Perchbar shows which websites the widget may reach and whether it can see what is playing, and installs it only after you approve. Then switch it on under **Available widgets** to put it on the taskbar. The folder is used where it is, so after an edit you press **Reload** and see the change. If an edit asks for a new website, or to see what is playing, the widget waits until you choose **Allow**. **Remove widget** takes it off Perchbar but never deletes your folder.
 
-A widget folder you copy by hand into Perchbar's `widgets` folder also needs one **Allow** before it can use the network or see what is playing. The built-in templates are approved for you, as long as their files are the ones that Perchbar put there.
+A widget folder you copy by hand into Perchbar's `widgets` folder also needs one **Allow** before it can use the network or see what is playing. The built-in templates are approved for you. An approval belongs to the `id`: when you change the files of a widget that you allowed before, Perchbar asks again only if the widget wants more than that.
 
-Does your widget have the same `id` as one that comes with Perchbar? Then yours is used and keeps its place on the taskbar, also when a new version brings that widget later. The settings window tells you. To use the one of Perchbar, choose **Remove widget** on the page of yours. To use both, give yours another `id` and load it again.
+When a new version brings a widget with the same `id` as one you loaded from a folder, yours keeps its place on the taskbar. The settings window tells you. To use the one of Perchbar, choose **Remove widget** on the page of yours. To load yours again after that, give it another `id`; then you can use both.
 
 ## Status
 

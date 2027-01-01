@@ -11,8 +11,8 @@
 </script>
 
 <p class="card note">
-  Perchbar also has a widget with the id {id}: {bundled}. Yours is used. To use the one of Perchbar, remove yours here;
-  your folder stays. To use both, remove yours, change the id in its widget.json and load it again.
+  Perchbar also has a widget with the id {id}: {bundled}. Yours goes first. To use the one of Perchbar, remove yours
+  here. Your folder stays. To use both, change the id in its widget.json after that, and load it again.
 </p>
 
 <style>

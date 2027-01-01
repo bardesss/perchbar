@@ -325,31 +325,36 @@ pub fn boot(data_dir: &Path) -> Boot {
 
     // First the user's own widgets: what they loaded from a folder keeps its
     // id. Without the list nothing is installed, because an id may be taken.
-    let (local, copied) = match approvals::load_local(&local_path) {
-        Ok(local) => {
-            let copied = install_bundled(&widgets_dir, &local).unwrap_or_else(|e| {
-                log::warn!("cannot install bundled templates: {e}");
-                Vec::new()
-            });
-            (local, copied)
-        }
-        Err(e) => {
+    let local = approvals::load_local(&local_path)
+        .inspect_err(|e| {
             log::warn!(
                 "cannot read {}: {e}; local widgets are left out",
                 local_path.display()
-            );
-            (LocalFolders::new(), Vec::new())
-        }
-    };
+            )
+        })
+        .ok();
+    let copied = local.as_ref().map_or_else(Vec::new, |local| {
+        install_bundled(&widgets_dir, local).unwrap_or_else(|e| {
+            log::warn!("cannot install bundled templates: {e}");
+            Vec::new()
+        })
+    });
     if !copied.is_empty() {
         log::info!("installed templates: {copied:?}");
     }
     let saved = Approvals::load(data_dir);
     let mut approvals = saved.clone();
     let mut widgets = load_widgets(&widgets_dir);
-    leave_out_local_ids(&mut widgets, &local);
+    if let Some(local) = &local {
+        leave_out_local_ids(&mut widgets, local);
+    } else {
+        // Their approvals may be those of local widgets with the same id.
+        for id in widgets.keys() {
+            approvals.remove(id);
+        }
+    }
     approve_bundled(&mut approvals, &widgets, &copied);
-    add_local(&mut widgets, &local);
+    add_local(&mut widgets, &local.unwrap_or_default());
     drop_unasked_media(&mut approvals, &widgets);
     if let Err(e) = approvals.save(data_dir, &saved) {
         log::warn!("cannot save the approvals: {e}");
@@ -728,8 +733,8 @@ mod tests {
         }
     }
 
-    /// As 0.5.0 left it: their own widget, loaded from a folder outside the
-    /// data folder and allowed, with a copy on the taskbar.
+    /// Their own widget, loaded from a folder outside the widgets folder and
+    /// allowed, with a copy on the taskbar.
     fn with_own_widget(data_dir: &Path, id: &str) -> (PathBuf, Permissions) {
         let hosts = ["mine.example.com"];
         let mine = user_folder(data_dir, "mine", id, &hosts);
@@ -797,6 +802,76 @@ mod tests {
         let entry = &boot(dir.path()).widgets["now-playing"];
         assert_eq!(entry.dir, mine);
         assert_eq!(entry.blocked, None);
+    }
+
+    /// Makes local.json damaged, or a folder, which cannot be read as a file.
+    fn spoil(path: &Path, damaged: bool) {
+        std::fs::remove_file(path).unwrap();
+        if damaged {
+            std::fs::write(path, "{ broken").unwrap();
+        } else {
+            std::fs::create_dir(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn without_the_local_list_nothing_takes_the_id_of_their_own_widget() {
+        for damaged in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mine, allowed) = with_own_widget(dir.path(), "now-playing");
+            let list = dir.path().join(paths::LOCAL_FILE);
+            let good = std::fs::read_to_string(&list).unwrap();
+            spoil(&list, damaged);
+            for _ in 0..2 {
+                let boot = boot(dir.path());
+                assert!(!boot.widgets.contains_key("now-playing"));
+                assert_eq!(boot.data.instances.len(), 1);
+                assert!(!dir.path().join("widgets").join("now-playing").exists());
+                assert!(list.exists());
+            }
+            // Once the list is right again, so is the widget.
+            if damaged {
+                std::fs::remove_file(&list).unwrap();
+            } else {
+                std::fs::remove_dir(&list).unwrap();
+            }
+            std::fs::write(&list, good).unwrap();
+            let entry = &boot(dir.path()).widgets["now-playing"];
+            assert_eq!(entry.dir, mine);
+            assert_eq!(entry.blocked, None);
+            assert_eq!(entry.approved, allowed);
+        }
+    }
+
+    #[test]
+    fn without_the_local_list_a_copied_folder_waits_for_allow() {
+        for damaged in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            boot(dir.path());
+            let (_, allowed) = with_own_widget(dir.path(), "mine");
+            let widgets_dir = dir.path().join("widgets");
+            let hosts: Vec<&str> = allowed.network.iter().map(String::as_str).collect();
+            user_folder(&widgets_dir, "copy", "mine", &hosts);
+            let list = dir.path().join(paths::LOCAL_FILE);
+            spoil(&list, damaged);
+            let first = boot(dir.path());
+            // Also when someone removes the damaged list.
+            if damaged {
+                std::fs::remove_file(&list).unwrap();
+            } else {
+                std::fs::remove_dir(&list).unwrap();
+            }
+            let second = boot(dir.path());
+            for boot in [first, second] {
+                let entry = &boot.widgets["mine"];
+                assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+                assert!(entry.approved.network.is_empty());
+                // Those of Perchbar need nothing.
+                for id in ["bitcoin-price", "now-playing"] {
+                    assert_eq!(boot.widgets[id].blocked, None, "{id}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -1110,9 +1110,10 @@ impl AppState {
     }
 
     /// Removes a local widget and every instance of it (with their secrets,
-    /// storage and log books). The user's folder is left alone. The files
-    /// are saved first, so a failed save changes nothing. What else has that
-    /// id, such as a widget of Perchbar, can be used from then on.
+    /// storage and log books). The user's folder is left alone. What else has
+    /// that id, such as a widget of Perchbar, can be used from then on. The
+    /// files are saved first, so a failed save changes nothing that is used:
+    /// the id is still that of the local widget.
     pub fn remove_widget(&self, id: &str) -> CommandResult<()> {
         let mut reg = self.registry();
         let registered = match reg.kind(&self.sched.widgets(), id) {
@@ -2798,6 +2799,27 @@ mod tests {
             assert!(view.widgets.iter().all(|w| w.id != "world-clock"));
             assert!(rig.state.add_instance("bitcoin-price").is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_remove_keeps_their_own_widget_and_its_approval() {
+        let rig = Rig::start();
+        let dir = own_bitcoin(&rig);
+        std::fs::create_dir(rig.dir.path().join("approvals.json.tmp")).unwrap();
+        assert!(rig.state.remove_widget("bitcoin-price").is_err());
+        let view = rig.state.get_state().unwrap();
+        let w = view.widgets.iter().find(|w| w.id == "bitcoin-price");
+        assert!(w.unwrap().local);
+        assert!(view.instances.iter().any(|i| i.widget == "bitcoin-price"));
+        let mine = network(&["mine.example.com"]);
+        assert_eq!(approved_on_disk(&rig, "bitcoin-price"), Some(mine.clone()));
+        // And at the next start.
+        let entry = &setup::boot(rig.dir.path()).widgets["bitcoin-price"];
+        assert_eq!(
+            std::fs::canonicalize(&entry.dir).unwrap(),
+            std::fs::canonicalize(&dir).unwrap()
+        );
+        assert_eq!(entry.approved, mine);
     }
 
     #[tokio::test]
