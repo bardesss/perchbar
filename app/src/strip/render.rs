@@ -1870,6 +1870,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_keeps_the_color_that_the_widget_picks() {
+        let pal = theme::palette(true, [0x4C, 0xC2, 0xFF, 0xFF]);
+        assert_eq!(bar_color(&Color::Default, &pal), pal.accent);
+        assert_eq!(bar_color(&Color::Accent, &pal), pal.accent);
+        assert_eq!(bar_color(&Color::Down, &pal), pal.down);
+        assert_eq!(
+            bar_color(&Color::Rgb(0, 0x78, 0xD4), &pal),
+            [0, 0x78, 0xD4, 0xFF]
+        );
+    }
+
+    #[test]
     fn empty_layout_renders_empty_bitmap() {
         let mut r = Renderer::new().expect("renderer");
         let m = Metrics {

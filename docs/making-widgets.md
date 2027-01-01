@@ -190,7 +190,7 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 
 \* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text), [Buttons](#buttons) and [What is playing](#what-is-playing).
 
-- **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
+- **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color, in a lighter or darker shade where the taskbar needs it) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
 - **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`. Any other name shows a dot.
 - **Your own icon:** put an SVG or PNG file in the widget folder and use `{ "type": "icon", "src": "logo.svg" }`. With `"tint": true` the whole icon gets the block's color. Text inside an SVG is not drawn, so turn it into shapes first.
 

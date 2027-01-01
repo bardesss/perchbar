@@ -59,7 +59,7 @@ Widgets and updates use the proxy that is set in Windows (**Settings > Network &
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-    <img src="docs/images/settings-light.png" width="640" alt="The Perchbar settings window with a list of widgets and the settings of a world clock">
+    <img src="docs/images/settings-light.png" width="640" alt="The Perchbar settings window with the widgets on the taskbar, the available widgets and the settings of Now Playing">
   </picture>
 </p>
 
