@@ -1119,6 +1119,18 @@ impl SchedulerHandle {
         saver.flush(timeout)
     }
 
+    /// Writes `instances.json` again, also when nothing changed since the last
+    /// write: the file may hold something that is no longer in the data. Waits
+    /// and returns as `flush_saves` does.
+    pub fn save_now(&self, timeout: Duration) -> bool {
+        {
+            // Under the state lock, like every other snapshot.
+            let inner = self.shared.lock();
+            self.shared.saver.submit(inner.data.clone());
+        }
+        self.flush_saves(timeout)
+    }
+
     /// Stops all instance loops. A run already executing finishes on its own
     /// and its result is discarded. Waits briefly for a pending save, so a
     /// change made just before quitting is not lost.

@@ -26,7 +26,7 @@ use crate::manifest::{self, Manifest, ManifestError, Permissions, SettingField, 
 use crate::paths::LOCAL_FILE;
 use crate::prefs::{self, AppPrefs, Autostart, AutostartNote};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
-use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
+use crate::secrets::{self, SecretStore, SECRET_MAX_CHARS};
 use crate::setup::{self, AfterRemove};
 use crate::strip::model::SlotState;
 use crate::strip::placement::{Place, Side};
@@ -180,9 +180,10 @@ pub struct ReplacedView {
     pub bundled: Option<String>,
     /// How many instances it takes over, hidden ones too.
     pub instances: usize,
-    /// Whether any of them has a saved secret. In the place of a widget of
-    /// Perchbar these are deleted; else the new widget gets those that it has
-    /// a setting for.
+    /// Whether any of them has a saved secret; for a widget of Perchbar also
+    /// one that is still in instances.json or cannot be read. In the place of
+    /// a widget of Perchbar these are deleted; else the new widget gets those
+    /// that it has a setting for.
     pub secrets: bool,
 }
 
@@ -449,16 +450,12 @@ impl AppState {
         self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Writes `next` over `prev` on disk: local.json first, then the
-    /// approvals; if those fail, everything is put back.
-    /// So a failure never leaves a new approval on disk. Files that could
-    /// not be read at startup are never written.
-    fn save_registry(&self, next: &Registry, prev: &Registry) -> CommandResult<()> {
-        let local_path = self.data_dir.join(LOCAL_FILE);
-        let unreadable = if prev.local_unreadable {
+    /// Refuses a change when a file of `reg` could not be read at startup.
+    fn check_readable(&self, reg: &Registry) -> CommandResult<()> {
+        let unreadable = if reg.local_unreadable {
             Some(LOCAL_FILE)
         } else {
-            prev.approvals.unreadable()
+            reg.approvals.unreadable()
         };
         if let Some(name) = unreadable {
             return Err(CommandError::new(format!(
@@ -466,6 +463,16 @@ impl AppState {
                 self.data_dir.join(name).display()
             )));
         }
+        Ok(())
+    }
+
+    /// Writes `next` over `prev` on disk: local.json first, then the
+    /// approvals; if those fail, everything is put back.
+    /// So a failure never leaves a new approval on disk. Files that could
+    /// not be read at startup are never written.
+    fn save_registry(&self, next: &Registry, prev: &Registry) -> CommandResult<()> {
+        self.check_readable(prev)?;
+        let local_path = self.data_dir.join(LOCAL_FILE);
         let failed = |what: &dyn std::fmt::Display, e: std::io::Error| {
             log::warn!("cannot save {what}: {e}");
             CommandError::new("Cannot save the widget list")
@@ -1037,26 +1044,28 @@ impl AppState {
         // the explicit replace: both for a local widget whose folder is
         // missing and for instances whose widget failed to load and is not
         // in local.json.
-        let ids: Vec<String> = self
-            .sched
-            .snapshot()
-            .instances
-            .into_iter()
-            .filter(|i| i.widget == m.id)
-            .map(|i| i.id)
-            .collect();
+        let mut instances = self.sched.snapshot().instances;
+        instances.retain(|i| i.widget == m.id);
         let old = match reg.kind(&widgets, &m.id) {
             LocalKind::Missing(old) if same_dir(&old, &folder) => None,
             LocalKind::Missing(old) => Some(Some(old)),
-            _ if bundled.is_some() || !ids.is_empty() => Some(None),
+            _ if bundled.is_some() || !instances.is_empty() => Some(None),
             _ => None,
         };
         if let Some(old) = old {
+            let replaced = widgets.get(&m.id).filter(|_| bundled.is_some());
+            let has_secret = |i: &Instance| {
+                let stored = self.secrets.load(&i.id);
+                let deleted = |e: &WidgetEntry| {
+                    stored.unreadable || secrets::has_leftover(&i.settings, &e.manifest)
+                };
+                !stored.values.is_empty() || replaced.is_some_and(deleted)
+            };
             report.replaces = Some(ReplacedView {
                 folder: old.map(|o| o.display().to_string()),
                 bundled,
-                instances: ids.len(),
-                secrets: ids.iter().any(|i| !self.secrets.keys_set(i).is_empty()),
+                instances: instances.len(),
+                secrets: instances.iter().any(has_secret),
             });
         }
         (report, Some((folder, m)))
@@ -1094,8 +1103,34 @@ impl AppState {
         }
         let id = m.id.clone();
         if report.replaces.is_some_and(|r| r.bundled.is_some()) {
+            self.check_readable(&reg)?;
             // Before anything is saved: a key that is lost when that fails is
-            // better than one that the new widget gets.
+            // better than one that the new widget gets. First those that could
+            // not be stored and are still in instances.json. The manifest of
+            // the one of Perchbar tells which settings they are.
+            let old = self.manifest(&id)?;
+            let taken = self.edit(|data| {
+                let mut taken = Vec::new();
+                for inst in data.instances.iter_mut().filter(|i| i.widget == id) {
+                    let keys = secrets::take_leftovers(&mut inst.settings, &old);
+                    taken.push((inst.id.clone(), keys));
+                }
+                Ok(taken)
+            })?;
+            if !self.sched.save_now(SAVE_WAIT) {
+                // The one of Perchbar stays, with its keys.
+                self.edit(|data| {
+                    for (inst, keys) in taken {
+                        if let Ok(inst) = find_instance_mut(data, &inst) {
+                            inst.settings.extend(keys);
+                        }
+                    }
+                    Ok(())
+                })?;
+                return Err(CommandError::new(
+                    "Cannot save your taskbar, so the widget of Perchbar is not replaced",
+                ));
+            }
             for inst in self.sched.snapshot().instances {
                 if inst.widget == id {
                     self.secrets.remove_instance(&inst.id).map_err(|e| {
@@ -3297,6 +3332,216 @@ mod tests {
         assert!(!local_on_disk(&rig).contains_key("rotating-prices"));
         let entry = rig.state.sched.widgets()["rotating-prices"].clone();
         assert_eq!(entry.manifest.name, "Rotating Prices");
+    }
+
+    /// Starts like Perchbar does, with a Rotating Prices whose `finnhubKey`
+    /// is still in instances.json because Windows could not store it.
+    fn start_with_leftover(key: Value, runner: Runner) -> (Rig, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("instances.json");
+        let mut boot = setup::boot(dir.path());
+        let manifest = boot.widgets["rotating-prices"].manifest.clone();
+        let inst = boot.data.new_instance(&manifest);
+        let saved = boot.data.instances.iter_mut().find(|i| i.id == inst);
+        let saved = saved.unwrap();
+        saved.settings.insert("finnhubKey".into(), key);
+        saved.max_width = Some(123);
+        crate::instances::save(&file, &boot.data).unwrap();
+        // A file in the place of the folder: no key can be stored.
+        let secrets = dir.path().join("secrets");
+        let _ = std::fs::remove_dir_all(&secrets);
+        std::fs::write(&secrets, "").unwrap();
+        let boot = setup::boot(dir.path());
+        std::fs::remove_file(&secrets).unwrap();
+        let rig = Rig::start_in(dir, boot.widgets, boot.data, |_| runner);
+        (rig, inst)
+    }
+
+    fn quiet() -> Runner {
+        Arc::new(|_| Box::pin(async { Ok::<_, RunError>(out("x")) }))
+    }
+
+    fn saved_instances(rig: &Rig) -> Instances {
+        crate::instances::load(&rig.dir.path().join("instances.json"))
+    }
+
+    fn file_has(rig: &Rig, text: &str) -> bool {
+        let file = rig.dir.path().join("instances.json");
+        std::fs::read_to_string(file).unwrap().contains(text)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn their_own_widget_never_gets_a_key_that_was_not_stored() {
+        let kinds = [
+            json!([{"key": "finnhubKey", "label": "Key", "kind": "secret"}]),
+            json!([{"key": "finnhubKey", "label": "Key", "kind": "text"}]),
+            json!([]),
+        ];
+        for settings in kinds {
+            type Seen = Arc<Mutex<Vec<(String, Map<String, Value>)>>>;
+            let seen = Seen::default();
+            let record = seen.clone();
+            let runner: Runner = Arc::new(move |ctx| {
+                let run = (ctx.manifest.name.clone(), ctx.settings.clone());
+                record.lock().unwrap().push(run);
+                Box::pin(async { Ok::<_, RunError>(out("x")) })
+            });
+            let (rig, inst) = start_with_leftover(json!("made-up-key"), runner.clone());
+            assert!(file_has(&rig, "made-up-key"));
+            let before = rig.state.sched.snapshot();
+            let dir = local_folder(&rig, "rotating-prices", &[]);
+            let json = json!({
+                "id": "rotating-prices", "name": "Mine", "formatVersion": 1,
+                "settings": settings
+            });
+            std::fs::write(dir.join("widget.json"), json.to_string()).unwrap();
+            rig.state
+                .install_local(&path_str(&dir), &network(&[]), true)
+                .unwrap();
+
+            // Only the key is gone, in memory and in the file.
+            let mut expected = before.clone();
+            let old = expected.instances.iter_mut().find(|i| i.id == inst);
+            let old = old.unwrap();
+            assert!(old.settings.remove("finnhubKey").is_some());
+            assert!(!old.settings.is_empty());
+            assert_eq!(old.max_width, Some(123));
+            assert_eq!(rig.state.sched.snapshot(), expected);
+            assert_eq!(saved_instances(&rig), expected);
+
+            // It does not get the key now, nor after a restart.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let boot = setup::boot(rig.dir.path());
+            let rig = Rig::start_in(rig.dir, boot.widgets, boot.data, |_| runner);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(rig.state.secrets.keys_set(&inst).is_empty());
+            let runs = seen.lock().unwrap().clone();
+            let mine: Vec<_> = runs.iter().filter(|(name, _)| name == "Mine").collect();
+            assert!(mine.len() >= 2, "{runs:?}");
+            for (_, settings) in mine {
+                assert!(!settings.contains_key("finnhubKey"), "{settings:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replace_clears_a_key_that_is_only_in_the_file() {
+        let (rig, inst) = start_with_leftover(json!("made-up-key"), quiet());
+        // The key was stored at the start, but instances.json not saved.
+        let file = rig.dir.path().join("instances.json");
+        let mut boot = setup::boot(rig.dir.path());
+        assert!(!file_has(&rig, "made-up-key"));
+        let mut old = boot.data.clone();
+        let saved = old.instances.iter_mut().find(|i| i.id == inst).unwrap();
+        saved
+            .settings
+            .insert("finnhubKey".into(), json!("made-up-key"));
+        crate::instances::save(&file, &old).unwrap();
+        boot.data.normalize(&boot.widgets.keys().cloned().collect());
+        let rig = rig.restart(boot);
+        assert!(file_has(&rig, "made-up-key"));
+
+        let dir = local_folder(&rig, "rotating-prices", &[]);
+        rig.state
+            .install_local(&path_str(&dir), &network(&[]), true)
+            .unwrap();
+        assert!(!file_has(&rig, "made-up-key"));
+    }
+
+    #[tokio::test]
+    async fn a_taskbar_that_cannot_be_saved_stops_the_replace() {
+        let (rig, inst) = start_with_leftover(json!("made-up-key"), quiet());
+        rig.state
+            .set_secret(&inst, "sparceroKey", "made-up-other")
+            .unwrap();
+        // A folder is in the way of the temporary file.
+        let blocked = rig.dir.path().join("instances.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let dir = local_folder(&rig, "rotating-prices", &[]);
+        let install = || {
+            let none = network(&[]);
+            rig.state.install_local(&path_str(&dir), &none, true)
+        };
+        // Trying again does not get past it either.
+        for _ in 0..2 {
+            let e = install().unwrap_err();
+            assert!(e.message.contains("not replaced"), "{}", e.message);
+            assert!(!local_on_disk(&rig).contains_key("rotating-prices"));
+            let entry = rig.state.sched.widgets()["rotating-prices"].clone();
+            assert_eq!(entry.manifest.name, "Rotating Prices");
+            // The stored keys are not deleted for nothing.
+            assert_eq!(rig.state.secrets.keys_set(&inst), ["sparceroKey"]);
+            // Nor is the other one: the widget that stays still uses it.
+            let data = rig.state.sched.snapshot();
+            let kept = find_instance(&data, &inst).unwrap();
+            assert_eq!(kept.settings["finnhubKey"], "made-up-key");
+        }
+        std::fs::remove_dir(&blocked).unwrap();
+        install().unwrap();
+        assert!(!file_has(&rig, "made-up-key"));
+    }
+
+    #[tokio::test]
+    async fn a_replace_that_is_refused_anyway_deletes_no_keys() {
+        for name in ["local.json", "approvals.json", "approved-folders.json"] {
+            let (rig, inst) = start_with_leftover(json!("made-up-key"), quiet());
+            rig.state
+                .set_secret(&inst, "sparceroKey", "made-up-other")
+                .unwrap();
+            // A start that cannot read this file.
+            let path = rig.dir.path().join(name);
+            let _ = std::fs::remove_file(&path);
+            std::fs::create_dir(&path).unwrap();
+            let widgets = rig.state.sched.widgets();
+            let data = rig.state.sched.snapshot();
+            let rig = Rig::start_in(rig.dir, widgets, data, |_| quiet());
+            let dir = local_folder(&rig, "rotating-prices", &[]);
+            let replaced = rig
+                .state
+                .install_local(&path_str(&dir), &network(&[]), true);
+            let e = replaced.unwrap_err();
+            assert!(e.message.contains("at startup"), "{}", e.message);
+            assert_eq!(rig.state.secrets.keys_set(&inst), ["sparceroKey"], "{name}");
+            let data = rig.state.sched.snapshot();
+            let kept = find_instance(&data, &inst).unwrap();
+            assert_eq!(kept.settings["finnhubKey"], "made-up-key", "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_question_counts_keys_that_cannot_be_read() {
+        let rig = Rig::start();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        let inst = rig.state.add_instance("rotating-prices").unwrap();
+        let secrets = rig.dir.path().join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::write(secrets.join(format!("{inst}.bin")), "damaged").unwrap();
+        let dir = local_folder(&rig, "rotating-prices", &[]);
+        let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
+        assert!(report.replaces.unwrap().secrets);
+    }
+
+    #[tokio::test]
+    async fn the_question_counts_a_key_that_was_not_stored() {
+        for (key, counts) in [
+            (json!("made-up-key"), true),
+            (json!(12345), true),
+            (json!(""), false),
+            (Value::Null, false),
+        ] {
+            // Put in later: a start drops an empty one.
+            let (rig, inst) = start_with_leftover(json!("made-up-key"), quiet());
+            let put = |data: &mut Instances| {
+                let i = find_instance_mut(data, &inst)?;
+                i.settings.insert("finnhubKey".into(), key.clone());
+                Ok(())
+            };
+            rig.state.edit(put).unwrap();
+            let dir = local_folder(&rig, "rotating-prices", &[]);
+            let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
+            assert_eq!(report.replaces.unwrap().secrets, counts, "{key}");
+        }
     }
 
     #[tokio::test]
