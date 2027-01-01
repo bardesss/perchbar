@@ -147,6 +147,9 @@ pub struct RotationState {
     pub paused_slot: Option<String>,
     group_at: HashMap<String, Instant>,
     frame_at: HashMap<String, Instant>,
+    /// Group id to the instance id of its shown member. Members come and go
+    /// by themselves, which changes the index of the others.
+    group_shown: HashMap<String, String>,
     /// Instance id to the `key` of the output it last showed.
     keys: HashMap<String, Option<String>>,
 }
@@ -208,6 +211,15 @@ impl RotationState {
                         continue;
                     }
                     let mut idx = self.group_index.get(&slot.id).copied().unwrap_or(0) % n;
+                    if let Some(shown) = self.group_shown.get(&slot.id) {
+                        match members.iter().position(|m| &m.instance_id == shown) {
+                            Some(at) => idx = at,
+                            // The one that takes its place gets a full turn.
+                            None => {
+                                self.group_at.insert(slot.id.clone(), now);
+                            }
+                        }
+                    }
                     if n > 1
                         && due(
                             &mut self.group_at,
@@ -221,6 +233,8 @@ impl RotationState {
                     }
                     self.group_index.insert(slot.id.clone(), idx);
                     let m = &members[idx];
+                    self.group_shown
+                        .insert(slot.id.clone(), m.instance_id.clone());
                     self.tick_frames(&m.instance_id, state_output(&m.state), now, paused, slide);
                 }
             }
@@ -247,7 +261,10 @@ impl RotationState {
             SlotKind::Group { members, .. } if members.len() > 1 => {
                 let n = members.len();
                 let idx = self.group_index.get(slot_id).copied().unwrap_or(0) % n;
-                self.group_index.insert(slot_id.to_string(), step(idx, n));
+                let idx = step(idx, n);
+                self.group_index.insert(slot_id.to_string(), idx);
+                self.group_shown
+                    .insert(slot_id.to_string(), members[idx].instance_id.clone());
                 return true;
             }
             SlotKind::Group { members, .. } => match members.first() {
@@ -356,6 +373,7 @@ impl RotationState {
         }
         self.group_index.retain(|k, _| slots.contains(&k.as_str()));
         self.group_at.retain(|k, _| slots.contains(&k.as_str()));
+        self.group_shown.retain(|k, _| slots.contains(&k.as_str()));
         self.frame_index
             .retain(|k, _| instances.contains(&k.as_str()));
         self.frame_at.retain(|k, _| instances.contains(&k.as_str()));
@@ -1848,6 +1866,53 @@ mod tests {
         let l = layout(&m, &rot, &metrics(500.0), &Fake);
         let f = l.items[0].frame.as_ref().unwrap();
         assert_eq!((f.instance_id.as_str(), f.frame_index), ("m1", 1));
+    }
+
+    /// A group of 5 s with one frame per member.
+    fn rota(ids: &[&str]) -> StripModel {
+        let members = ids.iter().map(|id| member(id, SlotState::Ok(out(&["x"]))));
+        model(vec![group("g", 5, members.collect())])
+    }
+
+    fn shown_member(m: &StripModel, rot: &RotationState) -> String {
+        let l = layout(m, rot, &metrics(500.0), &Fake);
+        l.items[0].frame.as_ref().unwrap().instance_id.clone()
+    }
+
+    #[test]
+    fn a_group_keeps_its_shown_member_when_another_comes_or_goes() {
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        rot.tick(&rota(&["a", "b", "c"]), t0, &no_slide);
+        rot.tick(&rota(&["a", "b", "c"]), at(5), &no_slide);
+        assert_eq!(shown_member(&rota(&["a", "b", "c"]), &rot), "b");
+        for ids in [&["b", "c"][..], &["a", "b", "c"], &["a", "b"]] {
+            rot.tick(&rota(ids), at(7), &no_slide);
+            assert_eq!(shown_member(&rota(ids), &rot), "b", "{ids:?}");
+        }
+        // Its turn is as long as ever.
+        rot.tick(&rota(&["a", "b"]), at(10), &no_slide);
+        assert_eq!(shown_member(&rota(&["a", "b"]), &rot), "a");
+        // Also after a step by hand.
+        let all = rota(&["a", "b", "c"]);
+        assert!(rot.advance("g", -1, &all));
+        assert_eq!(shown_member(&all, &rot), "c");
+        rot.tick(&rota(&["b", "c"]), at(11), &no_slide);
+        assert_eq!(shown_member(&rota(&["b", "c"]), &rot), "c");
+    }
+
+    #[test]
+    fn the_next_member_gets_a_full_turn_when_the_shown_one_goes() {
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        rot.tick(&rota(&["a", "b", "c"]), t0, &no_slide);
+        let left = rota(&["b", "c"]);
+        for (secs, shown) in [(4, "b"), (8, "b"), (9, "c")] {
+            rot.tick(&left, at(secs), &no_slide);
+            assert_eq!(shown_member(&left, &rot), shown, "after {secs} s");
+        }
     }
 
     #[test]
