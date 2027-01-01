@@ -69,6 +69,14 @@
   !insertmacro PERCHBAR_WAIT
 !macroend
 
+; Tauri registers only an uninstaller with a window. Programs such as winget
+; use this value to uninstall without one, and show the window if it is not
+; there. The uninstaller deletes it together with the rest of the key.
+; Tested by scripts/test-uninstall-hook.ps1.
+!macro NSIS_HOOK_POSTINSTALL
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
+!macroend
+
 ; Tauri's uninstaller deletes only Tauri's own folders, named after the bundle
 ; id; Perchbar keeps its data in %APPDATA%\Perchbar.
 ; Tested by scripts/test-uninstall-hook.ps1.

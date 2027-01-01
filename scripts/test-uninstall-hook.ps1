@@ -18,7 +18,9 @@ $Hooks = (Resolve-Path $Hooks).Path
 # this test would delete the data of whoever runs it.
 # This line of the update hook only asks who uses a file.
 $asks = 'System::Call ''rstrtmgr::RmRegisterResources(i r1, i 1, *w s, i 0, p 0, i 0, p 0)'' "$INSTDIR\${MAINBINARYNAME}.exe"'
-$paths = @(Get-Content $Hooks | Where-Object { $_ -notmatch '^\s*;' -and $_.Trim() -ne $asks -and $_ -match '\$(LOCAL)?APPDATA\b(?! != "")|\$PROFILE|\$INSTDIR' })
+# This line of the install hook only writes a value in the registry.
+$registers = 'WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"'
+$paths = @(Get-Content $Hooks | Where-Object { $_ -notmatch '^\s*;' -and $_.Trim() -notin $asks, $registers -and $_ -match '\$(LOCAL)?APPDATA\b(?! != "")|\$PROFILE|\$INSTDIR' })
 if ($paths.Count -ne 1 -or $paths[0].Trim() -ne '!define PERCHBAR_DATA "$APPDATA\Perchbar"') {
     throw "Not run: the hook must name the data folder once, in PERCHBAR_DATA"
 }
@@ -28,6 +30,8 @@ $root = Join-Path ([IO.Path]::GetTempPath()) "perchbar hook $([guid]::NewGuid().
 $data = "$root\Perchbar"
 $outside = "$root\outside"
 $app = "$root\app"
+# Stands in for the entry of Perchbar in Installed apps.
+$key = "Software\$(Split-Path $root -Leaf)"
 New-Item -ItemType Directory $app | Out-Null
 
 # Reads its options the way Tauri's installer.nsi does.
@@ -38,11 +42,16 @@ RequestExecutionLevel user
 Var UpdateMode
 Var DeleteAppDataCheckboxState
 !define PERCHBAR_DATA "$data"
+!define UNINSTKEY "$key"
 !include "$Hooks"
 Name "Perchbar hook test"
 OutFile "$root\make.exe"
+InstallDir "$app"
 Section
   WriteUninstaller "$app\uninstall.exe"
+  !ifmacrodef NSIS_HOOK_POSTINSTALL
+    !insertmacro NSIS_HOOK_POSTINSTALL
+  !endif
 SectionEnd
 Function un.onInit
   `${un.GetParameters} `$R0
@@ -86,6 +95,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
     Start-Process "$root\make.exe" "/S" -Wait
 
+    $quiet = (Get-ItemProperty "HKCU:\$key" -ErrorAction Ignore).QuietUninstallString
+    Check "programs such as winget can find the silent uninstall" ($quiet -eq "`"$app\uninstall.exe`" /S")
+
     New-Data
     New-Item -ItemType Junction "$data\widgets\mine" -Target $outside | Out-Null
     $before = (Get-ChildItem $data -Recurse -Force).Count
@@ -111,6 +123,7 @@ try {
     Check "what it links to stays" (Test-Path "$outside\keep.txt")
 }
 finally {
+    Remove-Item "HKCU:\$key" -Recurse -ErrorAction Ignore
     # Does not follow links, and everything they point to is in here anyway.
     # A virus scanner can hold an exe for a moment after it ran.
     foreach ($try in 1..20) {
