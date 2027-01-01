@@ -224,10 +224,12 @@ struct State {
     neighbours: Vec<Neighbour>,
     /// The end of the taskbar the user picked, and the room to leave there.
     place: Place,
+    /// Whether slots that rotate get dots.
+    dots: bool,
     /// The newer version of Perchbar, for the menu.
     update: Option<String>,
     /// Length of the strip with every slot shown, in DIPs, and the column
-    /// it was measured for. `None` when the model changed.
+    /// it was measured for. `None` when the model or `dots` changed.
     full_length: Option<(Option<f32>, f32)>,
     /// The limits of the last refresh.
     limits: Option<Limits>,
@@ -333,7 +335,7 @@ fn button_under(
     let shown = slot.frame.as_ref()?;
     let (out, _) = output_for(model, &shown.instance_id)?;
     let frame = out.frames.get(shown.frame_index)?;
-    let areas = layout::button_areas(frame, size.0, size.1, slot.rotating, column, m);
+    let areas = layout::button_areas(frame, size.0, size.1, slot.dots, column, m);
     let index = layout::button_at(&areas, at.0, at.1)?;
     let button = frame.blocks[index].button()?;
     Some(ShownButton {
@@ -547,6 +549,7 @@ impl State {
             info: None,
             neighbours: Vec::new(),
             place: Place::default(),
+            dots: true,
             update: None,
             full_length: None,
             limits: None,
@@ -579,10 +582,12 @@ impl State {
     fn drain(&mut self) {
         let mut latest = None;
         let mut place = None;
+        let mut dots = self.dots;
         loop {
             match self.rx.try_recv() {
                 Ok(StripEvent::Model(m)) => latest = Some(m),
                 Ok(StripEvent::Place(p)) => place = Some(p),
+                Ok(StripEvent::Dots(on)) => dots = on,
                 Ok(StripEvent::Update(version)) => self.update = version,
                 Ok(StripEvent::Quit) | Err(TryRecvError::Disconnected) => {
                     self.quit();
@@ -594,6 +599,13 @@ impl State {
         if let Some(p) = place.filter(|&p| p != self.place) {
             self.place = p;
             self.refresh();
+        }
+        if dots != self.dots {
+            self.dots = dots;
+            self.full_length = None;
+            self.refresh();
+            // On the side of the screen the slots moved.
+            self.sync_tooltip();
         }
         if let Some(m) = latest {
             let old = std::mem::replace(&mut self.model, m);
@@ -927,7 +939,7 @@ impl State {
         let column = info.column_dip();
         let full = match self.full_length {
             Some((c, full)) if c == column => full,
-            _ => layout::full_length(&self.model, column, &self.renderer),
+            _ => layout::full_length(&self.model, column, self.dots, &self.renderer),
         };
         self.full_length = Some((column, full));
         let needed = (full * info.scale()).ceil() as i32;
@@ -937,6 +949,7 @@ impl State {
     fn render_key(&self, info: &TaskbarInfo, limits: &Limits) -> RenderKey {
         RenderKey {
             generation: self.model.generation,
+            dots: self.dots,
             groups: sorted(&self.rot.group_index),
             frames: sorted(&self.rot.frame_index),
             moving: Vec::new(),
@@ -988,6 +1001,7 @@ impl State {
             height_dip: info.height() as f32 / scale,
             scale,
             available_dip: key.available as f32 / scale,
+            dots: self.dots,
         };
         // What moves and the button under the pointer change no slot, so then the layout stays.
         let new_layout = (self.key.as_ref() != Some(&key))
@@ -1110,7 +1124,13 @@ impl State {
 
     /// The button of row `id` at client pixel `at` of the flyout as drawn.
     fn flyout_button(&self, id: &str, at: (i32, i32)) -> Option<ShownButton> {
-        let rows = layout::flyout_rows(&self.model, &self.rot, &[id.into()], &self.renderer);
+        let rows = layout::flyout_rows(
+            &self.model,
+            &self.rot,
+            &[id.into()],
+            self.dots,
+            &self.renderer,
+        );
         self.row_button(rows.first()?, self.flyout.row_rect(id)?, at)
     }
 
@@ -1229,6 +1249,7 @@ impl State {
         self.flyout.clamp_scroll(self.layout.overflow.len());
         let mut key = FlyoutKey {
             generation: self.model.generation,
+            dots: self.dots,
             groups: sorted(&self.rot.group_index),
             frames: sorted(&self.rot.frame_index),
             moving: Vec::new(),
@@ -1243,7 +1264,8 @@ impl State {
             edge,
         };
         let scale = info.scale();
-        let rows = layout::flyout_rows(&self.model, &self.rot, &key.rows, &self.renderer);
+        let rows =
+            layout::flyout_rows(&self.model, &self.rot, &key.rows, self.dots, &self.renderer);
         let widths: Vec<f32> = rows.iter().map(|r| r.width_dip).collect();
         let geo = layout::flyout_geometry(&widths, FLYOUT_ROW_DIP, scale, anchor, work, edge);
         let inner = layout::flyout_width_dip(&widths) - 2.0 * FLYOUT_PAD_DIP;
@@ -1264,6 +1286,7 @@ impl State {
             height_dip: FLYOUT_ROW_DIP,
             scale,
             available_dip: inner,
+            dots: self.dots,
         };
         let items = shown.iter().map(|(p, _)| p);
         let rooms = items.clone().filter_map(|p| room(p, &row));
@@ -1737,7 +1760,13 @@ impl State {
                 };
                 return Some((b.label, area, false));
             }
-            let rows = layout::flyout_rows(&self.model, &self.rot, &[id.into()], &self.renderer);
+            let rows = layout::flyout_rows(
+                &self.model,
+                &self.rot,
+                &[id.into()],
+                self.dots,
+                &self.renderer,
+            );
             let text = tooltip_text(rows.first()?, &self.model, &self.updated)?;
             let r = self.flyout.row_screen_rect(id)?;
             return Some((text, r, false));
@@ -2860,7 +2889,7 @@ mod tests {
                 widget_dir: dir(i),
                 frame_index: f,
             }),
-            rotating: false,
+            dots: false,
             stale: false,
             error: None,
         }
@@ -3839,6 +3868,7 @@ mod tests {
         let s = &mut rig.state;
         let key = FlyoutKey {
             generation: 2,
+            dots: true,
             groups: Vec::new(),
             frames: Vec::new(),
             moving: Vec::new(),
@@ -4048,6 +4078,100 @@ mod tests {
 
     fn place(side: Side, offset: u32) -> StripEvent {
         StripEvent::Place(Place { side, offset })
+    }
+
+    /// A widget with two frames, and a group of two widgets.
+    fn rotating(generation: u64) -> StripModel {
+        let two = |tip| SlotState::Ok(out(&[("12:34", Some(tip)), ("56:78", Some("second"))]));
+        let once = |text| SlotState::Ok(out(&[(text, None)]));
+        StripModel {
+            generation,
+            ..model(vec![
+                single("w1", "w1", two("first")),
+                group("g", vec![("a", once("ab")), ("b", once("cd"))]),
+            ])
+        }
+    }
+
+    #[test]
+    fn dots_go_and_come_back_at_once() {
+        for info in [bottom(), right_edge()] {
+            let mut rig = Rig::new();
+            rig.see(info, &[], Search::Always);
+            rig.send([StripEvent::Model(rotating(2))]);
+            let dots = |rig: &Rig| -> Vec<bool> {
+                let items = &rig.state.layout.items;
+                items.iter().map(|p| p.dots).collect()
+            };
+            let (length, key) = (rig.state.length_px, rig.state.key.clone());
+            assert_eq!(dots(&rig), [true, true]);
+            rig.send([StripEvent::Dots(false)]);
+            assert_eq!(dots(&rig), [false, false]);
+            assert_ne!(rig.state.key, key);
+            // 6 for each of the two, only on the side of the screen.
+            let less = if info.vertical { 12 } else { 0 };
+            assert_eq!(length - rig.state.length_px, less);
+            rig.strip();
+            rig.send([StripEvent::Dots(true)]);
+            assert_eq!(dots(&rig), [true, true]);
+            assert_eq!(rig.state.length_px, length);
+        }
+    }
+
+    #[test]
+    fn a_button_is_where_it_is_drawn_without_dots() {
+        let mut two = a_and_b();
+        if let SlotState::Ok(o) = &mut two {
+            o.frames.push(out(&[("short", None)]).frames.remove(0));
+        }
+        let (mut rig, asked) = asking(single("w1", "w1", two));
+        rig.see(right_edge(), &[], Search::Always);
+        rig.send([StripEvent::Dots(false)]);
+        // `a` takes 3 to 29 and `b` 29 to 55: just inside each end.
+        for y in [4, 28, 30, 54] {
+            click(&mut rig, (30, y), (30, y));
+        }
+        assert_eq!(list(&asked), ["w1 a", "w1 a", "w1 b", "w1 b"]);
+    }
+
+    #[test]
+    fn rotating_scrolling_and_clicking_work_without_dots() {
+        for info in [bottom(), right_edge()] {
+            let steps = [true, false].map(|dots| {
+                let mut rig = Rig::new();
+                rig.see(info, &[], Search::Always);
+                rig.send([StripEvent::Dots(dots), StripEvent::Model(rotating(2))]);
+                let shown = |rig: &Rig| -> Vec<(String, usize)> {
+                    let items = &rig.state.layout.items;
+                    let frames = items.iter().map(|p| p.frame.clone().unwrap());
+                    frames.map(|f| (f.instance_id, f.frame_index)).collect()
+                };
+                let middle = |rig: &Rig, i: usize| {
+                    let p = &rig.state.layout.items[i];
+                    let along = (p.x_dip + p.width_dip / 2.0) as i32;
+                    if info.vertical {
+                        (30, along)
+                    } else {
+                        (along, 20)
+                    }
+                };
+                let mut seen = vec![shown(&rig)];
+                // By itself.
+                rig.state.rotate_at(Instant::now() + Duration::from_secs(7));
+                seen.push(shown(&rig));
+                for i in [0, 1] {
+                    let at = middle(&rig, i);
+                    rig.state.on_wheel(at, -(WHEEL_DELTA as i16));
+                    seen.push(shown(&rig));
+                }
+                let at = middle(&rig, 1);
+                click(&mut rig, at, at);
+                seen.push(shown(&rig));
+                seen
+            });
+            assert_eq!(steps[0], steps[1]);
+            assert!(steps[1].windows(2).all(|w| w[0] != w[1]), "{:?}", steps[1]);
+        }
     }
 
     #[test]

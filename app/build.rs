@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "set_autostart",
     "set_side",
     "set_edge_offset",
+    "set_show_dots",
     "set_check_updates",
     "set_auto_update",
     "check_for_updates",

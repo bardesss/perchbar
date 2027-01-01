@@ -213,8 +213,9 @@ fn main() {
     if let Some(p) = prefs::load(&paths::prefs_file()) {
         // The strip reads it before it first shows.
         let _ = tx.send(StripEvent::Place(p.place()));
+        let _ = tx.send(StripEvent::Dots(p.show_dots));
     }
-    let place_tx = tx.clone();
+    let settings_tx = tx.clone();
     let update_tx = tx.clone();
     let publish_tx = tx.clone();
     let (bridge, bridge_rx) = StateBridge::new();
@@ -302,8 +303,8 @@ fn main() {
         sched.logbook(),
         autostart,
         paths::data_dir(),
-        Box::new(move |place| {
-            let _ = place_tx.send(StripEvent::Place(place));
+        Box::new(move |event| {
+            let _ = settings_tx.send(event);
             strip::wake();
         }),
         Box::new(move || asked.as_ref().map(|u| u.view())),

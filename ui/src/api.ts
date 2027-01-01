@@ -174,6 +174,8 @@ export interface StateView {
   side: Side;
   /** Extra room at that end, in DIPs. */
   edgeOffset: number;
+  /** Dots under a widget or group that rotates. */
+  showDots: boolean;
   /** Look for a new version once a day. */
   checkUpdates: boolean;
   /** Install it without asking. */
@@ -244,6 +246,7 @@ export const getLogs = (id: string) => call<LogLine[]>("get_logs", { id });
 export const setAutostart = (on: boolean) => call<void>("set_autostart", { on });
 export const setSide = (side: Side) => call<void>("set_side", { side });
 export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { dip });
+export const setShowDots = (on: boolean) => call<void>("set_show_dots", { on });
 /** Off turns automatic installing off as well. */
 export const setCheckUpdates = (on: boolean) => call<void>("set_check_updates", { on });
 export const setAutoUpdate = (on: boolean) => call<void>("set_auto_update", { on });

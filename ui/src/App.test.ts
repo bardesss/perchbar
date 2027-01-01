@@ -52,6 +52,7 @@ function state(update: UpdateView | null): StateView {
     autostartNote: null,
     side: "tray",
     edgeOffset: 0,
+    showDots: true,
     checkUpdates: true,
     autoUpdate: false,
     update,

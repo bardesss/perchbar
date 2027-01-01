@@ -29,7 +29,8 @@ use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{self, SecretStore, SECRET_MAX_CHARS};
 use crate::setup::{self, AfterRemove};
 use crate::strip::model::SlotState;
-use crate::strip::placement::{Place, Side};
+use crate::strip::placement::Side;
+use crate::strip::StripEvent;
 use crate::update::{is_installed, UpdateService, UpdateView, Updates};
 use crate::validate::{self, FieldError};
 
@@ -67,8 +68,8 @@ impl std::error::Error for CommandError {}
 
 pub type CommandResult<T> = Result<T, CommandError>;
 
-/// Told where the strip goes from now on. Must not block.
-pub type OnPlace = Box<dyn Fn(Place) + Send + Sync>;
+/// Tells the strip about a setting that changed. Must not block.
+pub type TellStrip = Box<dyn Fn(StripEvent) + Send + Sync>;
 
 /// Asks how updating stands. None in the Store version. Must not block.
 pub type AskUpdate = Box<dyn Fn() -> Option<UpdateView> + Send + Sync>;
@@ -88,7 +89,7 @@ pub struct AppState {
     registry: Mutex<Registry>,
     /// Held while `app.json` is read, changed and written.
     prefs_lock: Mutex<()>,
-    on_place: OnPlace,
+    tell_strip: TellStrip,
     update_view: AskUpdate,
 }
 
@@ -259,6 +260,8 @@ pub struct StateView {
     pub side: Side,
     /// Extra room at that end, in DIPs.
     pub edge_offset: u32,
+    /// Dots under a widget or group that rotates.
+    pub show_dots: bool,
     /// Look for a new version once a day.
     pub check_updates: bool,
     /// Install it without asking.
@@ -409,7 +412,7 @@ impl AppState {
         logbook: LogBook,
         autostart: Arc<dyn Autostart + Send + Sync>,
         data_dir: PathBuf,
-        on_place: OnPlace,
+        tell_strip: TellStrip,
         update_view: AskUpdate,
     ) -> AppState {
         let installed: setup::Loaded = sched
@@ -444,7 +447,7 @@ impl AppState {
                 }
             }),
             prefs_lock: Mutex::new(()),
-            on_place,
+            tell_strip,
             update_view,
             data_dir,
         }
@@ -658,6 +661,7 @@ impl AppState {
             autostart_note,
             side: place.side,
             edge_offset: place.offset,
+            show_dots: prefs.show_dots,
             check_updates: prefs.check_updates,
             auto_update: prefs.auto_update,
             update: (self.update_view)(),
@@ -926,7 +930,17 @@ impl AppState {
         let guard = self.lock_prefs();
         let saved = self.edit_prefs(&guard, change);
         let prefs = saved.map_err(|_| CommandError::new("Cannot save the position"))?;
-        (self.on_place)(prefs.place());
+        (self.tell_strip)(StripEvent::Place(prefs.place()));
+        Ok(())
+    }
+
+    /// Shows or hides the dots under widgets that rotate.
+    pub fn set_show_dots(&self, on: bool) -> CommandResult<()> {
+        // Held until the strip is told, as in `save_place`.
+        let guard = self.lock_prefs();
+        self.edit_prefs(&guard, |p| p.show_dots = on)
+            .map_err(|_| CommandError::new("Cannot save the setting for the dots"))?;
+        (self.tell_strip)(StripEvent::Dots(on));
         Ok(())
     }
 
@@ -1576,6 +1590,11 @@ pub mod ipc {
     }
 
     #[tauri::command(async)]
+    pub fn set_show_dots(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
+        state.set_show_dots(on)
+    }
+
+    #[tauri::command(async)]
     pub fn set_check_updates(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
         state.set_check_updates(on)
     }
@@ -1664,6 +1683,7 @@ mod tests {
     use crate::display::{Color, Frame, TextSize};
     use crate::sandbox::{HttpClient, HttpFuture, HttpRequest, RunError};
     use crate::scheduler::{Runner, Scheduler};
+    use crate::strip::placement::Place;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1734,6 +1754,8 @@ mod tests {
         autostart: Arc<FakeAutostart>,
         /// Every place the strip was told about.
         places: Arc<Mutex<Vec<Place>>>,
+        /// Every time it was told to show the dots or not.
+        dots: Arc<Mutex<Vec<bool>>>,
         /// What the updater answers.
         update: Arc<Mutex<Option<UpdateView>>>,
         dir: tempfile::TempDir,
@@ -1802,6 +1824,8 @@ mod tests {
             let autostart = Arc::new(FakeAutostart::default());
             let places: Arc<Mutex<Vec<Place>>> = Arc::default();
             let told = places.clone();
+            let dots: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let told_dots = dots.clone();
             let update: Arc<Mutex<Option<UpdateView>>> = Arc::default();
             let asked = update.clone();
             let state = AppState::new(
@@ -1810,13 +1834,18 @@ mod tests {
                 logbook,
                 autostart.clone(),
                 dir.path().to_path_buf(),
-                Box::new(move |place| told.lock().unwrap().push(place)),
+                Box::new(move |event| match event {
+                    StripEvent::Place(place) => told.lock().unwrap().push(place),
+                    StripEvent::Dots(on) => told_dots.lock().unwrap().push(on),
+                    _ => panic!("not a setting"),
+                }),
                 Box::new(move || asked.lock().unwrap().clone()),
             );
             Rig {
                 state,
                 autostart,
                 places,
+                dots,
                 update,
                 dir,
             }
@@ -2209,6 +2238,34 @@ mod tests {
         assert_eq!(rig.places.lock().unwrap().last(), Some(&place));
         assert_eq!(rig.state.get_state().unwrap().side, Side::Left);
         assert_eq!(rig.state.get_state().unwrap().edge_offset, 120);
+    }
+
+    #[tokio::test]
+    async fn dots_are_on_until_they_are_turned_off() {
+        let rig = Rig::start();
+        rig.state.set_edge_offset(12).unwrap();
+        assert!(rig.state.get_state().unwrap().show_dots);
+        rig.state.set_show_dots(false).unwrap();
+        assert_eq!(*rig.dots.lock().unwrap(), [false]);
+        let view = rig.state.get_state().unwrap();
+        assert_eq!((view.show_dots, view.edge_offset), (false, 12));
+        let saved = prefs::load(&rig.dir.path().join("app.json")).unwrap();
+        assert!(!saved.show_dots);
+        // Another setting leaves them off.
+        rig.state.set_side(Side::Left).unwrap();
+        assert!(!rig.state.get_state().unwrap().show_dots);
+        rig.state.set_show_dots(true).unwrap();
+        assert_eq!(*rig.dots.lock().unwrap(), [false, true]);
+        assert!(rig.state.get_state().unwrap().show_dots);
+    }
+
+    #[tokio::test]
+    async fn dots_that_cannot_be_saved_stay_as_they_are() {
+        let rig = Rig::start();
+        std::fs::create_dir(rig.dir.path().join("app.json.tmp")).unwrap();
+        let err = rig.state.set_show_dots(false).unwrap_err();
+        assert_eq!(err.message, "Cannot save the setting for the dots");
+        assert!(rig.dots.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
