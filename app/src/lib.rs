@@ -25,3 +25,4 @@ pub mod strip;
 pub mod update;
 pub mod validate;
 pub mod window_icon;
+pub mod window_size;

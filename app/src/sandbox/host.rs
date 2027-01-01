@@ -24,6 +24,10 @@ pub const STORAGE_MAX_BYTES: usize = 64 * 1024;
 
 /// Largest response body a widget can receive.
 pub const RESPONSE_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Windows checks the certificate of a website on the thread of the request. The
+/// first time it can look up online whether the certificate was withdrawn, or
+/// get a missing root. This timeout cannot interrupt that, and a server that
+/// does not answer made it take 5 to 8 seconds.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 tokio::task_local! {
@@ -109,16 +113,11 @@ impl ReqwestClient {
     /// The client for a request that can go to `hosts`. It is a new one when one
     /// of them has another proxy than before: an open connection does not ask for
     /// the proxy again, and a widget that runs often never lets it close.
-    fn client(&self, hosts: &[String]) -> reqwest::Client {
-        let now: Vec<_> = self
-            .proxies
-            .iter()
-            .flat_map(|p| hosts.iter().map(move |host| (p, host)))
-            .filter_map(|(p, host)| {
-                let url = url::Url::parse(&format!("https://{host}/")).ok()?;
-                Some((host.clone(), p.proxy_for(&url)))
-            })
-            .collect();
+    async fn client(&self, hosts: &[String]) -> reqwest::Client {
+        let now = match &self.proxies {
+            Some(proxies) => proxies.routes(hosts).await,
+            None => Vec::new(),
+        };
         let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         let changed = |(host, proxy): &(String, Option<url::Url>)| {
             open.routes.get(host).is_some_and(|old| old != proxy)
@@ -157,11 +156,8 @@ impl ReqwestClient {
     async fn fetch(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| HttpError::Other(format!("invalid method {:?}", req.method)))?;
-        let hosts = &req.allowed_hosts;
-        if let Some(proxies) = &self.proxies {
-            proxies.prepare(hosts.iter().map(String::as_str)).await;
-        }
-        let mut builder = self.client(hosts).request(method, &req.url);
+        let client = self.client(&req.allowed_hosts).await;
+        let mut builder = client.request(method, &req.url);
         for (name, value) in &req.headers {
             builder = builder.header(name, value);
         }
@@ -843,16 +839,17 @@ mod tests {
         let read = now.clone();
         let proxies = Proxies::reading(move || Some(read.lock().unwrap().clone()));
         let (client, url) = direct(&site, proxies);
-        // How often the proxy was asked after two requests with each setting.
-        for (servers, asked) in [
-            (String::new(), 0),
-            (proxy.addr.to_string(), 1),
-            (String::new(), 1),
-            (proxy.addr.to_string(), 2),
+        // How often the proxy was asked after two requests with each setting. A
+        // widget may write the host with capitals.
+        for (servers, asked, host) in [
+            (String::new(), 0, "api.example.com"),
+            (proxy.addr.to_string(), 1, "API.example.com"),
+            (String::new(), 1, "api.example.com"),
+            (proxy.addr.to_string(), 2, "API.example.com"),
         ] {
             now.lock().unwrap().servers = servers;
             for _ in 0..2 {
-                let req = get(&url, &["api.example.com"]);
+                let req = get(&url, &[host]);
                 assert_eq!(client.send(req).await.unwrap().body, "hi");
                 assert_eq!(proxy.asked().len(), asked);
             }

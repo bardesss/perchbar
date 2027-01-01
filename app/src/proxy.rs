@@ -402,9 +402,15 @@ impl Proxies {
     /// wait. Takes at most [`ANSWER_LIMIT`]. A later answer is for a next
     /// request; until then the last one counts.
     pub async fn prepare(&self, hosts: impl IntoIterator<Item = &str>) {
-        let Some(settings) = (self.0.read)().filter(Settings::has_script) else {
+        if let Some(settings) = (self.0.read)() {
+            self.ask(&settings, hosts).await;
+        }
+    }
+
+    async fn ask(&self, settings: &Settings, hosts: impl IntoIterator<Item = &str>) {
+        if !settings.has_script() {
             return;
-        };
+        }
         let mut names: Vec<String> = hosts
             .into_iter()
             .filter_map(|host| Url::parse(&format!("https://{host}/")).ok())
@@ -416,9 +422,35 @@ impl Proxies {
         if names.is_empty() {
             return;
         }
-        let inner = self.0.clone();
+        let (inner, settings) = (self.0.clone(), settings.clone());
         let wait = move || inner.ask_for(&settings, &names);
         let _ = tokio::task::spawn_blocking(wait).await;
+    }
+
+    /// [`Proxies::prepare`], and then the proxy for each of `hosts`, in lower
+    /// case. `None` is a direct connection.
+    pub async fn routes(&self, hosts: &[String]) -> Vec<(String, Option<Url>)> {
+        let settings = (self.0.read)().unwrap_or_default();
+        self.ask(&settings, hosts.iter().map(String::as_str)).await;
+        let route = |host: &String| {
+            let url = Url::parse(&format!("https://{host}/")).ok()?;
+            let proxy = self.known_proxy(&settings, &url);
+            Some((url.host_str()?.to_string(), proxy))
+        };
+        hosts.iter().filter_map(route).collect()
+    }
+
+    /// The proxy for `url` in `settings`, with the answers there are now. Does
+    /// not wait, also when the settings have changed in the meantime.
+    fn known_proxy(&self, settings: &Settings, url: &Url) -> Option<Url> {
+        let host = url.host_str().filter(|_| may_use_proxy(url))?;
+        let known = self.0.known();
+        if settings.has_script() && known.settings == *settings {
+            if let Some(list) = known.list(host) {
+                return known.first(list, Instant::now());
+            }
+        }
+        settings.manual_proxy(url)
     }
 
     /// Remembers that the proxy for `url` could not be reached by a request that
@@ -478,16 +510,13 @@ impl Proxies {
         if settings.has_script() {
             let mut known = self.0.known();
             known.follow(&settings);
-            if !known.hosts.contains_key(host) {
-                drop(known);
+            let asked = known.hosts.contains_key(host);
+            drop(known);
+            if !asked {
                 self.0.ask_for(&settings, &[host.to_string()]);
-                known = self.0.known();
-            }
-            if let Some(list) = known.list(host) {
-                return known.first(list, Instant::now());
             }
         }
-        settings.manual_proxy(url)
+        self.known_proxy(&settings, url)
     }
 }
 
@@ -1204,6 +1233,34 @@ mod tests {
         }
         next.await.unwrap();
         assert_eq!(pick(&proxies, A).as_deref(), Some("http://p:3/"));
+    }
+
+    /// The settings can change while Perchbar waits for the answers.
+    #[tokio::test]
+    async fn all_hosts_of_a_request_wait_once() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let count = AtomicU32::new(0);
+        let read = move || {
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            Some(Settings {
+                script: Some(format!("http://pac.example/{n}")),
+                ..everything()
+            })
+        };
+        let proxies = Proxies::new(read, |_, _, _| {});
+        let started = Instant::now();
+        let hosts = ["A.example.com", "b.example.com"].map(String::from);
+        let routes = proxies.routes(&hosts).await;
+        let waited = started.elapsed().as_millis();
+        assert!((2_900..4_500).contains(&waited), "{waited}");
+        let manual = Url::parse("http://manual:1").ok();
+        // The second host is an exception.
+        let expected = [("a.example.com", manual), ("b.example.com", None)];
+        assert_eq!(
+            routes,
+            expected.map(|(host, proxy)| (host.to_string(), proxy))
+        );
     }
 
     #[test]
