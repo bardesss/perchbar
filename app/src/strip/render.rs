@@ -119,7 +119,7 @@ pub fn output_for<'a>(model: &'a StripModel, instance_id: &str) -> Option<(&'a O
     }
 }
 
-/// (dot count, active index) for a rotating slot.
+/// (dot count, active index) for a slot with dots.
 fn rotation_dots(model: &StripModel, slot: &PlacedSlot) -> Option<(usize, usize)> {
     let frame = slot.frame.as_ref();
     if let Some((out, _)) = frame.and_then(|f| output_for(model, &f.instance_id)) {
@@ -745,7 +745,7 @@ impl Renderer {
             Some((frame, stale, fr)) => {
                 if let Some(mark) = pointer.button.filter(|_| hovered) {
                     let (w, h) = (slot.width_dip, ctx.height);
-                    let areas = button_areas(frame, w, h, slot.rotating, column, self);
+                    let areas = button_areas(frame, w, h, slot.dots, column, self);
                     if let Some(a) = areas.iter().find(|a| a.index == mark.index) {
                         let a = a.drawn;
                         let color = match mark.pressed {
@@ -787,7 +787,7 @@ impl Renderer {
             }
             None => ctx.dot((left + right) / 2.0, cy, DOT_DIP, ctx.pal.muted)?,
         }
-        if slot.rotating {
+        if slot.dots {
             if let Some((n, active)) = rotation_dots(model, slot) {
                 let span = (n - 1) as f32 * ROTATE_DOT_STEP_DIP;
                 let x0 = (left + right) / 2.0 - span / 2.0;
@@ -805,7 +805,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// A frame's lines, centered in the slot above its rotation dots.
+    /// A frame's lines, centered in the slot above its dots, if it has them.
     fn draw_lines(
         &mut self,
         ctx: &Ctx,
@@ -815,7 +815,7 @@ impl Renderer {
     ) -> windows::core::Result<()> {
         let lines = lines(frame, slot.width_dip, self);
         let max_right = slot.x_dip + slot.width_dip - COLUMN_PAD_DIP;
-        let mut y = lines_top(&lines, ctx.height, slot.rotating);
+        let mut y = lines_top(&lines, ctx.height, slot.dots);
         for line in &lines {
             let inset = content_inset(&line.block, line.width, self);
             let x = slot.x_dip + (slot.width_dip - line.width) / 2.0 + inset;
@@ -1225,7 +1225,7 @@ mod tests {
     use crate::strip::layout::{
         flyout_rows, layout, Area, ButtonMark, RotationState, SLOT_GAP_DIP,
     };
-    use crate::strip::model::{Slot, SlotKind, SlotState};
+    use crate::strip::model::{Member, Slot, SlotKind, SlotState};
     use crate::strip::motion::{slide_total, Motion};
     use crate::strip::theme;
     use std::path::PathBuf;
@@ -1286,6 +1286,7 @@ mod tests {
             height_dip,
             scale,
             available_dip: 500.0,
+            dots: true,
         }
     }
 
@@ -1449,7 +1450,7 @@ mod tests {
                 differ_only_in(&hover, &press, area, (0.0, 0.0), scale);
             }
             let ids = ["s1".to_string()];
-            let mut row = flyout_rows(&model, &RotationState::default(), &ids, &r).remove(0);
+            let mut row = flyout_rows(&model, &RotationState::default(), &ids, true, &r).remove(0);
             (row.x_dip, row.width_dip) = (8.0, 144.0);
             let area = button_areas(&frame, 144.0, FLYOUT_ROW_DIP, false, false, &r)[1].drawn;
             let size = (px(160.0, scale), px(56.0, scale));
@@ -1759,6 +1760,7 @@ mod tests {
                 height_dip: 48.0,
                 scale,
                 available_dip: 500.0,
+                dots: true,
             };
             let l = layout(&model, &RotationState::default(), &m, &r);
             let b = r
@@ -1786,6 +1788,7 @@ mod tests {
             height_dip: 48.0,
             scale: 1.5,
             available_dip: 500.0,
+            dots: true,
         };
         let l = layout(&model, &RotationState::default(), &m, &r);
         let b = r
@@ -1814,6 +1817,7 @@ mod tests {
             height_dip: 48.0,
             scale: 1.0,
             available_dip: 96.0,
+            dots: true,
         };
         // Two slots of 24 and "+2" of 24, with gaps of 12.
         let l = layout(&model, &RotationState::default(), &m, &r);
@@ -1829,6 +1833,110 @@ mod tests {
         assert!(!drawn(24, 36) && !drawn(60, 72));
     }
 
+    /// `text` in two frames, and a group of two such widgets with one frame.
+    fn rotating_models() -> [StripModel; 2] {
+        let mut frames = text_model("12:34");
+        let SlotKind::Single {
+            state,
+            widget_dir,
+            instance_id,
+            ..
+        } = &mut frames.slots[0].kind
+        else {
+            unreachable!()
+        };
+        let member = Member {
+            instance_id: instance_id.clone(),
+            widget_dir: Arc::clone(widget_dir),
+            state: state.clone(),
+        };
+        let SlotState::Ok(o) = state else {
+            unreachable!()
+        };
+        o.frames.push(o.frames[0].clone());
+        let mut group = frames.clone();
+        let other = Member {
+            instance_id: "s2".into(),
+            ..member.clone()
+        };
+        group.slots[0].kind = SlotKind::Group {
+            interval: 5,
+            members: vec![member, other],
+        };
+        [frames, group]
+    }
+
+    /// The first and last of `0..n` with something drawn.
+    fn extent(n: i32, drawn: impl Fn(i32) -> bool) -> (i32, i32) {
+        let mut on = (0..n).filter(|&i| drawn(i));
+        let first = on.next().expect("something drawn");
+        (first, on.last().unwrap_or(first))
+    }
+
+    #[test]
+    fn dots_are_drawn_only_when_they_are_on() {
+        let mut r = Renderer::new().expect("renderer");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let once = text_model("12:34");
+        for model in rotating_models() {
+            for (vertical, scale) in [(false, 1.0_f32), (false, 1.5), (true, 1.0), (true, 1.5)] {
+                let mut draw = |model: &StripModel, dots| {
+                    let m = Metrics {
+                        vertical,
+                        dots,
+                        ..metrics(48.0, scale)
+                    };
+                    let l = layout(model, &RotationState::default(), &m, &r);
+                    r.render(&l, model, &m, &pal, Pointer::default(), &still(model))
+                        .expect("render")
+                };
+                let (with, without) = (draw(&model, true), draw(&model, false));
+                let rows = |b: &Bitmap| {
+                    extent(b.height, |y| {
+                        let row = (y * b.width * 4) as usize..((y + 1) * b.width * 4) as usize;
+                        b.pixels[row].iter().any(|&p| p > NEARLY_CLEAR[3])
+                    })
+                };
+                // Without dots it is drawn as a widget that does not rotate:
+                // the text in the same place, the middle.
+                assert!(without == draw(&once, false), "{vertical} {scale}");
+                let (top, bottom) = rows(&without);
+                assert_eq!(rows(&with).0, top, "{vertical} {scale}");
+                assert!(rows(&with).1 > bottom, "{vertical} {scale}");
+                let room = if vertical { px(6.0, scale) } else { 0 };
+                assert_eq!(with.height - without.height, room, "{vertical} {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_flyout_draws_dots_only_when_they_are_on() {
+        let mut r = Renderer::new().expect("renderer");
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let once = text_model("12:34");
+        for model in rotating_models() {
+            let mut draw = |model: &StripModel, dots| {
+                let ids = ["s1".to_string()];
+                let mut row =
+                    flyout_rows(model, &RotationState::default(), &ids, dots, &r).remove(0);
+                (row.x_dip, row.width_dip) = (8.0, 144.0);
+                r.render_flyout(
+                    (160, 56),
+                    1.0,
+                    &[(row, 8.0)],
+                    model,
+                    &pal,
+                    Pointer::default(),
+                    &still(model),
+                )
+                .expect("render")
+            };
+            let without = draw(&model, false);
+            assert!(draw(&model, true) != without);
+            assert!(without == draw(&once, false));
+        }
+    }
+
     #[test]
     fn flyout_renders_rounded_panel_and_rows() {
         let mut r = Renderer::new().expect("renderer");
@@ -1837,6 +1945,7 @@ mod tests {
             &model,
             &RotationState::default(),
             &["s1".into()],
+            true,
             &r,
         )
         .remove(0);
@@ -1890,6 +1999,7 @@ mod tests {
             height_dip: 48.0,
             scale: 1.0,
             available_dip: 500.0,
+            dots: true,
         };
         let pal = theme::palette(false, [0, 120, 212, 255]);
         let b = r

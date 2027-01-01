@@ -1,12 +1,13 @@
 <script lang="ts">
-  // The Settings page, for Perchbar itself: Start with Windows and where the
-  // strip goes, then version and updates, then the log folder and Quit.
+  // The Settings page, for Perchbar itself: Start with Windows, where the
+  // strip goes and how it looks, then version and updates, then the log folder and Quit.
   import { onDestroy, untrack } from "svelte";
   import {
     openLogFolder,
     quitApp,
     setAutostart,
     setEdgeOffset,
+    setShowDots,
     setSide,
     type AutostartNote,
     type CommandError,
@@ -21,6 +22,7 @@
     autostartNote: AutostartNote | null;
     side: Side;
     edgeOffset: number;
+    showDots: boolean;
     checkUpdates: boolean;
     autoUpdate: boolean;
     /** Null in the Store version: nothing about updates is shown. */
@@ -37,6 +39,7 @@
     autostartNote,
     side,
     edgeOffset,
+    showDots,
     checkUpdates,
     autoUpdate,
     update,
@@ -153,6 +156,29 @@
     if (draft === typed) draft = null;
   }
 
+  let dotsError: string | null = $state(null);
+  let savingDots = $state(false);
+
+  async function toggleDots(e: Event) {
+    const box = e.currentTarget as HTMLInputElement;
+    // As with Start with Windows.
+    if (savingDots) {
+      box.checked = !box.checked;
+      return;
+    }
+    savingDots = true;
+    dotsError = null;
+    try {
+      await setShowDots(box.checked);
+    } catch (err) {
+      dotsError = (err as CommandError).message;
+      tellLost("Show dots under rotating widgets", dotsError);
+    }
+    await onchanged();
+    box.checked = showDots;
+    savingDots = false;
+  }
+
   async function atBottom(command: () => Promise<void>) {
     bottomError = null;
     try {
@@ -226,6 +252,20 @@
         />
       </div>
       {#if offsetError}<p id="edge-offset-error" class="field-error" role="alert">{offsetError}</p>{/if}
+      <div class="row">
+        <label for="show-dots">Show dots under rotating widgets</label>
+        <input
+          id="show-dots"
+          class="switch"
+          type="checkbox"
+          role="switch"
+          checked={showDots}
+          aria-describedby={dotsError ? "show-dots-error" : undefined}
+          aria-busy={savingDots}
+          onchange={toggleDots}
+        />
+      </div>
+      {#if dotsError}<p id="show-dots-error" class="field-error" role="alert">{dotsError}</p>{/if}
     </div>
   </div>
   <div class="part" role="group" aria-labelledby="updates-title">

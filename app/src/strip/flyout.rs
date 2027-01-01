@@ -34,6 +34,8 @@ const REOPEN_GUARD: Duration = Duration::from_millis(300);
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct FlyoutKey {
     pub generation: u64,
+    /// Whether rows that rotate get dots.
+    pub dots: bool,
     /// Sorted (slot id, shown member).
     pub groups: Vec<(String, usize)>,
     /// Sorted (instance id, shown frame).

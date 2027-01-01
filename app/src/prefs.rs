@@ -23,8 +23,11 @@ pub struct AppPrefs {
     /// Extra room to leave at that end, in DIPs.
     #[serde(default, deserialize_with = "lenient_offset")]
     pub edge_offset: u32,
+    /// Dots under a widget or group that rotates.
+    #[serde(default = "on", deserialize_with = "lenient_on")]
+    pub show_dots: bool,
     /// Look for a new version once a day.
-    #[serde(default = "on", deserialize_with = "lenient_check_updates")]
+    #[serde(default = "on", deserialize_with = "lenient_on")]
     pub check_updates: bool,
     /// Install it without asking. Never on without `check_updates`.
     #[serde(default, deserialize_with = "lenient_auto_update")]
@@ -42,6 +45,7 @@ impl AppPrefs {
             autostart,
             side: Side::default(),
             edge_offset: 0,
+            show_dots: true,
             check_updates: true,
             auto_update: false,
         }
@@ -68,8 +72,8 @@ fn lenient_offset<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(n.min(EDGE_OFFSET_MAX.into()) as u32)
 }
 
-/// Anything but true or false counts as the default.
-fn lenient_check_updates<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+/// Anything but true or false counts as on, the default.
+fn lenient_on<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(v.as_bool().unwrap_or(true))
 }
@@ -391,6 +395,28 @@ mod tests {
             std::fs::write(&path, json).unwrap();
             let got = load(&path).unwrap();
             assert_eq!((got.autostart, got.side), (false, side));
+        }
+    }
+
+    #[test]
+    fn dots_are_on_unless_the_file_says_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        for (json, on) in [
+            // As before this setting.
+            ("", true),
+            (r#", "showDots": true"#, true),
+            (r#", "showDots": false"#, false),
+            (r#", "showDots": "no""#, true),
+            (r#", "showDots": null"#, true),
+        ] {
+            let text = format!(r#"{{"autostart": false, "side": "left"{json}}}"#);
+            std::fs::write(&path, text).unwrap();
+            let got = load(&path).unwrap();
+            assert_eq!((got.autostart, got.side), (false, Side::Left), "{json}");
+            assert_eq!(got.show_dots, on, "{json}");
+            save(&path, &got).unwrap();
+            assert_eq!(load(&path), Some(got), "{json}");
         }
     }
 
