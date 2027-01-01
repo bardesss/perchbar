@@ -139,6 +139,7 @@ mod tests {
                 at: Instant::now(),
                 player,
             }),
+            battery: None,
         })
         .await?;
         let stored = std::fs::read(dir.path().join("inst-1.json")).unwrap();

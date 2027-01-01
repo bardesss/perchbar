@@ -6,8 +6,9 @@
 //! never overlap. `refresh_now` uses `Notify::notify_one`, which stores at most
 //! one permit, so a request made during a run queues exactly one follow-up.
 //! A click on a button (`click`) waits in a queue of its own and always gets
-//! its own run. A change in what is playing (`media_changed`) waits apart from
-//! both, because it must not bring a run forward after a failure.
+//! its own run. A change in what is playing or in the devices
+//! (`media_changed`, `battery_changed`) waits apart from both, because it
+//! must not bring a run forward after a failure.
 //! At most `MAX_CONCURRENT_RUNS` runs execute at once across all instances.
 //!
 //! All waiting is done with timers (no polling), so an idle scheduler uses no CPU.
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 
+use crate::battery::Battery;
 use crate::display::Output;
 use crate::instances::{self, Instances};
 use crate::logbook::{LogBook, LogLevel};
@@ -263,7 +265,9 @@ struct Running {
     clicks: VecDeque<String>,
     /// The widget may see what is playing.
     media: bool,
-    /// What is playing changed.
+    /// The widget may see the battery of devices.
+    battery: bool,
+    /// What it may see changed.
     changed: Arc<Notify>,
     task: JoinHandle<()>,
 }
@@ -336,14 +340,38 @@ impl Inner {
     }
 }
 
+/// What Perchbar itself knows and a widget can get with a permission.
+#[derive(Clone)]
+pub struct Sources {
+    pub media: Arc<dyn Media>,
+    pub battery: Arc<dyn Battery>,
+}
+
+impl Sources {
+    /// Nothing at all, for tests that are not about them.
+    pub fn none() -> Sources {
+        Sources {
+            media: Arc::new(crate::media::NoMedia),
+            battery: Arc::new(crate::battery::NoBattery),
+        }
+    }
+}
+
+/// Which sources a running widget may see.
+#[derive(Clone, Copy, Default)]
+struct Listening {
+    media: bool,
+    battery: bool,
+}
+
 struct Shared {
     /// The runtime the scheduler started in. Loops are spawned through it,
     /// so handle methods work from threads outside the runtime (the strip).
     runtime: tokio::runtime::Handle,
     http: Arc<dyn HttpClient>,
-    media: Arc<dyn Media>,
-    /// What `media` was last told. Locked before `inner`, never after.
-    listening: Mutex<bool>,
+    sources: Sources,
+    /// What `sources` were last told. Locked before `inner`, never after.
+    listening: Mutex<Listening>,
     runner: Runner,
     semaphore: Arc<Semaphore>,
     publish: Box<dyn Fn(StripModel) + Send + Sync>,
@@ -363,15 +391,25 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Listens to what is playing while a running widget may see it. Called
+    /// Listens to each source while a running widget may see it. Called
     /// without the state lock after every change in what runs.
-    fn follow_media(&self) {
+    fn follow_sources(&self) {
         let mut listening = self.listening.lock().unwrap_or_else(|p| p.into_inner());
         // Read here, so that the last of two calls at once is right.
-        let want = self.lock().tasks.values().any(|running| running.media);
-        if want != *listening {
-            *listening = want;
-            self.media.listen(want);
+        let want = {
+            let inner = self.lock();
+            let any = |sees: fn(&Running) -> bool| inner.tasks.values().any(sees);
+            Listening {
+                media: any(|r| r.media),
+                battery: any(|r| r.battery),
+            }
+        };
+        let was = std::mem::replace(&mut *listening, want);
+        if want.media != was.media {
+            self.sources.media.listen(want.media);
+        }
+        if want.battery != was.battery {
+            self.sources.battery.listen(want.battery);
         }
     }
 
@@ -405,7 +443,7 @@ impl Shared {
             // After the model: until then the strip shows the ones before.
             if covers != *shown {
                 *shown = covers.clone();
-                self.media.shown(covers);
+                self.sources.media.shown(covers);
             }
         }
         result
@@ -544,7 +582,7 @@ impl Scheduler {
         widgets: HashMap<String, WidgetEntry>,
         instances: Instances,
         http: Arc<dyn HttpClient>,
-        media: Arc<dyn Media>,
+        sources: Sources,
         secrets: SecretStore,
         publish: impl Fn(StripModel) + Send + Sync + 'static,
     ) -> SchedulerHandle {
@@ -552,7 +590,7 @@ impl Scheduler {
             widgets,
             instances,
             http,
-            media,
+            sources,
             secrets,
             sandbox_runner(),
             paths::instances_file(),
@@ -565,7 +603,7 @@ impl Scheduler {
         widgets: HashMap<String, WidgetEntry>,
         instances: Instances,
         http: Arc<dyn HttpClient>,
-        media: Arc<dyn Media>,
+        sources: Sources,
         secrets: SecretStore,
         runner: Runner,
         instances_path: PathBuf,
@@ -575,7 +613,7 @@ impl Scheduler {
             widgets,
             instances,
             http,
-            media,
+            sources,
             secrets,
             runner,
             instances_path,
@@ -589,7 +627,7 @@ impl Scheduler {
         widgets: HashMap<String, WidgetEntry>,
         instances: Instances,
         http: Arc<dyn HttpClient>,
-        media: Arc<dyn Media>,
+        sources: Sources,
         secrets: SecretStore,
         runner: Runner,
         instances_path: PathBuf,
@@ -599,8 +637,8 @@ impl Scheduler {
         let shared = Arc::new(Shared {
             runtime: tokio::runtime::Handle::current(),
             http,
-            media,
-            listening: Mutex::new(false),
+            sources,
+            listening: Mutex::default(),
             runner,
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_RUNS)),
             publish: Box::new(publish),
@@ -636,7 +674,7 @@ impl Scheduler {
         drop(inner);
         (shared.publish)(model);
         drop(order);
-        shared.follow_media();
+        shared.follow_sources();
         SchedulerHandle { shared }
     }
 }
@@ -648,7 +686,8 @@ fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
     let guard = inner.guards.entry(id.clone()).or_default().clone();
     let instance = inner.data.instances.iter().find(|i| i.id == id);
     let widget = instance.and_then(|i| inner.widgets.get(&i.widget));
-    let media = widget.is_some_and(|w| w.approved.media);
+    let may = |sees: fn(&Permissions) -> bool| widget.is_some_and(|w| sees(&w.approved));
+    let (media, battery) = (may(|p| p.media), may(|p| p.battery));
     let task = shared.runtime.spawn(instance_loop(
         shared.clone(),
         id.clone(),
@@ -663,6 +702,7 @@ fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
             notify,
             clicks,
             media,
+            battery,
             changed,
             task,
         },
@@ -711,15 +751,16 @@ async fn instance_loop(
         };
         // As late as possible, and after forgetting the changes so far: the
         // list has them.
-        let may_see_media = ctx.permissions.media;
-        ctx.media = may_see_media.then(|| {
+        let (may_see_media, may_see_battery) = (ctx.permissions.media, ctx.permissions.battery);
+        if may_see_media || may_see_battery {
             std::pin::pin!(changed.notified()).enable();
-            MediaRun {
-                sessions: shared.media.sessions(),
-                at: tokio::time::Instant::now().into_std(),
-                player: shared.media.clone(),
-            }
+        }
+        ctx.media = may_see_media.then(|| MediaRun {
+            sessions: shared.sources.media.sessions(),
+            at: tokio::time::Instant::now().into_std(),
+            player: shared.sources.media.clone(),
         });
+        ctx.battery = may_see_battery.then(|| shared.sources.battery.devices());
         let media_at = ctx.media.as_ref().map(|m| m.at);
         // The run lives in its own task that owns the guard and the permit.
         // Aborting this loop (stop, shutdown) only drops the join handle, so
@@ -754,9 +795,10 @@ async fn instance_loop(
             }
             Err(e) => {
                 failures = failures.saturating_add(1);
+                let private = may_see_media || may_see_battery;
                 log::warn!(
                     "widget run failed for {id}: {}",
-                    for_log_file(&e, failure.as_deref().unwrap_or_default(), may_see_media)
+                    for_log_file(&e, failure.as_deref().unwrap_or_default(), private)
                 );
                 // The user gets the widget's own message; the kind of error
                 // and the line in the script are only in the log.
@@ -797,10 +839,10 @@ async fn instance_loop(
 
 /// What the log file gets of a failed run. An error can quote what the widget
 /// was busy with, such as an address with a title in it, so of a widget that
-/// sees media only the kind of error is written. The settings window has the
-/// rest, in memory.
-fn for_log_file(e: &RunError, failure: &str, media: bool) -> String {
-    match media {
+/// sees something private only the kind of error is written. The settings
+/// window has the rest, in memory.
+fn for_log_file(e: &RunError, failure: &str, private: bool) -> String {
+    match private {
         true => format!("{} (more in the log of the widget)", e.kind()),
         false => failure.to_string(),
     }
@@ -838,6 +880,7 @@ fn make_context(shared: &Shared, id: &str, notify: &Arc<Notify>) -> Option<(RunC
         action,
         // Filled in when the run gets its place.
         media: None,
+        battery: None,
     };
     Some((ctx, manifest.refresh, inner.epoch(id)))
 }
@@ -918,6 +961,14 @@ impl SchedulerHandle {
     pub fn media_changed(&self) {
         let inner = self.shared.lock();
         for running in inner.tasks.values().filter(|r| r.media) {
+            running.changed.notify_one();
+        }
+    }
+
+    /// A device came or went, or its level changed. As [`Self::media_changed`].
+    pub fn battery_changed(&self) {
+        let inner = self.shared.lock();
+        for running in inner.tasks.values().filter(|r| r.battery) {
             running.changed.notify_one();
         }
     }
@@ -1067,7 +1118,7 @@ impl SchedulerHandle {
             shared.saver.submit(inner.data.clone());
             Ok((out, true))
         });
-        shared.follow_media();
+        shared.follow_sources();
         edited
     }
 
@@ -1091,7 +1142,7 @@ impl SchedulerHandle {
             }
             reconcile(shared, inner);
         });
-        shared.follow_media();
+        shared.follow_sources();
     }
 
     /// Forgets a widget. Its instances stop and leave the strip but stay in
@@ -1102,7 +1153,7 @@ impl SchedulerHandle {
             inner.widgets.remove(id);
             reconcile(shared, inner);
         });
-        shared.follow_media();
+        shared.follow_sources();
     }
 
     /// Hides or shows an instance (see `apply`).
@@ -1157,7 +1208,7 @@ impl SchedulerHandle {
                 inner.stop(&id);
             }
         }
-        self.shared.follow_media();
+        self.shared.follow_sources();
         if !self.flush_saves(SHUTDOWN_SAVE_WAIT) {
             log::warn!("instances.json was not saved");
         }
@@ -1167,12 +1218,13 @@ impl SchedulerHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::battery::fake::{device, FakeBattery};
+    use crate::battery::Kind;
     use crate::display::{Block, Color, Frame, TextSize};
     use crate::instances::{Group, Instance};
     use crate::logbook::LogLevel;
     use crate::manifest::Permissions;
     use crate::media::fake::{session, FakeMedia};
-    use crate::media::NoMedia;
     use crate::sandbox::{HttpFuture, HttpRequest};
     use crate::secrets::SecretStore;
     use crate::strip::model::{Member, SlotKind, SlotState};
@@ -1250,6 +1302,7 @@ mod tests {
         path: PathBuf,
         secrets: SecretStore,
         media: Arc<FakeMedia>,
+        battery: Arc<FakeBattery>,
         _dir: tempfile::TempDir,
     }
 
@@ -1289,11 +1342,16 @@ mod tests {
             let sink = published.clone();
             let secrets = test_store(&dir);
             let media: Arc<FakeMedia> = Arc::default();
+            let battery: Arc<FakeBattery> = Arc::default();
+            let sources = Sources {
+                media: media.clone(),
+                battery: battery.clone(),
+            };
             let handle = Scheduler::start_with_writer(
                 widgets,
                 data,
                 Arc::new(NoHttp),
-                media.clone(),
+                sources,
                 secrets.clone(),
                 runner,
                 path.clone(),
@@ -1307,6 +1365,7 @@ mod tests {
                 path,
                 secrets,
                 media,
+                battery,
                 _dir: dir,
             }
         }
@@ -1544,7 +1603,7 @@ mod tests {
                 widgets(),
                 data(vec![inst(1, true)]),
                 Arc::new(NoHttp),
-                Arc::new(NoMedia),
+                Sources::none(),
                 test_store(&dir),
                 Arc::new(|_| Box::pin(async { Ok(out("x")) })),
                 dir.path().join("i.json"),
@@ -1642,7 +1701,7 @@ mod tests {
                 widgets(),
                 data(vec![inst(1, false), inst(2, false)]),
                 Arc::new(NoHttp),
-                Arc::new(NoMedia),
+                Sources::none(),
                 test_store(&dir),
                 Arc::new(|_| Box::pin(std::future::pending())),
                 path.clone(),
@@ -1986,7 +2045,7 @@ mod tests {
             widgets,
             data(vec![inst(1, false)]),
             Arc::new(NoHttp),
-            Arc::new(NoMedia),
+            Sources::none(),
             test_store(&dir),
             runner,
             dir.path().join("i.json"),
@@ -2043,7 +2102,7 @@ mod tests {
             widgets,
             data((1..=count).map(|n| inst(n, false)).collect()),
             Arc::new(NoHttp),
-            Arc::new(NoMedia),
+            Sources::none(),
             test_store(&dir),
             slow_runner(c),
             dir.path().join("i.json"),
@@ -2332,7 +2391,7 @@ mod tests {
         .unwrap();
         let approved = Permissions {
             network: vec!["approved.example.com".into()],
-            media: false,
+            ..Permissions::default()
         };
         let widgets = HashMap::from([(
             "w".to_string(),
@@ -2594,7 +2653,7 @@ mod tests {
                 widgets(),
                 data(vec![inst(1, false), inst(2, false)]),
                 Arc::new(NoHttp),
-                Arc::new(NoMedia),
+                Sources::none(),
                 test_store(&dir),
                 Arc::new(|_| Box::pin(std::future::pending())),
                 dir.path().join("i.json"),
@@ -2680,6 +2739,93 @@ mod tests {
 
     fn image(cover: &str) -> Output {
         crate::display::parse(json!({ "blocks": [{ "type": "image", "src": cover }] })).unwrap()
+    }
+
+    fn battery_entry() -> WidgetEntry {
+        let mut widget = entry("wdir");
+        widget.approved.battery = true;
+        widget
+    }
+
+    /// Instances 1 and 2 are of "w", which may see the battery of devices, 3
+    /// of "plain", which may not, and 4 of "player", which may see media.
+    fn battery_rig(f: impl Fn(RunContext) -> RunFuture + Send + Sync + 'static) -> Rig {
+        let other = |n, widget: &str| {
+            let mut i = inst(n, false);
+            i.widget = widget.into();
+            i
+        };
+        Rig::start_full(
+            HashMap::from([
+                ("w".to_string(), battery_entry()),
+                ("plain".to_string(), entry("plain")),
+                ("player".to_string(), media_entry()),
+            ]),
+            data(vec![
+                inst(1, false),
+                inst(2, true),
+                other(3, "plain"),
+                other(4, "player"),
+            ]),
+            Arc::new(f),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asks_for_devices_only_for_a_visible_approved_widget() {
+        let rig = battery_rig(|_| Box::pin(async { Ok(out("x")) }));
+        let listened = || std::mem::take(&mut *rig.battery.listened.lock().unwrap());
+        assert_eq!(listened(), [true]);
+        rig.handle.set_hidden(&id(3), true);
+        rig.handle.set_hidden(&id(4), true);
+        rig.handle.set_hidden(&id(2), false);
+        rig.handle.set_hidden(&id(1), true);
+        assert_eq!(listened(), [] as [bool; 0], "still one, or not for it");
+        rig.handle.set_hidden(&id(2), true);
+        assert_eq!(listened(), [false]);
+        rig.handle.set_hidden(&id(1), false);
+        assert_eq!(listened(), [true]);
+        let blocked = WidgetEntry {
+            blocked: Some("Review".into()),
+            ..battery_entry()
+        };
+        rig.handle.upsert_widget("w", blocked);
+        assert_eq!(listened(), [false]);
+        rig.handle.upsert_widget("w", entry("wdir"));
+        assert_eq!(listened(), [] as [bool; 0], "it may not see them any more");
+        assert_eq!(*rig.media.listened.lock().unwrap(), [true, false]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_in_the_devices_runs_only_the_widgets_that_see_them() {
+        type Got = Vec<(String, Option<Vec<u8>>)>;
+        let got: Arc<Mutex<Got>> = Arc::default();
+        let sink = got.clone();
+        let rig = battery_rig(move |ctx| {
+            let levels = ctx.battery.map(|all| all.iter().map(|d| d.level).collect());
+            sink.lock().unwrap().push((ctx.instance_id, levels));
+            Box::pin(async { Ok(out("x")) })
+        });
+        let taken = || {
+            let mut all = std::mem::take(&mut *got.lock().unwrap());
+            all.sort();
+            all
+        };
+        advance(3).await;
+        assert_eq!(
+            taken(),
+            [(id(1), Some(vec![])), (id(3), None), (id(4), None)]
+        );
+        for levels in [vec![60], vec![59], vec![59, 100], vec![]] {
+            let list = levels.iter().map(|l| device("M", Kind::Mouse, *l));
+            *rig.battery.list.lock().unwrap() = list.collect();
+            rig.handle.battery_changed();
+            advance(1).await;
+            assert_eq!(taken(), [(id(1), Some(levels))]);
+        }
+        rig.handle.media_changed();
+        advance(1).await;
+        assert_eq!(taken(), [(id(4), None)]);
     }
 
     #[tokio::test(start_paused = true)]

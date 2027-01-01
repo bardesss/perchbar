@@ -191,7 +191,7 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 \* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text), [Buttons](#buttons) and [What is playing](#what-is-playing).
 
 - **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color, in a lighter or darker shade where the taskbar needs it) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
-- **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`. Any other name shows a dot.
+- **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`, and from 0.7.0 `headset`, `mouse`, `keyboard` and `controller`. Any other name shows a dot.
 - **Your own icon:** put an SVG or PNG file in the widget folder and use `{ "type": "icon", "src": "logo.svg" }`. With `"tint": true` the whole icon gets the block's color. Text inside an SVG is not drawn, so turn it into shapes first.
 
 To show several things in turn, return `frames`. Each frame has its own `blocks` and `tooltip`, and `rotate` is the whole number of seconds per frame (6 by default, at least 2):
@@ -300,7 +300,9 @@ const data = await res.json();
 
 **`media`** tells what is playing on this PC. It only exists with the permission for it. See [What is playing](#what-is-playing).
 
-`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time`, `action` and `media` come in through `update({ ... })`.
+**`battery`** tells the battery levels of connected Bluetooth devices. It only exists with the permission for it. See [Bluetooth batteries](#bluetooth-batteries).
+
+`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time`, `action`, `media` and `battery` come in through `update({ ... })`.
 
 ## Websites and approval
 
@@ -400,6 +402,54 @@ export default async function update({ media, action }) {
 The widget **Now Playing** that comes with Perchbar is a complete example, with settings and with the title and artist in turn: [`widgets/now-playing`](../widgets/now-playing).
 
 Perchbar itself never writes a title, artist or album to its log file. When your widget fails, that file only says what kind of error it was. The message is in the **Log** of the widget, which Perchbar forgets when it closes. What you give to `log`, `storage` or `fetch` does leave the widget, so leave titles out there.
+
+## Bluetooth batteries
+
+A widget can show the battery of the Bluetooth devices that are connected, such as a headset, a mouse or a keyboard. This needs Perchbar 0.7.0 or newer. It starts with a permission in `widget.json`:
+
+```json
+{
+  "id": "my-batteries",
+  "name": "My Batteries",
+  "formatVersion": 1,
+  "permissions": { "battery": true }
+}
+```
+
+When someone installs the widget, Perchbar says: "This widget can see the names and battery levels of your connected Bluetooth devices." If you add the permission later, the widget stops after **Reload** until they choose **Allow**.
+
+`battery.devices()` gives a list of devices, by name. It stays the same during a run. Each device has:
+
+| Field | What it is |
+|---|---|
+| `name` | The name of the device. Two devices can have the same one. At most 200 characters. |
+| `kind` | `"headset"` (also headphones and earbuds), `"mouse"`, `"keyboard"`, `"controller"` or `"other"` |
+| `level` | A whole number from 0 to 100. Some devices only tell it in steps, such as 10. |
+
+The list is empty when Bluetooth is off, when nothing is connected and when Windows does not answer. It can also be empty in the first run after Perchbar starts or the widget is switched on; the widget runs again as soon as the list is there. A device that does not tell Windows its level is not in it. Neither is one with a USB receiver of its own, or the battery of the laptop. Windows does not say whether a device is charging.
+
+The widget runs every `refresh` seconds as always, and also shortly after a device comes or goes or a level changes. After a failed run it waits for the normal next try.
+
+```js
+export default async function update({ battery }) {
+  const devices = battery.devices();
+  if (!devices.length) return { hide: "No device is connected" };
+
+  const lowest = devices.reduce((a, b) => (b.level < a.level ? b : a));
+  const color = lowest.level <= 20 ? "warn" : "default";
+  return {
+    blocks: [
+      { type: "icon", name: lowest.kind === "other" ? "battery" : lowest.kind, color },
+      { type: "text", value: `${lowest.level}%`, color },
+    ],
+    tooltip: devices.map((d) => `${d.name}: ${d.level}%`).join("\n"),
+  };
+}
+```
+
+The widget **Device Battery** that comes with Perchbar is a complete example, with settings: [`widgets/device-battery`](../widgets/device-battery).
+
+The name of a device often holds the name of a person. Perchbar never writes it to its log file, and keeps the message of a failed run out of that file, as with [what is playing](#what-is-playing). What you give to `log`, `storage` or `fetch` does leave the widget, so leave names out there.
 
 ## Limits
 

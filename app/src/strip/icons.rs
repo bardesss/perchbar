@@ -28,6 +28,10 @@ const GLYPHS: &[(&str, char)] = &[
     ("pause", '\u{F8AE}'),
     ("next", '\u{F8AD}'),
     ("previous", '\u{F8AC}'),
+    ("headset", '\u{E95B}'),
+    ("mouse", '\u{E962}'),
+    ("keyboard", '\u{E92E}'),
+    ("controller", '\u{E7FC}'),
 ];
 
 pub fn codepoint(name: &str) -> Option<char> {
@@ -53,6 +57,13 @@ mod tests {
         assert_eq!(codepoint("clock"), Some('\u{E917}'));
         assert_eq!(codepoint("warning"), Some('\u{E7BA}'));
         assert_eq!(codepoint("globe"), Some('\u{E774}'));
+    }
+
+    #[test]
+    fn every_device_icon_resolves() {
+        for name in ["headset", "mouse", "keyboard", "controller", "battery"] {
+            assert!(codepoint(name).is_some(), "{name}");
+        }
     }
 
     #[test]

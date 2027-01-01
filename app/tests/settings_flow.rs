@@ -99,7 +99,7 @@ impl App {
             boot.widgets,
             boot.data,
             Arc::new(NoHttp),
-            Arc::new(perchbar::media::NoMedia),
+            perchbar::scheduler::Sources::none(),
             boot.secrets.clone(),
             fake_runner(seen.clone()),
             data_dir.join("instances.json"),
