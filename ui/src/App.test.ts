@@ -252,11 +252,11 @@ test("a version found while What's new is open appears in it", async () => {
   const { saved } = await openNews();
   const button = gear();
   button.focus();
-  const notes = "## [0.5.0] - 2027-01-02\n\n### Added\n\n- Brand new.\n";
-  saved.view = withWidgets(["a", "b"], { ...AVAILABLE, notes });
+  const notes = "## [99.0.0] - 2027-01-02\n\n### Added\n\n- Brand new.\n";
+  saved.view = withWidgets(["a", "b"], { ...AVAILABLE, version: "99.0.0", notes });
   await emit("perchbar://state-changed");
   await screen.findByText("Brand new.");
-  expect(screen.getAllByRole("heading", { level: 3 })[0].textContent).toBe("0.5.0");
+  expect(screen.getAllByRole("heading", { level: 3 })[0].textContent).toBe("99.0.0");
   expect(document.activeElement).toBe(button);
 });
 
