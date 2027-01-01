@@ -25,6 +25,7 @@
     "allow-set-autostart",
     "allow-set-side",
     "allow-set-edge-offset",
+    "allow-set-show-dots",
     "allow-set-check-updates",
     "allow-set-auto-update",
     "allow-check-for-updates",

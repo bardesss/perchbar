@@ -27,6 +27,8 @@ pub enum StripEvent {
     Model(StripModel),
     /// Where the strip goes from now on.
     Place(Place),
+    /// Whether widgets that rotate get dots.
+    Dots(bool),
     /// The newer version of Perchbar there is, for the menu.
     Update(Option<String>),
     Quit,
@@ -80,6 +82,8 @@ pub fn wake() {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RenderKey {
     pub generation: u64,
+    /// Whether slots that rotate get dots.
+    pub dots: bool,
     /// Sorted (slot id, shown member).
     pub groups: Vec<(String, usize)>,
     /// Sorted (instance id, shown frame).

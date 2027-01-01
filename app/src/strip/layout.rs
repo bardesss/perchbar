@@ -88,6 +88,8 @@ pub struct Metrics {
     pub scale: f32,
     /// Free length along the taskbar in DIPs.
     pub available_dip: f32,
+    /// Whether slots that rotate get dots.
+    pub dots: bool,
 }
 
 impl Metrics {
@@ -113,7 +115,8 @@ pub struct PlacedSlot {
     pub width_dip: f32,
     /// `None` while loading or when an error has nothing to show.
     pub frame: Option<FrameRef>,
-    pub rotating: bool,
+    /// Dots show which of its frames or members is on screen.
+    pub dots: bool,
     pub stale: bool,
     pub error: Option<String>,
 }
@@ -560,15 +563,15 @@ pub fn lines_height(lines: &[Line]) -> f32 {
 }
 
 /// Where the first of `lines` starts in a slot `height` tall: they are in the
-/// middle, above the dots of a rotating slot.
-pub fn lines_top(lines: &[Line], height: f32, rotating: bool) -> f32 {
-    let dots = if rotating { COLUMN_DOTS_DIP } else { 0.0 };
+/// middle, above its `dots` if it has them.
+pub fn lines_top(lines: &[Line], height: f32, dots: bool) -> f32 {
+    let dots = if dots { COLUMN_DOTS_DIP } else { 0.0 };
     (height - dots - lines_height(lines)) / 2.0
 }
 
-/// A slot's height in a column: its tallest frame plus padding, and room for
-/// the dots when it rotates, so rotation does not jitter the strip.
-fn slot_height(slot: &Slot, column: f32, m: &dyn Measure) -> f32 {
+/// A slot's height in a column: its tallest frame plus padding, so rotation
+/// does not jitter the strip, and room for the `dots` when it rotates.
+fn slot_height(slot: &Slot, column: f32, dots: bool, m: &dyn Measure) -> f32 {
     let (outputs, members) = match &slot.kind {
         SlotKind::Single { state, .. } => (vec![state_output(state)], 1),
         SlotKind::Group { members, .. } => (
@@ -582,14 +585,19 @@ fn slot_height(slot: &Slot, column: f32, m: &dyn Measure) -> f32 {
         .map(|f| lines_height(&lines(f, column, m)) + 2.0 * SLOT_PAD_DIP)
         .fold(0.0, f32::max);
     let rotates = members > 1 || shown().any(|o| o.frames.len() > 1);
-    let dots = if rotates { COLUMN_DOTS_DIP } else { 0.0 };
+    let dots = if dots && rotates {
+        COLUMN_DOTS_DIP
+    } else {
+        0.0
+    };
     tallest.max(EMPTY_SLOT_DIP) + dots
 }
 
-/// A slot's length along the taskbar; `column` as in [`Metrics::column`].
-fn slot_length(slot: &Slot, column: Option<f32>, m: &dyn Measure) -> f32 {
+/// A slot's length along the taskbar; `column` as in [`Metrics::column`],
+/// `dots` as in [`Metrics`].
+fn slot_length(slot: &Slot, column: Option<f32>, dots: bool, m: &dyn Measure) -> f32 {
     match column {
-        Some(w) => slot_height(slot, w, m),
+        Some(w) => slot_height(slot, w, dots, m),
         None => slot_width(slot, m),
     }
 }
@@ -611,7 +619,7 @@ fn slot_width(slot: &Slot, m: &dyn Measure) -> f32 {
     }
 }
 
-fn place(slot: &Slot, x: f32, width: f32, rot: &RotationState) -> PlacedSlot {
+fn place(slot: &Slot, x: f32, width: f32, rot: &RotationState, dots: bool) -> PlacedSlot {
     // The instance currently on show and whether the slot cycles members.
     let (shown, group_rotates) = match &slot.kind {
         SlotKind::Single {
@@ -645,7 +653,7 @@ fn place(slot: &Slot, x: f32, width: f32, rot: &RotationState) -> PlacedSlot {
         x_dip: x,
         width_dip: width,
         frame,
-        rotating: group_rotates || out.is_some_and(|o| o.frames.len() > 1),
+        dots: dots && (group_rotates || out.is_some_and(|o| o.frames.len() > 1)),
         stale: matches!(state, Some(SlotState::Stale(_))),
         error: match state {
             Some(SlotState::Error { message, .. }) => Some(message.clone()),
@@ -684,12 +692,12 @@ fn highlight_reach(b: &Block, width: f32, m: &dyn Measure) -> f32 {
 }
 
 /// The buttons of a slot `width` x `height` DIPs. `column`: on a vertical
-/// taskbar, where its blocks are lines; `rotating`: it has dots below them.
+/// taskbar, where its blocks are lines; `dots`: it has dots below them.
 pub fn button_areas(
     frame: &Frame,
     width: f32,
     height: f32,
-    rotating: bool,
+    dots: bool,
     column: bool,
     m: &dyn Measure,
 ) -> Vec<ButtonArea> {
@@ -699,7 +707,7 @@ pub fn button_areas(
     let mut areas = Vec::new();
     if column {
         let lines = lines(frame, width, m);
-        let mut y = lines_top(&lines, height, rotating);
+        let mut y = lines_top(&lines, height, dots);
         for line in &lines {
             let bottom = y + line.height;
             if line.block.button().is_some() {
@@ -795,9 +803,9 @@ fn plus_length(count: usize, column: Option<f32>, m: &dyn Measure) -> f32 {
 }
 
 /// The length in DIPs the strip needs to show every slot; `column` as in
-/// [`Metrics::column`].
-pub fn full_length(model: &StripModel, column: Option<f32>, m: &dyn Measure) -> f32 {
-    let lengths = model.slots.iter().map(|s| slot_length(s, column, m));
+/// [`Metrics::column`], `dots` as in [`Metrics`].
+pub fn full_length(model: &StripModel, column: Option<f32>, dots: bool, m: &dyn Measure) -> f32 {
+    let lengths = model.slots.iter().map(|s| slot_length(s, column, dots, m));
     lengths.sum::<f32>() + model.slots.len().saturating_sub(1) as f32 * SLOT_GAP_DIP
 }
 
@@ -814,7 +822,7 @@ pub fn layout(
     let mut used = 0.0_f32;
 
     for (i, slot) in model.slots.iter().enumerate() {
-        let w = slot_length(slot, column, m);
+        let w = slot_length(slot, column, metrics.dots, m);
         let gap = if items.is_empty() { 0.0 } else { SLOT_GAP_DIP };
         let remaining = n - i - 1;
         // Keep room for "+N" when slots would still follow this one.
@@ -824,7 +832,7 @@ pub fn layout(
             0.0
         };
         if used + gap + w + reserve <= metrics.available_dip {
-            items.push(place(slot, used + gap, w, rot));
+            items.push(place(slot, used + gap, w, rot, metrics.dots));
             used += gap + w;
         } else {
             overflow = model.slots[i..].iter().map(|s| s.id.clone()).collect();
@@ -988,17 +996,18 @@ pub fn flyout_geometry(
 }
 
 /// The hidden slots `overflow` as flyout rows, in that order: placed like
-/// strip slots, at x 0 with their strip width.
+/// strip slots, at x 0 with their strip width. `dots` as in [`Metrics`].
 pub fn flyout_rows(
     model: &StripModel,
     rot: &RotationState,
     overflow: &[String],
+    dots: bool,
     m: &dyn Measure,
 ) -> Vec<PlacedSlot> {
     overflow
         .iter()
         .filter_map(|id| model.slots.iter().find(|s| &s.id == id))
-        .map(|slot| place(slot, 0.0, slot_width(slot, m), rot))
+        .map(|slot| place(slot, 0.0, slot_width(slot, m), rot, dots))
         .collect()
 }
 
@@ -1094,6 +1103,7 @@ mod tests {
             height_dip: 48.0,
             scale: 1.0,
             available_dip: available,
+            dots: true,
         }
     }
 
@@ -1122,7 +1132,7 @@ mod tests {
             model(vec![btc("s1")]),
             model(vec![btc("s1"), btc("s2"), btc("s3")]),
         ] {
-            let full = full_length(&m, None, &Fake);
+            let full = full_length(&m, None, true, &Fake);
             assert_eq!(full, run(&m, 5000.0).width_dip);
             assert!(run(&m, full).overflow.is_empty());
         }
@@ -1393,7 +1403,7 @@ mod tests {
     fn buttons_in_a_column_have_their_own_lines() {
         let f = frame(vec![button(icon()), button(icon())]);
         let slot = single("s1", frames(vec![f.clone()]), None);
-        assert_eq!(slot_height(&slot, 48.0, &Fake), 58.0);
+        assert_eq!(slot_height(&slot, 48.0, true, &Fake), 58.0);
         let areas = button_areas(&f, 48.0, 58.0, false, true, &Fake);
         assert_eq!(areas[0].target, area(0.0, 3.0, 48.0, 29.0));
         assert_eq!(areas[1].target, area(0.0, 29.0, 48.0, 55.0));
@@ -1418,7 +1428,7 @@ mod tests {
         let slot = |id| single(id, frames(vec![frame(vec![icon(), text("ab")])]), None);
         let m = model(vec![slot("a"), slot("b"), slot("c")]);
         // Each slot is 16 + 2 + 16 + 8 = 42 tall.
-        assert_eq!(full_length(&m, Some(48.0), &Fake), 150.0);
+        assert_eq!(full_length(&m, Some(48.0), true, &Fake), 150.0);
         let l = run_column(&m, 149.0);
         assert_eq!(l.overflow, ["c"]);
         assert_eq!((l.items[1].x_dip, l.items[1].width_dip), (54.0, 42.0));
@@ -1436,6 +1446,60 @@ mod tests {
         assert_eq!(run_column(&m, 500.0).items[0].width_dip, 48.0);
         let empty = model(vec![single("a", SlotState::Loading, None)]);
         assert_eq!(run_column(&empty, 500.0).items[0].width_dip, 24.0);
+    }
+
+    /// A widget with two frames and a group of two, on a taskbar that is
+    /// `vertical` or not.
+    fn rotating(vertical: bool, dots: bool) -> (StripModel, StripLayout) {
+        let f = |n| frame(vec![icon(); n]);
+        let m = model(vec![
+            single("a", frames(vec![f(1), f(2)]), None),
+            group(
+                "g",
+                5,
+                vec![
+                    member("b", frames(vec![f(2)])),
+                    member("c", frames(vec![f(1)])),
+                ],
+            ),
+        ]);
+        let metrics = Metrics {
+            vertical,
+            dots,
+            ..metrics(500.0)
+        };
+        let l = layout(&m, &RotationState::default(), &metrics, &Fake);
+        (m, l)
+    }
+
+    #[test]
+    fn without_dots_no_slot_has_them() {
+        for vertical in [false, true] {
+            let has = |dots| rotating(vertical, dots).1.items.into_iter().map(|p| p.dots);
+            assert!(has(true).all(|d| d), "{vertical}");
+            assert!(has(false).all(|d| !d), "{vertical}");
+        }
+        let (m, _) = rotating(false, true);
+        let ids = ["a".to_string(), "g".to_string()];
+        for dots in [true, false] {
+            let rows = flyout_rows(&m, &RotationState::default(), &ids, dots, &Fake);
+            assert_eq!([rows[0].dots, rows[1].dots], [dots, dots]);
+        }
+    }
+
+    #[test]
+    fn a_slot_keeps_no_room_for_dots_it_does_not_have() {
+        let lengths = |vertical, dots| {
+            let (m, l) = rotating(vertical, dots);
+            let column = vertical.then_some(48.0);
+            assert_eq!(full_length(&m, column, dots, &Fake), l.width_dip);
+            [l.items[0].width_dip, l.items[1].width_dip]
+        };
+        // 16 + 2 + 16 + 8, and 6 for the dots.
+        assert_eq!(lengths(true, true), [48.0, 48.0]);
+        assert_eq!(lengths(true, false), [42.0, 42.0]);
+        // On a horizontal taskbar they take no room.
+        assert_eq!(lengths(false, true), lengths(false, false));
     }
 
     #[test]
@@ -1515,7 +1579,7 @@ mod tests {
         );
         let l = run(&model(vec![g]), 500.0);
         assert_eq!(l.items[0].width_dip, 78.0);
-        assert!(l.items[0].rotating);
+        assert!(l.items[0].dots);
     }
 
     #[test]
@@ -1531,7 +1595,7 @@ mod tests {
         let s = single("s", SlotState::Ok(out(&["ab", "abcdef", "abc"])), None);
         let l = run(&model(vec![s]), 500.0);
         assert_eq!(l.items[0].width_dip, 50.0);
-        assert!(l.items[0].rotating);
+        assert!(l.items[0].dots);
     }
 
     #[test]
@@ -2160,6 +2224,7 @@ mod tests {
             &m,
             &RotationState::default(),
             &["c".into(), "b".into()],
+            true,
             &Fake,
         );
         let ids: Vec<&str> = rows.iter().map(|p| p.slot_id.as_str()).collect();

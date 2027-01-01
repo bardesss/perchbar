@@ -29,6 +29,7 @@ async function mount(
   start: {
     autostart?: boolean;
     autostartNote?: AutostartNote | null;
+    showDots?: boolean;
     checkUpdates?: boolean;
     autoUpdate?: boolean;
     update?: UpdateView | null;
@@ -39,6 +40,7 @@ async function mount(
     autostartNote: null as AutostartNote | null,
     side: "tray" as Side,
     edgeOffset: 8,
+    showDots: true,
     checkUpdates: true,
     autoUpdate: false,
     update: IDLE as UpdateView | null,
@@ -53,6 +55,7 @@ async function mount(
     if (cmd === "set_autostart") saved.autostart = args.on as boolean;
     if (cmd === "set_side") saved.side = args.side as Side;
     if (cmd === "set_edge_offset") saved.edgeOffset = args.dip as number;
+    if (cmd === "set_show_dots") saved.showDots = args.on as boolean;
     if (cmd === "set_check_updates") {
       saved.checkUpdates = args.on as boolean;
       saved.autoUpdate &&= saved.checkUpdates;
@@ -136,6 +139,35 @@ test("typing the saved extra space again clears the error without saving", async
   expect(offset.value).toBe("8");
   expect(offset.getAttribute("aria-invalid")).toBeNull();
   expect(calls).toEqual([]);
+});
+
+const dots = () =>
+  screen.getByRole<HTMLInputElement>("switch", { name: "Show dots under rotating widgets" });
+
+test("the dots can be turned off and on", async () => {
+  const { user, calls } = await mount();
+  expect(dots().checked).toBe(true);
+  await user.click(dots());
+  expect(calls).toEqual([["set_show_dots", { on: false }]]);
+  await waitFor(() => expect(dots().checked).toBe(false));
+  await user.click(dots());
+  expect(calls[1]).toEqual(["set_show_dots", { on: true }]);
+  await waitFor(() => expect(dots().checked).toBe(true));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("dots that are off show as off", async () => {
+  await mount(undefined, { showDots: false });
+  expect(dots().checked).toBe(false);
+});
+
+test("dots that cannot be saved show the error under the switch and go back", async () => {
+  const { user } = await mount(refuse("Disk full"));
+  await user.click(dots());
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Disk full");
+  expect(inOrder(dots(), alert, daily())).toBe(true);
+  await waitFor(() => expect(dots().checked).toBe(true));
 });
 
 test("picking a position saves it", async () => {
@@ -560,7 +592,12 @@ const controlNames = () =>
     (el) => ((el as HTMLInputElement).labels?.[0] ?? el).textContent?.trim(),
   );
 
-const TASKBAR = ["Start with Windows", "Position on the taskbar", "Extra space at the edge"];
+const TASKBAR = [
+  "Start with Windows",
+  "Position on the taskbar",
+  "Extra space at the edge",
+  "Show dots under rotating widgets",
+];
 const BOTTOM = ["Open log folder", "Quit Perchbar"];
 
 test("the taskbar settings come first, then updates, then log folder and Quit", async () => {

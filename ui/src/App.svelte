@@ -357,6 +357,7 @@
         autostartNote={view.autostartNote}
         side={view.side}
         edgeOffset={view.edgeOffset}
+        showDots={view.showDots}
         checkUpdates={view.checkUpdates}
         autoUpdate={view.autoUpdate}
         update={view.update}

@@ -267,6 +267,7 @@ fn main() {
         height_dip: 48.0,
         scale,
         available_dip: 10_000.0,
+        dots: true,
     };
     // Squeeze out the last slots so the "+N" item shows.
     metrics.available_dip = layout(&model, &rot, &metrics, &r).width_dip - 60.0;
