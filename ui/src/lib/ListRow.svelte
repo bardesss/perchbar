@@ -32,6 +32,8 @@
     onswitch,
   }: Props = $props();
 
+  const lineId = $props.id();
+
   async function toggle(e: Event) {
     const box = e.currentTarget as HTMLInputElement;
     await onswitch(box.checked);
@@ -43,7 +45,7 @@
 <div class={["row", { nested, selected }]}>
   <button type="button" class="select" aria-current={selected ? "true" : undefined} onclick={onselect}>
     <span class="name">{name}</span>
-    <span class={["line", { attention }]}>{line || "\u00a0"}</span>
+    <span id={lineId} class={["line", { attention }]}>{line || "\u00a0"}</span>
   </button>
   <input
     class="switch"
@@ -57,6 +59,7 @@
       if (e.detail > 1) e.preventDefault();
     }}
     aria-label={`Show ${name} on the taskbar`}
+    aria-describedby={locked ? lineId : undefined}
     onchange={toggle}
   />
 </div>

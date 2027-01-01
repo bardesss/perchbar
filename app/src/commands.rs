@@ -236,6 +236,9 @@ pub struct StateView {
     pub widgets: Vec<WidgetView>,
     /// Local widgets whose folder is missing or broken.
     pub missing_local: Vec<MissingLocalView>,
+    /// The full path of local.json when it could not be read at startup:
+    /// then no local widget is loaded.
+    pub local_unreadable: Option<String>,
     pub instances: Vec<InstanceView>,
     pub groups: Vec<Group>,
     pub order: Vec<String>,
@@ -443,7 +446,8 @@ impl AppState {
         };
         if let Some(name) = unreadable {
             return Err(CommandError::new(format!(
-                "Perchbar could not read {name} at startup, so it does not change it. Fix or remove that file in the data folder and restart Perchbar."
+                "Perchbar could not read {} at startup, so it does not change it. Fix or remove that file and restart Perchbar.",
+                self.data_dir.join(name).display()
             )));
         }
         let failed = |what: &dyn std::fmt::Display, e: std::io::Error| {
@@ -610,6 +614,9 @@ impl AppState {
         Ok(StateView {
             widgets,
             missing_local,
+            local_unreadable: reg
+                .local_unreadable
+                .then(|| self.data_dir.join(LOCAL_FILE).display().to_string()),
             instances,
             groups: data.groups,
             order: data.order,
@@ -1616,6 +1623,22 @@ mod tests {
                 "w".to_string(),
                 WidgetEntry::bundled(manifest(), dir.path().join("widgets").join("w")),
             )]);
+            Rig::start_in(dir, widgets, data, runner)
+        }
+
+        /// A new start with what `setup::boot` read from the same folder.
+        fn restart(self, boot: setup::Boot) -> Rig {
+            Rig::start_in(self.dir, boot.widgets, boot.data, |_| {
+                Arc::new(|_| Box::pin(async { Ok::<_, RunError>(out("x")) }))
+            })
+        }
+
+        fn start_in(
+            dir: tempfile::TempDir,
+            widgets: HashMap<String, WidgetEntry>,
+            data: Instances,
+            runner: impl FnOnce(PathBuf) -> Runner,
+        ) -> Rig {
             let secrets = SecretStore::new(dir.path().join("secrets"));
             let sched = Scheduler::start_with_runner(
                 widgets,
@@ -2899,11 +2922,61 @@ mod tests {
                 .state
                 .install_local(&path_str(&dir), &network(&[]), false)
                 .unwrap_err();
-            let named = format!("could not read {name} at startup");
+            let path = rig.dir.path().join(name);
+            let named = format!("could not read {} at startup", path.display());
             assert!(e.message.contains(&named), "{}", e.message);
             assert!(rig.dir.path().join(name).join("keep").is_file());
             assert!(!rig.dir.path().join("local.json").exists());
         }
+    }
+
+    /// The way out that the page gives for a damaged local.json.
+    #[tokio::test]
+    async fn after_removing_a_damaged_list_their_widgets_come_back() {
+        let rig = Rig::start();
+        let dir = local_folder(&rig, "mine", &["a.example.com"]);
+        let hosts = network(&["a.example.com"]);
+        rig.state
+            .install_local(&path_str(&dir), &hosts, false)
+            .unwrap();
+        assert_eq!(rig.state.get_state().unwrap().local_unreadable, None);
+        let mut data = Instances::default();
+        let inst = data.new_instance(&manifest::load(&dir).unwrap());
+        data.instances[0]
+            .settings
+            .insert("city".into(), json!("Utrecht"));
+        let list = rig.dir.path().join("local.json");
+        assert!(rig
+            .state
+            .sched
+            .flush_saves(std::time::Duration::from_secs(5)));
+        crate::instances::save(&rig.dir.path().join("instances.json"), &data).unwrap();
+        std::fs::write(&list, "{ broken").unwrap();
+
+        // A start with the damaged list: the page gives its full path.
+        let boot = setup::boot(rig.dir.path());
+        assert!(!boot.widgets.contains_key("mine"));
+        let rig = rig.restart(boot);
+        let view = rig.state.get_state().unwrap();
+        assert_eq!(view.local_unreadable, Some(list.display().to_string()));
+        let e = rig.state.install_local(&path_str(&dir), &hosts, true);
+        let e = e.unwrap_err().message;
+        assert!(e.contains(&list.display().to_string()), "{e}");
+
+        // They delete it, start again and load the folder.
+        std::fs::remove_file(&list).unwrap();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        assert_eq!(rig.state.get_state().unwrap().local_unreadable, None);
+        rig.state
+            .install_local(&path_str(&dir), &hosts, true)
+            .unwrap();
+        let view = rig.state.get_state().unwrap();
+        let back = view.instances.iter().find(|i| i.id == inst).unwrap();
+        assert_eq!(back.settings["city"], "Utrecht");
+        assert!(!back.hidden);
+        assert_ne!(back.status.state, "blocked");
+        assert!(view.order.contains(&inst));
     }
 
     #[test]

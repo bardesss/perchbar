@@ -146,6 +146,8 @@ export interface UpdateView {
 export interface StateView {
   widgets: WidgetView[];
   missingLocal: MissingLocalView[];
+  /** The path of the list of local widgets when it cannot be read, so none is loaded. */
+  localUnreadable: string | null;
   instances: InstanceView[];
   groups: Group[];
   /** Top-level strip order: ungrouped instance ids and group ids. */

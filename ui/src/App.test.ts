@@ -44,6 +44,7 @@ function state(update: UpdateView | null): StateView {
   return {
     widgets: [],
     missingLocal: [],
+    localUnreadable: null,
     instances: [],
     groups: [],
     order: [],
@@ -569,6 +570,31 @@ test("a missing folder can be removed", async () => {
   await user.click(await row(/^Remove widget$/));
   await waitFor(() => expect(saved.calls).toEqual([["remove_widget", { id: "mine" }]]));
   await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
+});
+
+test("a list of own widgets that cannot be read is told on every page", async () => {
+  const path = "C:\\data\\local.json";
+  const start = { ...withWidgets(["a"]), localUnreadable: path };
+  const { user } = await backend(start);
+  const told = () => screen.getByText(/^Perchbar cannot read the list of your own widgets/).textContent?.replace(/\s+/g, " ");
+  expect(told()).toContain(`delete ${path}, start Perchbar and load your folders again`);
+  await user.click(gear());
+  expect(told()).toContain(path);
+});
+
+test("a switch that is locked tells why", async () => {
+  await backend(ownClock(["a"]));
+  const why = (name: RegExp) => {
+    const box = available().getByRole("switch", { name });
+    return document.getElementById(box.getAttribute("aria-describedby") ?? "")?.textContent;
+  };
+  expect(why(/World Clock/)).toBe("Your own widget has this id");
+  cleanup();
+  clearMocks();
+  const start = withWidgets([]);
+  await backend(start);
+  // One that works has nothing to explain.
+  expect(available().getByRole("switch", { name: /Clock/ }).hasAttribute("aria-describedby")).toBe(false);
 });
 
 /** A widget of their own, with the id of the World Clock of Perchbar. */

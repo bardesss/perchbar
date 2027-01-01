@@ -24,11 +24,11 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 - Your own widget from **Load from folder...** stays when a new version of Perchbar brings a widget with the same `id`. Before, the one of Perchbar took its place on the taskbar without a word. The settings window now tells you that there are two, and how to use the other one.
 - A widget folder that you copy by hand into the `widgets` folder no longer gets the websites of a widget of Perchbar with the same `id` by itself. It waits for **Allow**, unless you allowed that `id` before.
-- When the list of the widgets that you loaded from a folder (`local.json`) is damaged, it stays where it is. Installing, allowing or removing a widget then tells you that the file has to be fixed. Before, Perchbar forgot those widgets.
+- When the list of the widgets that you loaded from a folder (`local.json`) is damaged, it stays where it is, and the settings window tells you where the file is and how to get your widgets back. Before, Perchbar forgot those widgets.
 - A widget works with a website whose root certificate Windows has not downloaded yet. Before, it failed with "UnknownIssuer" in the log until another program had opened a website with the same root.
 - A click between the characters of "+N" opens the list too. All of a widget now reacts to the mouse as well, not only its text and icons.
 - With a high contrast theme of Windows, the settings window shows which widget or page is selected, and no longer draws double lines between the widgets.
-- With a screen reader or the keyboard, you keep your place in the settings window while Perchbar checks for updates, and after you remove, allow or reload a widget. Messages such as **Saved** are read out, and so is the new place of a widget that you move.
+- With a screen reader or the keyboard, you keep your place in the settings window while Perchbar checks for updates, and after you remove, allow or reload a widget. Messages such as **Saved** are read out, and so is the new place of a widget that you move. A switch that cannot be used tells why.
 - The review of a widget folder starts at its title and no longer at **Install**, so pressing Enter right away does not install the widget.
 - The settings window stays in order when you change the text size in Windows while it is open. Before, the bottom of the page could fall outside the window.
 - The installer waits until Windows has let go of a Perchbar that was just closed. The uninstaller of 0.5.0 and older does not. If you choose **Uninstall before installing** and see "Insufficient permissions to close Perchbar", wait a moment and try again.
