@@ -2,6 +2,12 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- When your own widget takes the place of a widget of Perchbar, an API key that Perchbar could not store encrypted is now deleted too, and the question before it says so.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

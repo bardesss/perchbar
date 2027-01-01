@@ -400,6 +400,33 @@ impl Redactor {
     }
 }
 
+/// A secret in instances.json as text; empty when there is nothing to keep.
+fn plain_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether `settings` holds a secret of the widget `m` that [`migrate`] could
+/// not store.
+pub fn has_leftover(settings: &Map<String, Value>, m: &Manifest) -> bool {
+    let mut secrets = m.settings.iter().filter(|f| f.kind == SettingKind::Secret);
+    secrets.any(|f| {
+        let value = settings.get(&f.key);
+        value.is_some_and(|v| !plain_text(v).is_empty())
+    })
+}
+
+/// Takes every secret of the widget `m` out of `settings` and returns them.
+pub fn take_leftovers(settings: &mut Map<String, Value>, m: &Manifest) -> Map<String, Value> {
+    let secrets = m.settings.iter().filter(|f| f.kind == SettingKind::Secret);
+    secrets
+        .filter_map(|f| settings.remove_entry(&f.key))
+        .collect()
+}
+
 /// Moves every `secret`-kind setting found in `data` into `store` and removes
 /// it from `data`. A value moves only when the store write succeeded; empty
 /// strings and nulls are just dropped. Instances of widgets not in
@@ -418,11 +445,7 @@ pub fn migrate(
             let Some(value) = inst.settings.get(&field.key) else {
                 continue;
             };
-            let text = match value {
-                Value::Null => String::new(),
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
+            let text = plain_text(value);
             let moved = text.is_empty() || {
                 match store.set(&inst.id, &field.key, &text) {
                     Ok(()) => true,
