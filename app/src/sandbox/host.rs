@@ -4,6 +4,7 @@
 //! and deletes before widget code runs. Values cross the boundary as JSON text.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -38,8 +39,23 @@ tokio::task_local! {
 /// The real HTTPS client: rustls, a 10 s timeout, a 2 MB body cap, and a
 /// redirect policy that re-checks the allow-list on every hop (max 5).
 pub struct ReqwestClient {
-    client: reqwest::Client,
+    make: Box<dyn Fn() -> reqwest::Client + Send + Sync>,
+    open: Mutex<Open>,
     proxies: Option<Proxies>,
+}
+
+/// A client with its open connections.
+struct Open {
+    client: reqwest::Client,
+    /// The proxy for each host it was used for, `None` for a direct connection.
+    routes: HashMap<String, Option<url::Url>>,
+}
+
+impl Open {
+    fn new(client: reqwest::Client) -> Open {
+        let routes = HashMap::new();
+        Open { client, routes }
+    }
 }
 
 impl ReqwestClient {
@@ -50,8 +66,21 @@ impl ReqwestClient {
     /// `configure` is for tests, which trust a certificate of their own.
     fn build(
         proxies: Option<Proxies>,
-        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
     ) -> Self {
+        // Fails when there is one already, which is fine.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let for_client = proxies.clone();
+        let make = move || configure(Self::builder(for_client.clone())).build();
+        let make = move || make().expect("http client configuration is valid");
+        ReqwestClient {
+            open: Mutex::new(Open::new(make())),
+            make: Box::new(make),
+            proxies,
+        }
+    }
+
+    fn builder(proxies: Option<Proxies>) -> reqwest::ClientBuilder {
         let policy = reqwest::redirect::Policy::custom(|attempt| {
             let _ = REDIRECTED.try_with(|r| r.replace(Some(attempt.url().clone())));
             let mut chain = attempt.previous().to_vec();
@@ -63,36 +92,52 @@ impl ReqwestClient {
             }
         });
         let mut builder = reqwest::Client::builder()
-            .use_rustls_tls()
             .timeout(REQUEST_TIMEOUT)
             .user_agent(concat!("Perchbar/", env!("CARGO_PKG_VERSION")))
             .redirect(policy)
             // Never leak a previous URL (or its query string) via Referer.
             .referer(false);
-        if let Some(proxies) = proxies.clone() {
+        if let Some(proxies) = proxies {
             // The website is still checked: the proxy gets a CONNECT with its
             // name, and TLS runs from here to the website.
             let proxy = reqwest::Proxy::custom(move |url| proxies.proxy_for(url));
             builder = builder.proxy(proxy);
         }
-        let client = configure(builder)
-            .build()
-            .expect("http client configuration is valid");
-        ReqwestClient { client, proxies }
+        builder
     }
 
-    /// Finds the proxy first. If a setup script names several and the first
-    /// cannot be reached, it tries once more with the next: nothing was sent.
+    /// The client for a request that can go to `hosts`. It is a new one when one
+    /// of them has another proxy than before: an open connection does not ask for
+    /// the proxy again, and a widget that runs often never lets it close.
+    fn client(&self, hosts: &[String]) -> reqwest::Client {
+        let now: Vec<_> = self
+            .proxies
+            .iter()
+            .flat_map(|p| hosts.iter().map(move |host| (p, host)))
+            .filter_map(|(p, host)| {
+                let url = url::Url::parse(&format!("https://{host}/")).ok()?;
+                Some((host.clone(), p.proxy_for(&url)))
+            })
+            .collect();
+        let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = |(host, proxy): &(String, Option<url::Url>)| {
+            open.routes.get(host).is_some_and(|old| old != proxy)
+        };
+        if now.iter().any(changed) {
+            *open = Open::new((self.make)());
+        }
+        open.routes.extend(now);
+        open.client.clone()
+    }
+
+    /// If a setup script names several proxies and the first cannot be reached,
+    /// it tries once more with the next: nothing was sent.
     async fn send_request(
         &self,
         request: reqwest::RequestBuilder,
-        allowed: &[String],
     ) -> Result<reqwest::Response, HttpError> {
         let proxies = self.proxies.as_ref();
         let again = request.try_clone();
-        if let Some(proxies) = proxies {
-            proxies.prepare(allowed.iter().map(String::as_str)).await;
-        }
         let sent = Instant::now();
         let e = match request.send().await {
             Ok(resp) => return Ok(resp),
@@ -112,14 +157,18 @@ impl ReqwestClient {
     async fn fetch(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| HttpError::Other(format!("invalid method {:?}", req.method)))?;
-        let mut builder = self.client.request(method, &req.url);
+        let hosts = &req.allowed_hosts;
+        if let Some(proxies) = &self.proxies {
+            proxies.prepare(hosts.iter().map(String::as_str)).await;
+        }
+        let mut builder = self.client(hosts).request(method, &req.url);
         for (name, value) in &req.headers {
             builder = builder.header(name, value);
         }
         if let Some(body) = req.body {
             builder = builder.body(body);
         }
-        let mut resp = self.send_request(builder, &req.allowed_hosts).await?;
+        let mut resp = self.send_request(builder).await?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
@@ -558,7 +607,7 @@ mod tests {
     /// A client that trusts `site`.
     fn trusting(site: &TestSite, proxies: Proxies) -> ReqwestClient {
         let cert = reqwest::Certificate::from_der(&site.cert).unwrap();
-        ReqwestClient::build(Some(proxies), |c| c.add_root_certificate(cert))
+        ReqwestClient::build(Some(proxies), move |c| c.add_root_certificate(cert.clone()))
     }
 
     #[tokio::test]
@@ -776,12 +825,38 @@ mod tests {
     /// address to ask for.
     fn direct(site: &TestSite, proxies: Proxies) -> (ReqwestClient, String) {
         let cert = reqwest::Certificate::from_der(&site.cert).unwrap();
-        let client = ReqwestClient::build(Some(proxies), |c| {
-            c.add_root_certificate(cert)
-                .resolve("api.example.com", site.addr)
+        let addr = site.addr;
+        let client = ReqwestClient::build(Some(proxies), move |c| {
+            c.add_root_certificate(cert.clone())
+                .resolve("api.example.com", addr)
         });
         let url = format!("https://api.example.com:{}/", site.addr.port());
         (client, url)
+    }
+
+    /// A widget that runs often keeps its connection to the website open.
+    #[tokio::test]
+    async fn a_change_in_windows_ends_the_use_of_open_connections() {
+        let site = TestSite::start(&["api.example.com"], HI).await;
+        let proxy = TestProxy::start(Then::Join(site.addr)).await;
+        let now = Arc::new(Mutex::new(Settings::default()));
+        let read = now.clone();
+        let proxies = Proxies::reading(move || Some(read.lock().unwrap().clone()));
+        let (client, url) = direct(&site, proxies);
+        // How often the proxy was asked after two requests with each setting.
+        for (servers, asked) in [
+            (String::new(), 0),
+            (proxy.addr.to_string(), 1),
+            (String::new(), 1),
+            (proxy.addr.to_string(), 2),
+        ] {
+            now.lock().unwrap().servers = servers;
+            for _ in 0..2 {
+                let req = get(&url, &["api.example.com"]);
+                assert_eq!(client.send(req).await.unwrap().body, "hi");
+                assert_eq!(proxy.asked().len(), asked);
+            }
+        }
     }
 
     #[tokio::test]

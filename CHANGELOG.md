@@ -21,6 +21,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Fixed
 
+- A widget works with a website whose root certificate Windows has not downloaded yet. Before, it failed with "UnknownIssuer" in the log until another program had opened a website with the same root.
 - A click between the characters of "+N" opens the list too. All of a widget now reacts to the mouse as well, not only its text and icons.
 - With a high contrast theme of Windows, the settings window shows which widget or page is selected, and no longer draws double lines between the widgets.
 - With a screen reader or the keyboard, you keep your place in the settings window while Perchbar checks for updates, and after you remove, allow or reload a widget. Messages such as **Saved** are read out, and so is the new place of a widget that you move.

@@ -217,7 +217,8 @@ pub fn no_connection(e: &(dyn std::error::Error + 'static)) -> bool {
 const NO_SOCKS_CONNECTION: &str = "failed to create underlying connection";
 
 /// Where the clients ask which proxy to use. They ask again for each new
-/// connection, so a change in Windows works without a restart.
+/// connection, and the widgets for each request, so a change in Windows works
+/// without a restart.
 ///
 /// The order is that of Windows: automatic detection, the setup script, the
 /// manual proxy, no proxy.
@@ -889,15 +890,23 @@ pub(crate) mod testing {
             tokio::spawn(async move {
                 while let Ok((client, _)) = listener.accept().await {
                     let tls = tls.clone();
-                    tokio::spawn(async move {
-                        let mut client = tls.accept(client).await?;
-                        read_head(&mut client).await?;
-                        client.write_all(answer.as_bytes()).await?;
-                        client.shutdown().await
-                    });
+                    tokio::spawn(answer_all(client, tls, answer));
                 }
             });
             site
+        }
+    }
+
+    /// Keeps the connection open, as websites do.
+    async fn answer_all(
+        client: TcpStream,
+        tls: tokio_rustls::TlsAcceptor,
+        answer: &str,
+    ) -> std::io::Result<()> {
+        let mut client = tls.accept(client).await?;
+        loop {
+            read_head(&mut client).await?;
+            client.write_all(answer.as_bytes()).await?;
         }
     }
 
