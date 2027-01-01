@@ -1222,10 +1222,10 @@ mod tests {
     }
 
     #[test]
-    fn pc_load_runs_again_after_0_7_0_dropped_its_approval() {
+    fn pc_load_runs_again_after_0_6_0_dropped_its_approval() {
         let dir = tempfile::tempdir().unwrap();
         boot(dir.path());
-        // As 0.7.0 writes the file back: it does not know this field.
+        // As 0.6.0 writes the file back: it does not know this field.
         let path = dir.path().join(paths::APPROVED_FOLDERS_FILE);
         let text = std::fs::read_to_string(&path).unwrap();
         let mut given: serde_json::Value = serde_json::from_str(&text).unwrap();

@@ -318,8 +318,8 @@ async fn execute(
     let outcome = js
         .async_with(async move |ctx| {
             let result: rquickjs::Result<Option<String>> = async {
-                // An address can hold a title or the name of a device.
-                let may_log = media.is_none() && battery.is_none();
+                // An address can hold a title, the name of a device or a figure.
+                let may_log = media.is_none() && battery.is_none() && load.is_none();
                 install_fetch(
                     &ctx,
                     http,

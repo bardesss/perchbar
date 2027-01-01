@@ -455,7 +455,7 @@ The name of a device often holds the name of a person. Perchbar never writes it 
 
 ## The load of the PC
 
-A widget can show how busy the PC is: the processor, the memory and the network speed. This needs Perchbar 0.8.0 or newer. It starts with a permission in `widget.json`:
+A widget can show how busy the PC is: the processor, the memory and the network speed. This needs Perchbar 0.7.0 or newer. It starts with a permission in `widget.json`:
 
 ```json
 {
@@ -479,7 +479,7 @@ When someone installs the widget, Perchbar says: "This widget can see how busy t
 
 Each of them is `null` when Windows does not tell it. `network` is also `null` without a connection.
 
-With this permission `refresh` can go down to 2. If the widget also contacts websites it stays at 10 or more, because they would be asked as often. A widget that nobody can see does not run: when its group shows another widget, when it is behind "+N", and when the taskbar is hidden, the PC is locked or the screen is off. It runs again as soon as someone can see it. Its first run always comes, and **Refresh now** and a click on a button always work.
+With this permission `refresh` can go down to 2. If the widget also contacts websites it stays at 10 or more, because they would be asked as often. A widget with this permission does not run while its group shows another widget, while it is behind "+N", and while the taskbar is hidden, the PC is locked or the screen is off. After that it runs again at once. A full-screen app in front of the taskbar does not stop it, and neither does [`hide`](#nothing-to-show) while the taskbar is there. Its first run always comes, and **Refresh now** and a click on a button always work.
 
 ```js
 export default async function update({ load }) {
@@ -496,7 +496,7 @@ export default async function update({ load }) {
 }
 ```
 
-Give a text that changes this often a fixed `width`, so the widget does not move the ones next to it. The widget **PC Load** that comes with Perchbar is a complete example, with settings: [`widgets/pc-load`](../widgets/pc-load).
+Give a text that changes this often a fixed `width`, so the widget does not move the ones next to it. When the widget fails, the log file of Perchbar only says what kind of error it was, as with [what is playing](#what-is-playing). The widget **PC Load** that comes with Perchbar is a complete example, with settings: [`widgets/pc-load`](../widgets/pc-load).
 
 ## Limits
 

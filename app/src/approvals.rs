@@ -109,8 +109,8 @@ struct Given {
     /// review; the one of Perchbar gets it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     battery: bool,
-    /// Whether it may see how busy the PC is. Perchbar 0.7.0 drops this, as
-    /// 0.6.0 does with the one above.
+    /// Whether it may see how busy the PC is. Perchbar 0.6.0 drops this
+    /// too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     load: bool,
 }

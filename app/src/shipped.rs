@@ -159,14 +159,14 @@ pub const DEVICE_BATTERY: &[Shipped] = &[Shipped {
 }];
 
 pub const PC_LOAD: &[Shipped] = &[Shipped {
-    since: "0.8.0",
+    since: "0.7.0",
     network: &[],
     media: false,
     battery: false,
     load: true,
     json: "f9df609705c8519266c6162bd2e04c24be66af62c55496cecde8c88d4c3b64cb",
-    script: "75d87830d713526d62aa36146b9beed6e962dd1e7a6629f936fa2834bb7963fd",
-    readme: "5d9611aced79f8987bd9879dae10f3b9745e045edc247eb809ef7d1c6df994cd",
+    script: "2f0f40469b393965293eb5436df09dd0041b524a6124b14bdd3df959af892889",
+    readme: "1ac9ecefa34794024a562516341da116c878f6c6e314a75cbcabbced97f04ae7",
 }];
 
 #[cfg(test)]

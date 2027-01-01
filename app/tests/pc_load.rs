@@ -202,6 +202,10 @@ async fn what_windows_does_not_tell_is_a_dash() {
     assert_eq!(bars, [(0.0, Color::Accent), (0.0, Color::Accent)]);
     assert_eq!(
         out.frames[0].tooltip.as_deref(),
-        Some("Processor: unknown\nMemory: unknown\nNetwork: no connection")
+        Some("Processor: unknown\nMemory: unknown\nNetwork: unknown")
     );
+    let offline = json!({ "cpu": 0.5, "memory": { "used": 1, "total": 2 }, "network": null });
+    let out = run(offline, json!({ "processor": false, "memory": false })).await;
+    let tooltip = out.frames[0].tooltip.as_deref();
+    assert_eq!(tooltip, Some("Network: no connection"));
 }

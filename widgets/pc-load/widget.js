@@ -1,5 +1,6 @@
 // PC Load: how busy this PC is. Perchbar gives the figures at the start of
-// each run, and runs it only while someone can see it.
+// each run. It does not run while the taskbar is hidden, the PC is locked or
+// the screen is off.
 const WARN = 90;
 const GB = 2 ** 30;
 // Fixed, so the widget keeps its size when the figures change.
@@ -53,7 +54,9 @@ export default async function update({ settings, load }) {
     const down = `↓ ${network ? speed(network.down, unit) : UNKNOWN}`;
     const up = `↑ ${network ? speed(network.up, unit) : UNKNOWN}`;
     blocks.push({ type: "stack", top: small(down, SPEED_WIDTH), bottom: small(up, SPEED_WIDTH) });
-    tooltip.push(`Network: ${network ? `${down}, ${up}` : "no connection"}`);
+    // Windows told nothing at all, or only that there is no network.
+    const none = memory ? "no connection" : "unknown";
+    tooltip.push(`Network: ${network ? `${down}, ${up}` : none}`);
   }
 
   if (!blocks.length) {

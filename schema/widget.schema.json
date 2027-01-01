@@ -43,7 +43,7 @@
         "load": {
           "type": "boolean",
           "default": false,
-          "description": "See how busy this PC is: the processor, the memory and the network speed, in totals. Needs Perchbar 0.8.0."
+          "description": "See how busy this PC is: the processor, the memory and the network speed, in totals. Needs Perchbar 0.7.0."
         }
       }
     }

@@ -75,6 +75,13 @@ pub struct Permissions {
     pub load: bool,
 }
 
+impl Permissions {
+    /// Whether the widget sees something that must not get into the log file.
+    pub fn sees_private(&self) -> bool {
+        self.media || self.battery || self.load
+    }
+}
+
 /// `Permissions` as read from a `widget.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -398,6 +405,19 @@ mod tests {
         assert!(battery(json!({"battery": true})));
         assert!(!battery(json!({"media": true})));
         assert!(load_with(json!({"battery": "yes"})).is_err());
+    }
+
+    #[test]
+    fn what_windows_tells_a_widget_is_private() {
+        let private = |permissions: serde_json::Value| {
+            serde_json::from_value::<Permissions>(permissions)
+                .unwrap()
+                .sees_private()
+        };
+        for name in ["media", "battery", "load"] {
+            assert!(private(json!({name: true})), "{name}");
+        }
+        assert!(!private(json!({"network": ["a.com"]})));
     }
 
     #[test]

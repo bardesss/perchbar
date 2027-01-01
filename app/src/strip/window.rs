@@ -742,8 +742,13 @@ impl State {
         if !taskbar || self.locked || self.screen_off {
             return OnScreen::Nothing;
         }
-        let folded = |id: &String| !self.flyout.open && self.layout.overflow.contains(id);
-        let slots = self.model.slots.iter().filter(|s| !folded(&s.id));
+        // With very little room a slot is in neither: then there is not even "+N".
+        let lay = &self.layout;
+        let drawn = |id: &String| {
+            lay.items.iter().any(|p| p.slot_id == *id)
+                || (self.flyout.open && lay.overflow.contains(id))
+        };
+        let slots = self.model.slots.iter().filter(|s| drawn(&s.id));
         let shown = slots.filter_map(|s| match &s.kind {
             SlotKind::Single { instance_id, .. } => Some(instance_id.clone()),
             SlotKind::Group { members, .. } => {
@@ -4202,6 +4207,21 @@ mod tests {
         open_unseen(&mut rig, Instant::now());
         assert_eq!(seen(&rig), ["w1", "w2"]);
         rig.state.close_flyout(false);
+        assert_eq!(seen(&rig), ["w1"]);
+    }
+
+    #[test]
+    fn nothing_is_seen_on_a_taskbar_without_any_room() {
+        let mut rig = Rig::new();
+        let full = TaskbarInfo {
+            start_left: Some(4),
+            buttons_right: 1698,
+            ..bottom()
+        };
+        rig.see(full, &[], Search::IfRowChanged);
+        assert!(rig.state.layout.items.is_empty() && rig.state.layout.overflow.is_empty());
+        assert_eq!(seen(&rig), [] as [&str; 0]);
+        rig.see(bottom(), &[], Search::IfRowChanged);
         assert_eq!(seen(&rig), ["w1"]);
     }
 

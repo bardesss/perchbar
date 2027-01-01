@@ -807,6 +807,7 @@ async fn instance_loop(
         // As late as possible, and after forgetting the changes so far: the
         // list has them.
         let (may_see_media, may_see_battery) = (ctx.permissions.media, ctx.permissions.battery);
+        let private = ctx.permissions.sees_private();
         if may_see_media || may_see_battery {
             std::pin::pin!(changed.notified()).enable();
         }
@@ -850,7 +851,6 @@ async fn instance_loop(
             }
             Err(e) => {
                 failures = failures.saturating_add(1);
-                let private = may_see_media || may_see_battery;
                 log::warn!(
                     "widget run failed for {id}: {}",
                     for_log_file(&e, failure.as_deref().unwrap_or_default(), private)
@@ -3094,10 +3094,8 @@ mod tests {
         let runs = Runs::default();
         let counted = count_runs(&runs);
         let instances = (1..=MAX_CONCURRENT_RUNS as u32 + 1).map(|n| {
-            let mut i = inst(n, false);
-            if n != 3 {
-                i.widget = "w".into();
-            } else {
+            let mut i = inst(n, n == 3);
+            if n == 3 {
                 i.widget = "plain".into();
             }
             i
@@ -3111,6 +3109,12 @@ mod tests {
             Arc::new(counted),
         );
         rig.load.slow.store(true, Ordering::SeqCst);
+        // All the others wait for their reading by then.
+        advance(5).await;
+        let readings = rig.load.asked.load(Ordering::SeqCst);
+        assert!(readings > MAX_CONCURRENT_RUNS, "{readings}");
+        assert_eq!(runs.take(), [0, 0, 0]);
+        rig.handle.set_hidden(&id(3), false);
         advance(5).await;
         assert_eq!(runs.take(), [0, 0, 1]);
     }

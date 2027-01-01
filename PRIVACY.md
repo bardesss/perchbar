@@ -68,7 +68,7 @@ Perchbar only asks Windows what is playing while a widget that is approved for i
 
 In the same way, Perchbar only asks Windows for Bluetooth devices while a widget that is approved for it is on the taskbar. It reads what Windows already knows and does not contact the devices. It keeps their names and levels in memory and writes none of them to its log or files. What you type under **Devices** in the settings of **Device Battery** is stored like any other setting.
 
-Perchbar only asks Windows how busy your PC is when a widget that is approved for it runs, and writes none of it to its log or files.
+Perchbar only asks Windows how busy your PC is when a widget that is approved for it runs, and writes none of it to its log or files. A widget can write it to its own log or remember it.
 
 The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.perchbar.app`.
 

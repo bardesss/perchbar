@@ -8,7 +8,6 @@ use crate::load::Reading;
 
 /// Installs the hidden `__host_load_now() -> json`.
 pub fn install(ctx: &Ctx<'_>, reading: Reading) -> rquickjs::Result<()> {
-    let _ = (reading, json!(0));
     let now = json!({
         "cpu": reading.cpu,
         "memory": reading.memory.map(|m| json!({ "used": m.used, "total": m.total })),
