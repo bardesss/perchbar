@@ -44,6 +44,7 @@ function state(update: UpdateView | null): StateView {
   return {
     widgets: [],
     missingLocal: [],
+    localUnreadable: null,
     instances: [],
     groups: [],
     order: [],
@@ -163,6 +164,7 @@ function withWidgets(ids: string[], update: UpdateView | null = null): StateView
     local: false,
     blocked: null,
     folder: null,
+    bundled: null,
   };
   const instance = (id: string): InstanceView => ({
     id,
@@ -560,7 +562,7 @@ test("a widget goes with its settings after a question", async () => {
 test("a missing folder can be removed", async () => {
   const start = withWidgets([]);
   start.widgets = [];
-  start.missingLocal = [{ id: "mine", folder: "C:\\mine" }];
+  start.missingLocal = [{ id: "mine", folder: "C:\\mine", bundled: null }];
   const { user, saved } = await backend(start);
   await user.click(available().getByRole("button", { name: /mine.*Its folder is missing/ }));
   await user.click(await row(/^Remove widget$/));
@@ -568,6 +570,79 @@ test("a missing folder can be removed", async () => {
   await user.click(await row(/^Remove widget$/));
   await waitFor(() => expect(saved.calls).toEqual([["remove_widget", { id: "mine" }]]));
   await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
+});
+
+test("a list of own widgets that cannot be read is told on every page", async () => {
+  const path = "C:\\data\\local.json";
+  const start = { ...withWidgets(["a"]), localUnreadable: path };
+  const { user } = await backend(start);
+  const told = () => screen.getByText(/^Perchbar cannot read the list of your own widgets/).textContent?.replace(/\s+/g, " ");
+  expect(told()).toContain(`delete ${path}, start Perchbar and load your folders again`);
+  await user.click(gear());
+  expect(told()).toContain(path);
+});
+
+test("a switch that is locked tells why", async () => {
+  await backend(ownClock(["a"]));
+  const why = (name: RegExp) => {
+    const box = available().getByRole("switch", { name });
+    return document.getElementById(box.getAttribute("aria-describedby") ?? "")?.textContent;
+  };
+  expect(why(/World Clock/)).toBe("Your own widget has this id");
+  cleanup();
+  clearMocks();
+  const start = withWidgets([]);
+  await backend(start);
+  // One that works has nothing to explain.
+  expect(available().getByRole("switch", { name: /Clock/ }).hasAttribute("aria-describedby")).toBe(false);
+});
+
+/** A widget of their own, with the id of the World Clock of Perchbar. */
+function ownClock(ids: string[]): StateView {
+  const start = withWidgets(ids);
+  start.widgets[0] = { ...start.widgets[0], local: true, folder: "C:\\clock", bundled: "World Clock" };
+  return start;
+}
+
+const NOT_USED = /^World Clock\s*Your own widget has this id$/;
+const BOTH = /^Perchbar also has a widget with the id clock: World Clock\. Yours goes first\./;
+
+test("an own widget with the id of one of Perchbar says so on its page", async () => {
+  const { user, saved } = await backend(ownClock(["a"]));
+  await user.click(gear());
+  expect(available().getByRole<HTMLInputElement>("switch", { name: /World Clock/ }).disabled).toBe(true);
+  // The row opens the copy on the taskbar.
+  await user.click(available().getByRole("button", { name: NOT_USED }));
+  expect(editor("Clock")).toBeTruthy();
+  expect(screen.getByText(BOTH)).toBeTruthy();
+  await user.click(await row(/^Remove widget$/));
+  expect(screen.getByText(/The folder stays\. World Clock of Perchbar is then under Available widgets\.$/)).toBeTruthy();
+  expect(saved.calls).toEqual([]);
+});
+
+test("the same without a copy, and while the folder is missing", async () => {
+  for (const missing of [false, true]) {
+    const start = ownClock([]);
+    if (missing) {
+      start.widgets = [];
+      start.missingLocal = [{ id: "clock", folder: "C:\\clock", bundled: "World Clock" }];
+    }
+    const { user } = await backend(start);
+    await user.click(available().getByRole("button", { name: NOT_USED }));
+    expect(screen.getByText(BOTH)).toBeTruthy();
+    await user.click(await row(/^Remove widget$/));
+    expect(screen.getByText(/World Clock of Perchbar is then under Available widgets\.$/)).toBeTruthy();
+    cleanup();
+    clearMocks();
+  }
+});
+
+test("another own widget says nothing about Perchbar", async () => {
+  const start = ownClock(["a"]);
+  start.widgets[0].bundled = null;
+  await backend(start);
+  expect(screen.queryByText(/Perchbar also has/)).toBeNull();
+  expect(screen.queryByText("Your own widget has this id")).toBeNull();
 });
 
 test("switching off a member of a group opens that widget", async () => {
@@ -616,7 +691,7 @@ test("a widget on the taskbar says that its folder is missing", async () => {
   const start = withWidgets(["a"]);
   start.widgets = [];
   start.instances[0].status = { state: "error", text: null, message: "This widget is not installed" };
-  start.missingLocal = [{ id: "clock", folder: "C:\\clock" }];
+  start.missingLocal = [{ id: "clock", folder: "C:\\clock", bundled: null }];
   await backend(start);
   expect(onTaskbar().getByText("Its folder is missing")).toBeTruthy();
 });

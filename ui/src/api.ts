@@ -45,6 +45,11 @@ export interface WidgetView {
   local: boolean;
   blocked: string | null;
   folder: string | null;
+  /**
+   * For a local widget: the name of the widget of Perchbar with the same id,
+   * which is not used.
+   */
+  bundled: string | null;
 }
 
 /** What inspect_folder found in a folder. All text comes from the folder. */
@@ -104,6 +109,8 @@ export interface Group {
 export interface MissingLocalView {
   id: string;
   folder: string;
+  /** See WidgetView. */
+  bundled: string | null;
 }
 
 /** The end of the taskbar the strip sits at. */
@@ -139,6 +146,8 @@ export interface UpdateView {
 export interface StateView {
   widgets: WidgetView[];
   missingLocal: MissingLocalView[];
+  /** The path of the list of local widgets when it cannot be read, so none is loaded. */
+  localUnreadable: string | null;
   instances: InstanceView[];
   groups: Group[];
   /** Top-level strip order: ungrouped instance ids and group ids. */

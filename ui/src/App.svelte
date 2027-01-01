@@ -341,6 +341,12 @@
   <main bind:this={main}>
     {#if notice}<p class="notice field-error" role="alert">{notice}</p>{/if}
     {#if loadError}<p class="notice field-error" role="alert">{loadError}</p>{/if}
+    {#if view?.localUnreadable}
+      <p class="notice field-error" role="alert">
+        Perchbar cannot read the list of your own widgets, so they are not on the taskbar. Close Perchbar, delete {view.localUnreadable},
+        start Perchbar and load your folders again. The settings of your widgets stay.
+      </p>
+    {/if}
     <!-- After a failed read the page stays, with what is typed in it. -->
     {#if !view}
       {#if !loadError}<p class="muted">Loading</p>{/if}
@@ -543,6 +549,7 @@
 
   .notice {
     margin: 0 0 12px;
+    overflow-wrap: anywhere;
   }
 
   /* Large Windows text makes the window small in CSS pixels: share it. */

@@ -9,7 +9,9 @@ export type AvailableRow =
   /** Installed, without any copy. */
   | { kind: "widget"; id: string }
   /** A local widget whose folder is missing, without any copy. */
-  | { kind: "missing"; id: string };
+  | { kind: "missing"; id: string }
+  /** One of Perchbar that is not used: a local widget has its id. */
+  | { kind: "bundled"; id: string };
 
 /** Groups and shown instances, in strip order. */
 export function shownOrder(view: Pick<StateView, "order" | "groups" | "instances">): string[] {
@@ -30,6 +32,9 @@ export function availableRows(view: StateView, labels: Record<string, string>): 
     ...view.missingLocal
       .filter((m) => !used.has(m.id))
       .map((m) => ({ name: m.id, row: { kind: "missing" as const, id: m.id } })),
+    ...[...view.widgets, ...view.missingLocal].flatMap(({ id, bundled }) =>
+      bundled ? [{ name: bundled, row: { kind: "bundled" as const, id } }] : [],
+    ),
   ];
   return rows.sort((a, b) => a.name.localeCompare(b.name)).map((r) => r.row);
 }

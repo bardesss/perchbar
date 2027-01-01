@@ -10,8 +10,9 @@
     type MissingLocalView,
     type WidgetView,
   } from "../api";
-  import { widgetMeta } from "./form";
+  import { removeQuestion, widgetMeta } from "./form";
   import { reviewIntro } from "./permissions";
+  import BundledNote from "./BundledNote.svelte";
   import ConfirmRemove from "./ConfirmRemove.svelte";
   import PermissionReview from "./PermissionReview.svelte";
   import ShowSwitch from "./ShowSwitch.svelte";
@@ -32,6 +33,7 @@
 
   const name = $derived(widget?.name ?? missing?.id ?? "");
   const meta = $derived(widget ? widgetMeta(widget) : "");
+  const bundled = $derived(widget?.bundled ?? missing?.bundled);
 
   let page: HTMLElement | undefined = $state();
   let busy = $state(false);
@@ -90,6 +92,8 @@
     </p>
   {/if}
 
+  {#if bundled}<BundledNote id={widget?.id ?? missing?.id ?? ""} {bundled} />{/if}
+
   {#if widget?.blocked}
     <section class="card" aria-label="Permission review">
       <PermissionReview
@@ -117,7 +121,7 @@
   {#if widget?.local || missing}
     <div class="actions">
       <ConfirmRemove
-        question={`Remove ${name}? The folder stays.`}
+        question={removeQuestion(name, bundled)}
         label="Remove widget"
         {busy}
         onconfirm={remove}

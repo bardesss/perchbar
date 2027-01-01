@@ -57,7 +57,7 @@ struct Installed {
 impl Installed {
     fn new() -> Installed {
         let dir = tempfile::tempdir().unwrap();
-        setup::install_bundled(&dir.path().join("widgets")).unwrap();
+        setup::install_bundled(&dir.path().join("widgets"), &Default::default()).unwrap();
         let logbook = LogBook::default();
         Installed { dir, logbook }
     }

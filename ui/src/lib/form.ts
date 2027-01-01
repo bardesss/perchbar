@@ -248,6 +248,15 @@ export function instanceLabels(
   return out;
 }
 
+/**
+ * The question before a local widget goes. `bundled` is the widget of Perchbar
+ * with the same id, which can be used from then on.
+ */
+export function removeQuestion(what: string, bundled: string | null | undefined): string {
+  const back = bundled ? ` ${bundled} of Perchbar is then under Available widgets.` : "";
+  return `Remove ${what}? The folder stays.${back}`;
+}
+
 /** Who made a widget, and its version. */
 export function widgetMeta(w: Pick<WidgetView, "author" | "version">): string {
   return [w.author ? `By ${w.author}` : "", w.version ? `version ${w.version}` : ""]

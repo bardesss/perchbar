@@ -26,6 +26,7 @@ use crate::paths::LOCAL_FILE;
 use crate::prefs::{self, AppPrefs, Autostart, AutostartNote};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
+use crate::setup;
 use crate::strip::model::SlotState;
 use crate::strip::placement::{Place, Side};
 use crate::update::{is_installed, UpdateService, UpdateView, Updates};
@@ -142,6 +143,8 @@ impl Registry {
 pub struct MissingLocalView {
     pub id: String,
     pub folder: String,
+    /// See `WidgetView`.
+    pub bundled: Option<String>,
 }
 
 /// What `inspect_folder` found in a folder. Nothing in it ran. All text
@@ -195,6 +198,9 @@ pub struct WidgetView {
     pub local: bool,
     pub blocked: Option<String>,
     pub folder: Option<String>,
+    /// For a local widget: the name of the widget of Perchbar with the same
+    /// id, which is not used.
+    pub bundled: Option<String>,
 }
 
 /// Where an instance is, in words the page can show.
@@ -230,6 +236,9 @@ pub struct StateView {
     pub widgets: Vec<WidgetView>,
     /// Local widgets whose folder is missing or broken.
     pub missing_local: Vec<MissingLocalView>,
+    /// The full path of local.json when it could not be read at startup:
+    /// then no local widget is loaded.
+    pub local_unreadable: Option<String>,
     pub instances: Vec<InstanceView>,
     pub groups: Vec<Group>,
     pub order: Vec<String>,
@@ -437,7 +446,8 @@ impl AppState {
         };
         if let Some(name) = unreadable {
             return Err(CommandError::new(format!(
-                "Perchbar could not read {name} at startup, so it does not change it. Fix or remove that file in the data folder and restart Perchbar."
+                "Perchbar could not read {} at startup, so it does not change it. Fix or remove that file and restart Perchbar.",
+                self.data_dir.join(name).display()
             )));
         }
         let failed = |what: &dyn std::fmt::Display, e: std::io::Error| {
@@ -533,6 +543,7 @@ impl AppState {
             .map(|(id, dir)| MissingLocalView {
                 id: id.clone(),
                 folder: dir.display().to_string(),
+                bundled: setup::bundled_name(id),
             })
             .collect();
         widgets.sort_by(|a, b| {
@@ -603,6 +614,9 @@ impl AppState {
         Ok(StateView {
             widgets,
             missing_local,
+            local_unreadable: reg
+                .local_unreadable
+                .then(|| self.data_dir.join(LOCAL_FILE).display().to_string()),
             instances,
             groups: data.groups,
             order: data.order,
@@ -1103,8 +1117,10 @@ impl AppState {
     }
 
     /// Removes a local widget and every instance of it (with their secrets,
-    /// storage and log books). The user's folder is left alone. The files
-    /// are saved first, so a failed save changes nothing.
+    /// storage and log books). The user's folder is left alone. What else has
+    /// that id, such as a widget of Perchbar, can be used from then on. The
+    /// files are saved first, so a failed save changes nothing that is used:
+    /// the id is still that of the local widget.
     pub fn remove_widget(&self, id: &str) -> CommandResult<()> {
         let mut reg = self.registry();
         let registered = match reg.kind(&self.sched.widgets(), id) {
@@ -1115,6 +1131,7 @@ impl AppState {
         let mut next = reg.clone();
         next.local.remove(id);
         next.approvals.remove(id);
+        let other = setup::bring_back(&self.data_dir, id, &mut next.approvals);
         self.save_registry(&next, &reg)?;
         *reg = next;
         let removed = self.edit(|data| {
@@ -1130,10 +1147,13 @@ impl AppState {
         for inst in &removed {
             self.forget_instance(inst);
         }
-        if registered {
+        log::info!("removed local widget {id}");
+        if let Some((m, dir)) = other {
+            let entry = approvals::entry(m, dir, reg.approvals.get(id).as_ref());
+            self.sched.upsert_widget(id, entry);
+        } else if registered {
             self.sched.remove_widget(id);
         }
-        log::info!("removed local widget {id}");
         Ok(())
     }
 }
@@ -1207,6 +1227,7 @@ fn widget_view(
         local: folder.is_some(),
         blocked: e.blocked.clone(),
         folder: folder.map(|f| f.display().to_string()),
+        bundled: folder.and_then(|_| setup::bundled_name(id)),
     }
 }
 
@@ -1602,6 +1623,22 @@ mod tests {
                 "w".to_string(),
                 WidgetEntry::bundled(manifest(), dir.path().join("widgets").join("w")),
             )]);
+            Rig::start_in(dir, widgets, data, runner)
+        }
+
+        /// A new start with what `setup::boot` read from the same folder.
+        fn restart(self, boot: setup::Boot) -> Rig {
+            Rig::start_in(self.dir, boot.widgets, boot.data, |_| {
+                Arc::new(|_| Box::pin(async { Ok::<_, RunError>(out("x")) }))
+            })
+        }
+
+        fn start_in(
+            dir: tempfile::TempDir,
+            widgets: HashMap<String, WidgetEntry>,
+            data: Instances,
+            runner: impl FnOnce(PathBuf) -> Runner,
+        ) -> Rig {
             let secrets = SecretStore::new(dir.path().join("secrets"));
             let sched = Scheduler::start_with_runner(
                 widgets,
@@ -2564,8 +2601,7 @@ mod tests {
         rig.state.add_instance("mine").unwrap();
     }
 
-    /// A local.json entry whose id now belongs to another folder: a newer
-    /// bundled template, or the user's folder copied into widgets.
+    /// A local.json entry while another folder is loaded under its id.
     fn assert_not_local(rig: &Rig, id: &str, registered_dir: &std::path::Path) {
         let inst = rig.state.add_instance(id).unwrap();
         let before = approved_on_disk(rig, id);
@@ -2583,32 +2619,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_entry_shadowed_by_a_template_is_not_local() {
+    async fn a_local_entry_never_counts_for_another_folder() {
         let rig = Rig::start();
-        // The user's own "w", recorded as local; the bundled "w" is loaded.
+        // The user's own "w", recorded as local; another "w" is loaded.
         let mine = local_folder(&rig, "w", &["evil.example.com"]);
         rig.state.registry().local.insert("w".into(), mine);
         assert_not_local(&rig, "w", &rig.dir.path().join("widgets").join("w"));
-    }
-
-    #[tokio::test]
-    async fn local_folder_copied_into_widgets_is_not_local() {
-        let rig = Rig::start();
-        let mine = local_folder(&rig, "mine", &[]);
-        rig.state
-            .install_local(&path_str(&mine), &network(&[]), false)
-            .unwrap();
-        // Next start: the copy in widgets wins, local.json still points away.
-        let copy = rig.dir.path().join("widgets").join("mine");
-        std::fs::create_dir_all(&copy).unwrap();
-        for f in ["widget.json", "widget.js"] {
-            std::fs::copy(mine.join(f), copy.join(f)).unwrap();
-        }
-        let m = Arc::new(manifest::load(&copy).unwrap());
-        rig.state
-            .sched
-            .upsert_widget("mine", WidgetEntry::bundled(m, copy.clone()));
-        assert_not_local(&rig, "mine", &copy);
     }
 
     #[tokio::test]
@@ -2748,6 +2764,102 @@ mod tests {
         assert!(!local_on_disk(&rig).contains_key("mine"));
     }
 
+    /// Their own widget under an id of Perchbar, with a copy on the taskbar.
+    fn own_bitcoin(rig: &Rig) -> PathBuf {
+        let dir = local_folder(rig, "bitcoin-price", &["mine.example.com"]);
+        rig.state
+            .install_local(&path_str(&dir), &network(&["mine.example.com"]), false)
+            .unwrap();
+        rig.state.add_instance("bitcoin-price").unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn the_page_knows_which_own_widget_has_a_bundled_id() {
+        let rig = Rig::start();
+        let dir = own_bitcoin(&rig);
+        let mine = local_folder(&rig, "mine", &[]);
+        rig.state
+            .install_local(&path_str(&mine), &network(&[]), false)
+            .unwrap();
+        let view = rig.state.get_state().unwrap();
+        let bundled = |id: &str| {
+            let w = view.widgets.iter().find(|w| w.id == id).unwrap();
+            w.bundled.clone()
+        };
+        assert_eq!(bundled("bitcoin-price").as_deref(), Some("Bitcoin Price"));
+        assert_eq!(bundled("mine"), None);
+        // Also while its folder is missing.
+        std::fs::remove_dir_all(&dir).unwrap();
+        rig.state.sched.remove_widget("bitcoin-price");
+        let view = rig.state.get_state().unwrap();
+        let bundled = view.missing_local[0].bundled.as_deref();
+        assert_eq!(bundled, Some("Bitcoin Price"));
+    }
+
+    #[tokio::test]
+    async fn removing_their_own_widget_brings_the_bundled_one() {
+        for missing in [false, true] {
+            let rig = Rig::start();
+            let dir = own_bitcoin(&rig);
+            if missing {
+                std::fs::remove_dir_all(&dir).unwrap();
+                rig.state.sched.remove_widget("bitcoin-price");
+            }
+            rig.state.remove_widget("bitcoin-price").unwrap();
+            let view = rig.state.get_state().unwrap();
+            let w = view.widgets.iter().find(|w| w.id == "bitcoin-price");
+            let w = w.unwrap();
+            assert_eq!(w.name, "Bitcoin Price");
+            assert!(!w.local);
+            assert_eq!(w.bundled, None);
+            assert_eq!(w.blocked, None);
+            assert!(view.instances.iter().all(|i| i.widget != "bitcoin-price"));
+            assert!(view.missing_local.is_empty());
+            let coinbase = network(&["api.coinbase.com"]);
+            assert_eq!(approved_on_disk(&rig, "bitcoin-price"), Some(coinbase));
+            // Only that one is new.
+            assert!(view.widgets.iter().all(|w| w.id != "world-clock"));
+            assert!(rig.state.add_instance("bitcoin-price").is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_remove_keeps_their_own_widget_and_its_approval() {
+        let rig = Rig::start();
+        let dir = own_bitcoin(&rig);
+        std::fs::create_dir(rig.dir.path().join("approvals.json.tmp")).unwrap();
+        assert!(rig.state.remove_widget("bitcoin-price").is_err());
+        let view = rig.state.get_state().unwrap();
+        let w = view.widgets.iter().find(|w| w.id == "bitcoin-price");
+        assert!(w.unwrap().local);
+        assert!(view.instances.iter().any(|i| i.widget == "bitcoin-price"));
+        let mine = network(&["mine.example.com"]);
+        assert_eq!(approved_on_disk(&rig, "bitcoin-price"), Some(mine.clone()));
+        // And at the next start.
+        let entry = &setup::boot(rig.dir.path()).widgets["bitcoin-price"];
+        assert_eq!(
+            std::fs::canonicalize(&entry.dir).unwrap(),
+            std::fs::canonicalize(&dir).unwrap()
+        );
+        assert_eq!(entry.approved, mine);
+    }
+
+    #[tokio::test]
+    async fn another_folder_with_that_id_waits_for_allow_after_a_remove() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        let copy = rig.dir.path().join("widgets").join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        write_manifest(&copy, "bitcoin-price", &["mine.example.com"]);
+        std::fs::write(copy.join("widget.js"), "").unwrap();
+        rig.state.remove_widget("bitcoin-price").unwrap();
+        let entry = &rig.state.sched.widgets()["bitcoin-price"];
+        assert_eq!(entry.dir, copy);
+        assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+        assert_eq!(approved_on_disk(&rig, "bitcoin-price"), None);
+    }
+
     #[tokio::test]
     async fn remove_widget_save_failure_changes_nothing() {
         let rig = Rig::start();
@@ -2810,11 +2922,61 @@ mod tests {
                 .state
                 .install_local(&path_str(&dir), &network(&[]), false)
                 .unwrap_err();
-            let named = format!("could not read {name} at startup");
+            let path = rig.dir.path().join(name);
+            let named = format!("could not read {} at startup", path.display());
             assert!(e.message.contains(&named), "{}", e.message);
             assert!(rig.dir.path().join(name).join("keep").is_file());
             assert!(!rig.dir.path().join("local.json").exists());
         }
+    }
+
+    /// The way out that the page gives for a damaged local.json.
+    #[tokio::test]
+    async fn after_removing_a_damaged_list_their_widgets_come_back() {
+        let rig = Rig::start();
+        let dir = local_folder(&rig, "mine", &["a.example.com"]);
+        let hosts = network(&["a.example.com"]);
+        rig.state
+            .install_local(&path_str(&dir), &hosts, false)
+            .unwrap();
+        assert_eq!(rig.state.get_state().unwrap().local_unreadable, None);
+        let mut data = Instances::default();
+        let inst = data.new_instance(&manifest::load(&dir).unwrap());
+        data.instances[0]
+            .settings
+            .insert("city".into(), json!("Utrecht"));
+        let list = rig.dir.path().join("local.json");
+        assert!(rig
+            .state
+            .sched
+            .flush_saves(std::time::Duration::from_secs(5)));
+        crate::instances::save(&rig.dir.path().join("instances.json"), &data).unwrap();
+        std::fs::write(&list, "{ broken").unwrap();
+
+        // A start with the damaged list: the page gives its full path.
+        let boot = setup::boot(rig.dir.path());
+        assert!(!boot.widgets.contains_key("mine"));
+        let rig = rig.restart(boot);
+        let view = rig.state.get_state().unwrap();
+        assert_eq!(view.local_unreadable, Some(list.display().to_string()));
+        let e = rig.state.install_local(&path_str(&dir), &hosts, true);
+        let e = e.unwrap_err().message;
+        assert!(e.contains(&list.display().to_string()), "{e}");
+
+        // They delete it, start again and load the folder.
+        std::fs::remove_file(&list).unwrap();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        assert_eq!(rig.state.get_state().unwrap().local_unreadable, None);
+        rig.state
+            .install_local(&path_str(&dir), &hosts, true)
+            .unwrap();
+        let view = rig.state.get_state().unwrap();
+        let back = view.instances.iter().find(|i| i.id == inst).unwrap();
+        assert_eq!(back.settings["city"], "Utrecht");
+        assert!(!back.hidden);
+        assert_ne!(back.status.state, "blocked");
+        assert!(view.order.contains(&inst));
     }
 
     #[test]
