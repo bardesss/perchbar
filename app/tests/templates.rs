@@ -3,15 +3,17 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
 use perchbar::display::{Block, Color, Output};
 use perchbar::logbook::LogBook;
 use perchbar::manifest::{self, Manifest};
+use perchbar::media::{Command, Done, Media, Session, Status};
 use perchbar::sandbox::{
-    self, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, Limits, RunContext,
-    RunError,
+    self, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, Limits, MediaRun,
+    RunContext, RunError,
 };
 use perchbar::setup;
 
@@ -49,13 +51,15 @@ impl HttpClient for FakeHttp {
 /// The bundled templates installed into a temp widgets folder.
 struct Installed {
     dir: tempfile::TempDir,
+    logbook: LogBook,
 }
 
 impl Installed {
     fn new() -> Installed {
         let dir = tempfile::tempdir().unwrap();
         setup::install_bundled(&dir.path().join("widgets")).unwrap();
-        Installed { dir }
+        let logbook = LogBook::default();
+        Installed { dir, logbook }
     }
 
     fn widget_dir(&self, id: &str) -> PathBuf {
@@ -86,6 +90,17 @@ impl Installed {
         overrides: Value,
         http: Arc<dyn HttpClient>,
     ) -> Result<Output, RunError> {
+        self.run_with(id, overrides, http, None, None).await
+    }
+
+    async fn run_with(
+        &self,
+        id: &str,
+        overrides: Value,
+        http: Arc<dyn HttpClient>,
+        action: Option<&str>,
+        media: Option<MediaRun>,
+    ) -> Result<Output, RunError> {
         sandbox::run(RunContext {
             manifest: Arc::new(self.manifest(id)),
             widget_dir: self.widget_dir(id),
@@ -95,10 +110,10 @@ impl Installed {
             storage_path: self.dir.path().join("storage").join("inst-00000001.json"),
             limits: Limits::default(),
             permissions: self.manifest(id).permissions,
-            logbook: LogBook::default(),
+            logbook: self.logbook.clone(),
             redactor: Default::default(),
-            action: None,
-            media: None,
+            action: action.map(String::from),
+            media,
         })
         .await
     }
@@ -838,6 +853,494 @@ async fn weather_template_reports_errors_clearly() {
     }
 }
 
+/// Players with made-up songs; keeps the commands it got.
+struct Player {
+    list: Vec<Session>,
+    takes: bool,
+    sent: Mutex<Vec<(String, Command)>>,
+}
+
+impl Player {
+    fn with(list: Vec<Session>) -> Arc<Player> {
+        Arc::new(Player {
+            list,
+            takes: true,
+            sent: Mutex::default(),
+        })
+    }
+
+    fn sent(&self) -> Vec<(String, Command)> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl Media for Player {
+    fn listen(&self, _on: bool) {}
+
+    fn sessions(&self) -> Vec<Session> {
+        self.list.clone()
+    }
+
+    fn send(&self, id: &str, command: Command) -> Done {
+        self.sent.lock().unwrap().push((id.to_string(), command));
+        let takes = self.takes;
+        Box::pin(async move { takes })
+    }
+
+    fn shown(&self, _covers: Vec<String>) {}
+}
+
+const STORE_SPOTIFY: &str = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+
+/// At 60 of 240 seconds.
+fn song(id: &str, app: &str, status: Status) -> Session {
+    Session {
+        id: id.into(),
+        app: app.into(),
+        app_name: format!("{id} app"),
+        title: format!("{id} title"),
+        artist: format!("{id} artist"),
+        album: format!("{id} album"),
+        status,
+        position: 60.0,
+        at: Instant::now(),
+        duration: 240.0,
+        can_play_pause: true,
+        can_next: true,
+        can_previous: true,
+        cover: Some(format!("{id}-cover")),
+    }
+}
+
+fn spotify(status: Status) -> Session {
+    song("spotify", STORE_SPOTIFY, status)
+}
+
+async fn now_playing(
+    w: &Installed,
+    overrides: Value,
+    action: Option<&str>,
+    player: &Arc<Player>,
+) -> Output {
+    let sessions = player.sessions();
+    let media = MediaRun {
+        // The moment the made-up positions are for.
+        at: sessions.first().map_or_else(Instant::now, |s| s.at),
+        sessions,
+        player: player.clone(),
+    };
+    let http = FakeHttp::with(&[]);
+    let out = w
+        .run_with("now-playing", overrides, http.clone(), action, Some(media))
+        .await
+        .unwrap();
+    assert!(http.urls.lock().unwrap().is_empty());
+    out
+}
+
+/// One session, default settings, no click.
+async fn show(s: Session) -> Output {
+    now_playing(&Installed::new(), json!({}), None, &Player::with(vec![s])).await
+}
+
+/// Each block of a frame in one word.
+fn shape(out: &Output, frame: usize) -> Vec<String> {
+    let blocks = &out.frames[frame].blocks;
+    blocks
+        .iter()
+        .map(|b| match b {
+            Block::Image { src, .. } => format!("image {}", src.as_deref().unwrap_or("-")),
+            Block::Icon { name, color, .. } => {
+                let muted = if *color == Color::Muted { " muted" } else { "" };
+                format!("{}{muted}", name.as_deref().unwrap())
+            }
+            Block::Text { value, .. } => format!("text {value}"),
+            Block::Stack { top, bottom } => match (&**top, &**bottom) {
+                (Block::Text { value, .. }, Block::Bar { .. }) => format!("bar under {value}"),
+                _ => panic!("{b:?}"),
+            },
+            _ => panic!("{b:?}"),
+        })
+        .collect()
+}
+
+/// (value, perSecond) of the bar in the first frame.
+fn bar(out: &Output) -> Option<(f64, f64)> {
+    out.frames[0].blocks.iter().find_map(|b| match b {
+        Block::Stack { bottom, .. } => match &**bottom {
+            Block::Bar {
+                value, per_second, ..
+            } => Some((*value, *per_second)),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether the song of each frame slides.
+fn scrolls(out: &Output) -> Vec<bool> {
+    let blocks = out.frames.iter().flat_map(|f| &f.blocks);
+    blocks
+        .filter_map(|b| match b {
+            Block::Text { scroll, .. } => Some(*scroll),
+            Block::Stack { top, .. } => match &**top {
+                Block::Text { scroll, .. } => Some(*scroll),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// (action, label, disabled) of each button in the first frame.
+fn buttons(out: &Output) -> Vec<(String, String, bool)> {
+    let blocks = &out.frames[0].blocks;
+    blocks
+        .iter()
+        .filter_map(|b| b.button())
+        .map(|b| (b.action.to_string(), b.label.to_string(), b.disabled))
+        .collect()
+}
+
+fn tip(out: &Output) -> &str {
+    out.frames[0].tooltip.as_deref().unwrap()
+}
+
+#[tokio::test]
+async fn now_playing_shows_cover_song_and_buttons() {
+    let out = show(spotify(Status::Playing)).await;
+    let controls = ["previous", "pause", "next"];
+    for (frame, text) in ["spotify title", "spotify artist"].iter().enumerate() {
+        let song = format!("bar under {text}");
+        let mut want = vec!["image spotify-cover", song.as_str()];
+        want.extend(controls);
+        assert_eq!(shape(&out, frame), want);
+    }
+    assert_eq!(out.frames.len(), 2);
+    assert_eq!(out.rotate, Some(6));
+    assert_eq!(out.key.as_deref(), Some("spotify title\nspotify artist"));
+    let button = |action: &str, label: &str| (action.to_string(), label.to_string(), false);
+    assert_eq!(
+        buttons(&out),
+        [
+            button("previous", "Previous"),
+            button("toggle", "Pause"),
+            button("next", "Next")
+        ]
+    );
+    let (value, per_second) = bar(&out).unwrap();
+    assert!((value - 0.25).abs() < 1e-9, "{value}");
+    assert!((per_second - 1.0 / 240.0).abs() < 1e-9, "{per_second}");
+    let Block::Stack { top, bottom } = &out.frames[0].blocks[1] else {
+        panic!("no song");
+    };
+    assert!(
+        matches!(
+            &**top,
+            Block::Text {
+                size: perchbar::display::TextSize::Small,
+                width: Some(90),
+                ..
+            }
+        ),
+        "{top:?}"
+    );
+    assert!(matches!(
+        &**bottom,
+        Block::Bar {
+            width: Some(90),
+            ..
+        }
+    ));
+    assert_eq!(
+        tip(&out),
+        "spotify title \u{b7} spotify artist \u{b7} spotify album \u{b7} spotify app"
+    );
+}
+
+#[tokio::test]
+async fn now_playing_paused() {
+    let w = Installed::new();
+    let player = Player::with(vec![spotify(Status::Paused)]);
+    let out = now_playing(&w, json!({"scroll": true}), None, &player).await;
+    assert_eq!(buttons(&out)[1].1, "Play");
+    assert_eq!(shape(&out, 0)[3], "play");
+    assert_eq!(bar(&out), Some((0.25, 0.0)));
+    assert_eq!(scrolls(&out), [false, false]);
+}
+
+#[tokio::test]
+async fn now_playing_follows_only_spotify() {
+    let w = Installed::new();
+    let other = song("other", "Other.Player", Status::Playing);
+    for app in [STORE_SPOTIFY, "Spotify.exe"] {
+        let paused = song("spotify", app, Status::Paused);
+        let player = Player::with(vec![other.clone(), paused]);
+        let out = now_playing(&w, json!({}), Some("toggle"), &player).await;
+        assert!(tip(&out).starts_with("spotify title"), "{app}");
+        assert_eq!(player.sent(), [("spotify".to_string(), Command::PlayPause)]);
+    }
+    let player = Player::with(vec![other]);
+    let out = now_playing(&w, json!({}), Some("toggle"), &player).await;
+    assert_eq!(shape(&out, 0), ["music muted"]);
+    assert_eq!(tip(&out), "Spotify is not playing");
+    assert!(player.sent().is_empty());
+}
+
+#[tokio::test]
+async fn now_playing_any_player_takes_the_one_that_plays() {
+    let w = Installed::new();
+    let any = json!({"player": "Any player"});
+    let first = |status| song("first", "First.Player", status);
+    for (list, shown) in [
+        (
+            vec![first(Status::Paused), spotify(Status::Playing)],
+            "spotify",
+        ),
+        (
+            vec![first(Status::Paused), spotify(Status::Paused)],
+            "first",
+        ),
+        (
+            vec![first(Status::Playing), spotify(Status::Playing)],
+            "first",
+        ),
+    ] {
+        let player = Player::with(list);
+        let out = now_playing(&w, any.clone(), Some("next"), &player).await;
+        assert!(tip(&out).starts_with(shown), "{shown}");
+        assert_eq!(player.sent(), [(shown.to_string(), Command::Next)]);
+    }
+    let out = now_playing(&w, any, None, &Player::with(vec![])).await;
+    assert_eq!(shape(&out, 0), ["music muted"]);
+    assert_eq!(tip(&out), "Nothing is playing");
+}
+
+#[tokio::test]
+async fn now_playing_shows_nothing_for_an_empty_stopped_player() {
+    let mut s = spotify(Status::Stopped);
+    // With its last song it is still something to show.
+    assert_eq!(shape(&show(s.clone()).await, 0)[3], "play");
+    s.title.clear();
+    let out = show(s).await;
+    assert_eq!(shape(&out, 0), ["music muted"]);
+    assert!(buttons(&out).is_empty());
+}
+
+#[tokio::test]
+async fn now_playing_switches_combine() {
+    let w = Installed::new();
+    let player = Player::with(vec![spotify(Status::Playing)]);
+    for bits in 0..16 {
+        let [cover, song, controls, progress] = [1, 2, 4, 8].map(|b| bits & b != 0);
+        let settings = json!({
+            "cover": cover, "song": song, "controls": controls, "progress": progress
+        });
+        let out = now_playing(&w, settings.clone(), None, &player).await;
+        let mut want = Vec::new();
+        if cover {
+            want.push("image spotify-cover");
+        }
+        if song {
+            want.push(if progress {
+                "bar under spotify title"
+            } else {
+                "text spotify title"
+            });
+        }
+        if controls {
+            want.extend(["previous", "pause", "next"]);
+        }
+        if want.is_empty() {
+            want.push("music");
+        }
+        assert_eq!(shape(&out, 0), want, "{settings}");
+        assert_eq!(out.frames.len(), if song { 2 } else { 1 }, "{settings}");
+        assert!(tip(&out).starts_with("spotify title"), "{settings}");
+        if let Some(Block::Text { width, size, .. }) = out.frames[0]
+            .blocks
+            .iter()
+            .find(|b| matches!(b, Block::Text { .. }))
+        {
+            assert_eq!(*width, Some(90));
+            assert_eq!(*size, perchbar::display::TextSize::Normal);
+        }
+    }
+}
+
+#[tokio::test]
+async fn now_playing_with_missing_fields() {
+    type Change = fn(&mut Session);
+    let controls = ["previous", "pause", "next"];
+    let cases: [(&str, Change, &[&str]); 7] = [
+        (
+            "no artist",
+            |s| s.artist.clear(),
+            &["image spotify-cover", "bar under spotify title"],
+        ),
+        (
+            "artist is the title",
+            |s| s.artist = s.title.clone(),
+            &["image spotify-cover", "bar under spotify title"],
+        ),
+        (
+            "no duration",
+            |s| {
+                s.artist.clear();
+                s.duration = 0.0;
+            },
+            &["image spotify-cover", "text spotify title"],
+        ),
+        (
+            "no cover",
+            |s| {
+                s.artist.clear();
+                s.cover = None;
+            },
+            &["image -", "bar under spotify title"],
+        ),
+        (
+            "no title",
+            |s| {
+                s.artist.clear();
+                s.title.clear();
+            },
+            &["image spotify-cover", "bar under spotify app"],
+        ),
+        (
+            "no title and no name",
+            |s| {
+                s.title.clear();
+                s.app_name.clear();
+            },
+            &["image spotify-cover"],
+        ),
+        (
+            "nothing at all",
+            |s| {
+                s.title.clear();
+                s.artist.clear();
+                s.album.clear();
+                s.app_name.clear();
+                s.cover = None;
+                s.duration = 0.0;
+            },
+            &["image -"],
+        ),
+    ];
+    for (name, change, want) in cases {
+        let mut s = spotify(Status::Playing);
+        change(&mut s);
+        let out = show(s).await;
+        let want: Vec<&str> = want.iter().chain(&controls).copied().collect();
+        assert_eq!(shape(&out, 0), want, "{name}");
+        assert_eq!(out.frames.len(), 1, "{name}");
+        let words = out.frames[0].tooltip.clone().unwrap_or_default() + &shape(&out, 0).join(" ");
+        assert!(
+            !words.contains("undefined") && !words.contains("null"),
+            "{name}: {words}"
+        );
+        assert!(!words.contains("\u{b7}  \u{b7}"), "{name}: {words}");
+    }
+}
+
+#[tokio::test]
+async fn now_playing_takes_any_length_and_position() {
+    let mut s = spotify(Status::Playing);
+    // Cut at 300 characters in the middle, this leaves half an emoji.
+    s.title = format!("a{}", "\u{1f3b5}".repeat(499));
+    s.duration = 0.5;
+    let out = show(s).await;
+    assert_eq!(out.key.as_deref().unwrap().chars().count(), 300);
+    assert_eq!(bar(&out), Some((1.0, 1.0)));
+}
+
+#[tokio::test]
+async fn now_playing_disables_what_the_player_does_not_allow() {
+    type Change = fn(&mut Session);
+    let cases: [Change; 3] = [
+        |s| s.can_previous = false,
+        |s| s.can_play_pause = false,
+        |s| s.can_next = false,
+    ];
+    for (i, change) in cases.iter().enumerate() {
+        let mut s = spotify(Status::Playing);
+        change(&mut s);
+        let disabled: Vec<bool> = buttons(&show(s).await).iter().map(|b| b.2).collect();
+        let want: Vec<bool> = (0..3).map(|n| n == i).collect();
+        assert_eq!(disabled, want);
+    }
+}
+
+const ACTIONS: [(&str, Command); 3] = [
+    ("previous", Command::Previous),
+    ("toggle", Command::PlayPause),
+    ("next", Command::Next),
+];
+
+#[tokio::test]
+async fn now_playing_buttons() {
+    let w = Installed::new();
+    for (action, command) in ACTIONS {
+        for takes in [true, false] {
+            let player = Arc::new(Player {
+                list: vec![spotify(Status::Playing)],
+                takes,
+                sent: Mutex::default(),
+            });
+            let out = now_playing(&w, json!({}), Some(action), &player).await;
+            assert_eq!(player.sent(), [("spotify".to_string(), command)]);
+            assert_eq!(buttons(&out).len(), 3);
+        }
+        // The player closed just before the click.
+        let gone = Player::with(vec![]);
+        let out = now_playing(&w, json!({}), Some(action), &gone).await;
+        assert_eq!(shape(&out, 0), ["music muted"]);
+        assert!(gone.sent().is_empty());
+    }
+    let player = Player::with(vec![spotify(Status::Playing)]);
+    now_playing(&w, json!({}), None, &player).await;
+    assert!(player.sent().is_empty());
+}
+
+#[tokio::test]
+async fn now_playing_scrolls_only_when_asked() {
+    let w = Installed::new();
+    let player = Player::with(vec![spotify(Status::Playing)]);
+    for progress in [true, false] {
+        for scroll in [true, false] {
+            let settings = json!({"scroll": scroll, "progress": progress});
+            let out = now_playing(&w, settings, None, &player).await;
+            assert_eq!(scrolls(&out), [scroll, scroll]);
+        }
+    }
+    let out = now_playing(&w, json!({}), None, &player).await;
+    assert_eq!(scrolls(&out), [false, false]);
+}
+
+#[tokio::test]
+async fn now_playing_keeps_nothing() {
+    let w = Installed::new();
+    for (action, _) in ACTIONS {
+        let refuses = Arc::new(Player {
+            list: vec![spotify(Status::Playing)],
+            takes: false,
+            sent: Mutex::default(),
+        });
+        now_playing(&w, json!({}), Some(action), &refuses).await;
+    }
+    assert!(!w.dir.path().join("storage").exists());
+    let lines = w.logbook.lines("inst-00000001");
+    let lines: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (line, (action, _)) in lines.iter().zip(ACTIONS) {
+        assert!(line.contains(action), "{line}");
+        for private in ["title", "artist", "album"] {
+            assert!(!line.contains(private), "{line}");
+        }
+    }
+}
+
 fn line_count(path: &Path) -> usize {
     std::fs::read_to_string(path).unwrap().lines().count()
 }
@@ -852,7 +1355,8 @@ fn bundled_templates_pass_manifest_validation() {
             "bitcoin-price",
             "world-clock",
             "current-weather",
-            "rotating-prices"
+            "rotating-prices",
+            "now-playing"
         ]
     );
     for id in ids {

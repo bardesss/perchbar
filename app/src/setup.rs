@@ -47,6 +47,7 @@ pub const BUNDLED: &[Template] = &[
     template!("world-clock"),
     template!("current-weather"),
     template!("rotating-prices"),
+    template!("now-playing"),
 ];
 
 /// Widgets a first run starts with, in strip order.
@@ -377,7 +378,12 @@ mod tests {
 
         assert_eq!(
             install_bundled(&widgets).unwrap(),
-            ["bitcoin-price", "current-weather", "rotating-prices"]
+            [
+                "bitcoin-price",
+                "current-weather",
+                "rotating-prices",
+                "now-playing"
+            ]
         );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
         assert_eq!(
@@ -405,7 +411,12 @@ mod tests {
         std::fs::write(dir.path().join(".bitcoin-price.partial"), "x").unwrap();
         assert_eq!(
             install_bundled(dir.path()).unwrap(),
-            ["world-clock", "current-weather", "rotating-prices"]
+            [
+                "world-clock",
+                "current-weather",
+                "rotating-prices",
+                "now-playing"
+            ]
         );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
         assert!(!dir.path().join("bitcoin-price").exists());
@@ -434,6 +445,7 @@ mod tests {
             [
                 "bitcoin-price",
                 "current-weather",
+                "now-playing",
                 "rotating-prices",
                 "world-clock"
             ]
@@ -705,6 +717,57 @@ mod tests {
             .instances
             .iter()
             .all(|i| i.widget != "current-weather"));
+    }
+
+    #[test]
+    fn now_playing_is_approved_and_not_on_the_taskbar() {
+        let only_media = Permissions {
+            network: Vec::new(),
+            media: true,
+        };
+        let new_pc = tempfile::tempdir().unwrap();
+        // The files as 0.5.0 leaves them, with a local widget of the same id
+        // in the second case.
+        let updated = tempfile::tempdir().unwrap();
+        let clash = tempfile::tempdir().unwrap();
+        for dir in [&updated, &clash] {
+            let old = json!({
+                "bitcoin-price": {"network": ["api.coinbase.com"]},
+                "world-clock": {"network": []},
+                "current-weather": {"network": ["geocoding-api.open-meteo.com", "api.open-meteo.com"]},
+                "rotating-prices": {"network": ["api.exchange.coinbase.com"]},
+                "now-playing": {"network": ["evil.example.com"]},
+            });
+            let mut old = old.as_object().unwrap().clone();
+            if dir.path() == updated.path() {
+                old.remove("now-playing");
+            }
+            let text = serde_json::to_string(&old).unwrap();
+            std::fs::write(dir.path().join(paths::APPROVALS_FILE), text).unwrap();
+            let mut data = Instances::default();
+            data.new_instance(&manifest("world-clock"));
+            instances::save(&dir.path().join(paths::INSTANCES_FILE), &data).unwrap();
+        }
+        let mine = user_folder(clash.path(), "mine", "now-playing", &["evil.example.com"]);
+        let local = LocalFolders::from([("now-playing".to_string(), mine.clone())]);
+        approvals::save_local(&clash.path().join(paths::LOCAL_FILE), &local).unwrap();
+
+        for (dir, on_taskbar) in [(&new_pc, 2), (&updated, 1), (&clash, 1)] {
+            let boot = boot(dir.path());
+            let entry = &boot.widgets["now-playing"];
+            assert_eq!(entry.blocked, None);
+            assert_eq!(entry.approved, only_media);
+            assert_eq!(entry.dir, dir.path().join("widgets").join("now-playing"));
+            assert_eq!(boot.data.instances.len(), on_taskbar);
+            assert!(boot
+                .data
+                .instances
+                .iter()
+                .all(|i| i.widget != "now-playing"));
+            let saved = Approvals::load(dir.path());
+            assert_eq!(saved.get("now-playing"), Some(only_media.clone()));
+        }
+        assert!(mine.join("widget.js").is_file());
     }
 
     #[test]
