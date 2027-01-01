@@ -2,7 +2,7 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2027-01-01
 
 ### Added
 
@@ -111,6 +111,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 - Your own widgets, each running in a sandbox that only reaches the websites it declares.
 - Start with Windows.
 
+[0.6.0]: https://github.com/bardesss/perchbar/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/bardesss/perchbar/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/bardesss/perchbar/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/bardesss/perchbar/compare/v0.2.0...v0.3.0
