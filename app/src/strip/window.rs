@@ -1057,8 +1057,13 @@ impl State {
                     if visible {
                         let _ = ShowWindow(strip, SW_HIDE);
                     }
-                    self.pos = None;
-                    self.pointer_at = None;
+                    if self.pos.take().is_some() {
+                        // Windows may not say that the pointer left.
+                        self.forget_pointer();
+                        self.tracking_mouse = false;
+                        self.left = None;
+                        self.right.clear();
+                    }
                 }
             }
         }
@@ -3795,6 +3800,26 @@ mod tests {
         assert!(rig.span().0 < left);
         let (index, pressed) = (2, false);
         assert_eq!(mark(&rig), Some(ButtonMark { index, pressed }));
+    }
+
+    #[test]
+    fn a_strip_that_goes_from_under_the_pointer_forgets_it() {
+        let (mut rig, asked) = with_buttons();
+        rig.state.on_mouse_move(B);
+        rig.state.on_left_down(B);
+        rig.state.tracking_mouse = true;
+        rig.send([StripEvent::Model(model(vec![]))]);
+        assert_eq!(rig.state.pos, None);
+        assert_eq!(rig.state.hover, None);
+        assert_eq!(rig.state.rot.paused_slot, None);
+        assert!(
+            !rig.state.tracking_mouse,
+            "or it is not told when it leaves"
+        );
+        // Back, and the button comes up: that was no click on it.
+        rig.send([as_model(single("w1", "w1", a_and_b()), 3)]);
+        rig.state.on_left_up(B);
+        assert!(list(&asked).is_empty());
     }
 
     #[test]

@@ -376,8 +376,9 @@ impl Shared {
     }
 
     /// Runs `f` on the state, then rebuilds the slots. If they, the times
-    /// moving bars count from or the reasons to hide changed, bumps the generation and publishes. The
-    /// state lock is released before the callback runs; the publish lock is taken before that release, so
+    /// moving bars count from or the reasons to hide changed, bumps the
+    /// generation and publishes. The state lock is released before the
+    /// callback runs; the publish lock is taken before that release, so
     /// callbacks still arrive in generation order.
     fn update<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut inner = self.lock();

@@ -233,7 +233,7 @@ A widget that has nothing to show can leave the taskbar for a while. It then ret
 { "hide": "Nothing is playing" }
 ```
 
-The widget takes no space on the taskbar, and a group skips it. It keeps running as always, and comes back as soon as it returns `blocks` or `frames` again. When a run fails, it stays hidden until the next run that works. The settings window shows the reason, so make it a short text of at most 120 characters that says why the widget is gone. `hide` without a reason, or next to other fields, is an error.
+The widget takes no space on the taskbar, and a group skips it. It keeps running as always, and comes back as soon as it returns `blocks` or `frames` again. Until its first run is done, after Perchbar starts or a setting changes, it shows for a moment like any other widget. When a run fails, it stays hidden until the next run that works. The settings window shows the reason, so make it a short text of at most 120 characters that says why the widget is gone. `hide` without a reason, or next to other fields, is an error.
 
 Some people will look for a widget that is gone, so make hiding a setting that is off by default.
 

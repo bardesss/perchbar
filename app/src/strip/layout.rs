@@ -220,15 +220,16 @@ impl RotationState {
                             }
                         }
                     }
-                    if n > 1
-                        && due(
-                            &mut self.group_at,
-                            &slot.id,
-                            now,
-                            Duration::from_secs(u64::from((*interval).max(1))),
-                            paused,
-                        )
-                    {
+                    if n == 1 {
+                        // Its turn starts when another member comes back.
+                        self.group_at.remove(&slot.id);
+                    } else if due(
+                        &mut self.group_at,
+                        &slot.id,
+                        now,
+                        Duration::from_secs(u64::from((*interval).max(1))),
+                        paused,
+                    ) {
                         idx = (idx + 1) % n;
                     }
                     self.group_index.insert(slot.id.clone(), idx);
@@ -1869,6 +1870,20 @@ mod tests {
         let l = layout(&m, &rot, &metrics(500.0), &Fake);
         let f = l.items[0].frame.as_ref().unwrap();
         assert_eq!((f.instance_id.as_str(), f.frame_index), ("m1", 1));
+    }
+
+    #[test]
+    fn a_member_that_comes_back_waits_for_the_turn_of_the_only_one_left() {
+        let mut rot = RotationState::default();
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        rot.tick(&rota(&["a", "b"]), t0, &no_slide);
+        rot.tick(&rota(&["a"]), at(1), &no_slide);
+        let both = rota(&["a", "b"]);
+        for (secs, shown) in [(100, "a"), (104, "a"), (105, "b")] {
+            rot.tick(&both, at(secs), &no_slide);
+            assert_eq!(shown_member(&both, &rot), shown, "after {secs} s");
+        }
     }
 
     /// A group of 5 s with one frame per member.
