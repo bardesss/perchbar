@@ -988,6 +988,10 @@ mod tests {
                 std::fs::create_dir(dir.path().join("approved-folders.json.tmp")).unwrap();
             }
             for _ in 0..2 {
+                if how == "damaged, full disk" {
+                    // As if this could not be written either.
+                    let _ = std::fs::remove_file(dir.path().join("approved-folders.known"));
+                }
                 let boot = boot(dir.path());
                 assert_eq!(blocked(&boot), review, "{how}");
                 assert!(boot.widgets["copied"].approved.network.is_empty());

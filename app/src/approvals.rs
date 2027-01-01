@@ -134,6 +134,18 @@ fn mark_folders_known(data_dir: &Path) {
     }
 }
 
+/// Whether there has been an `approved-folders.json`: the mark is there, or a
+/// damaged one that was moved aside.
+fn had_folders(data_dir: &Path) -> bool {
+    let moved = format!("{APPROVED_FOLDERS_FILE}.bak-");
+    std::fs::read_dir(data_dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name();
+            name == FOLDERS_MARK || name.to_string_lossy().starts_with(&moved)
+        })
+    })
+}
+
 /// The file with `T`, and whether it could not be read.
 fn load_or_default<T: DeserializeOwned + Default>(path: &Path) -> (T, bool) {
     match read_json(path) {
@@ -155,13 +167,14 @@ impl Approvals {
     pub fn load(data_dir: &Path) -> Approvals {
         let (websites, websites_unreadable) = load_or_default(&data_dir.join(APPROVALS_FILE));
         let given_path = data_dir.join(APPROVED_FOLDERS_FILE);
-        if given_path.exists() {
+        let was_there = given_path.exists();
+        if was_there {
             mark_folders_known(data_dir);
         }
         // This moves a damaged one aside.
         let (given, given_unreadable) = load_or_default(&given_path);
-        let marked = data_dir.join(FOLDERS_MARK).exists();
-        let folders_lost = given_unreadable || (marked && !given_path.exists());
+        let gone = !given_path.exists();
+        let folders_lost = given_unreadable || (gone && (was_there || had_folders(data_dir)));
         Approvals {
             data_dir: data_dir.to_path_buf(),
             websites,

@@ -85,7 +85,7 @@ To try your widget, open the settings window and choose **Load from folder...**.
 
 A widget folder you copy by hand into Perchbar's `widgets` folder also needs one **Allow** before it can use the network or see what is playing. The built-in templates are approved for you. An approval is for one folder. Another folder with the same `id`, or the same folder under another name, needs **Allow** again. When you change the files in a folder that you allowed before, Perchbar asks again only if the widget wants more than that.
 
-When a new version brings a widget with the same `id` as one you loaded from a folder, yours keeps its place on the taskbar. The settings window tells you. To use the one of Perchbar, choose **Remove widget** on the page of yours. **Load from folder...** also lets your widget take the place of one of Perchbar: it asks first, and keeps the places and settings on your taskbar. To use both, give yours another `id`.
+When a new version brings a widget with the same `id` as one you loaded from a folder, yours keeps its place on the taskbar. The settings window tells you. To use the one of Perchbar, choose **Remove widget** on the page of yours. **Load from folder...** also lets your widget take the place of one of Perchbar: it asks first, and keeps the places and settings on your taskbar. Your widget also gets the API keys that you saved for the one of Perchbar, if it has a `secret` setting with the same `key`. The question says so. **Remove widget** deletes those copies with their settings and keys. To use both, give yours another `id`.
 
 ## Status
 

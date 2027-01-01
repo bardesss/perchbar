@@ -827,7 +827,8 @@ fn make_context(shared: &Shared, id: &str, notify: &Arc<Notify>) -> Option<(RunC
     Some((ctx, manifest.refresh, inner.epoch(id)))
 }
 
-/// Overlays the stored secrets on the run settings and builds the run's
+/// Overlays the stored secrets that the widget has a setting for on the run
+/// settings (others may be left from a widget whose place it took) and builds the run's
 /// redactor from every stored secret and every `secret`-kind value in the
 /// final settings (one that could not be moved out of `instances.json` is
 /// still hidden).
@@ -844,7 +845,16 @@ fn add_secrets(ctx: &mut RunContext, secrets: SecretLoad) {
         _ => None,
     };
     let mut hidden: Vec<String> = secrets.values.values().filter_map(text).collect();
-    ctx.settings.extend(secrets.values);
+    let asked = |key: &String| {
+        let mut fields = ctx.manifest.settings.iter();
+        fields.any(|f| f.kind == SettingKind::Secret && f.key == *key)
+    };
+    let values: Vec<_> = secrets
+        .values
+        .into_iter()
+        .filter(|(key, _)| asked(key))
+        .collect();
+    ctx.settings.extend(values);
     hidden.extend(
         ctx.manifest
             .settings
@@ -1174,7 +1184,8 @@ mod tests {
     fn manifest() -> Arc<Manifest> {
         Arc::new(
             serde_json::from_value(json!({
-                "id": "w", "name": "W", "formatVersion": 1, "refresh": 60
+                "id": "w", "name": "W", "formatVersion": 1, "refresh": 60,
+                "settings": [{"key": "apiKey", "label": "API key", "kind": "secret"}]
             }))
             .unwrap(),
         )

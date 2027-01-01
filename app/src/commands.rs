@@ -180,7 +180,8 @@ pub struct ReplacedView {
     pub bundled: Option<String>,
     /// How many instances it takes over, hidden ones too.
     pub instances: usize,
-    /// Whether any of them has a saved secret.
+    /// Whether any of them has a saved secret that the new widget gets: one
+    /// that it has a setting for.
     pub secrets: bool,
 }
 
@@ -1052,7 +1053,12 @@ impl AppState {
                 folder: old.map(|o| o.display().to_string()),
                 bundled,
                 instances: ids.len(),
-                secrets: ids.iter().any(|i| !self.secrets.keys_set(i).is_empty()),
+                secrets: ids.iter().any(|i| {
+                    let set = self.secrets.keys_set(i);
+                    m.settings
+                        .iter()
+                        .any(|f| f.kind == SettingKind::Secret && set.contains(&f.key))
+                }),
             });
         }
         (report, Some((folder, m)))
@@ -2390,7 +2396,8 @@ mod tests {
         let json = json!({
             "id": id, "name": "Mine", "author": "Me", "version": "1.2.3",
             "description": "Local one", "formatVersion": 1,
-            "permissions": {"network": hosts}
+            "permissions": {"network": hosts},
+            "settings": [{"key": "apiKey", "label": "API key", "kind": "secret"}]
         });
         std::fs::write(dir.join("widget.json"), json.to_string()).unwrap();
     }
@@ -3199,6 +3206,64 @@ mod tests {
         let entry = rig.state.sched.widgets()["bitcoin-price"].clone();
         assert_eq!(entry.manifest.name, "Bitcoin Price");
         assert_eq!(entry.blocked, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn their_own_widget_gets_the_saved_keys_it_has_a_setting_for() {
+        type Seen = Arc<Mutex<Map<String, Value>>>;
+        let start = |dir: tempfile::TempDir, seen: &Seen| {
+            let seen = seen.clone();
+            let boot = setup::boot(dir.path());
+            Rig::start_in(dir, boot.widgets, boot.data, |_| {
+                Arc::new(move |ctx| {
+                    if ctx.manifest.id == "rotating-prices" {
+                        *seen.lock().unwrap() = ctx.settings.clone();
+                    }
+                    Box::pin(async { Ok::<_, RunError>(out("x")) })
+                })
+            })
+        };
+        let wait = || tokio::time::sleep(Duration::from_secs(5));
+        let seen = Seen::default();
+        let rig = start(tempfile::tempdir().unwrap(), &seen);
+        let inst = rig.state.add_instance("rotating-prices").unwrap();
+        for key in ["finnhubKey", "sparceroKey"] {
+            rig.state.set_secret(&inst, key, "made-up-key").unwrap();
+        }
+        // One without a setting for a key gets none, and the page says none.
+        let dir = local_folder(&rig, "rotating-prices", &["mine.example.com"]);
+        let hosts = network(&["mine.example.com"]);
+        let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
+        assert!(!report.replaces.unwrap().secrets);
+        let json = json!({
+            "id": "rotating-prices", "name": "Mine", "formatVersion": 1,
+            "permissions": {"network": ["mine.example.com"]},
+            "settings": [{"key": "finnhubKey", "label": "Key", "kind": "secret"}]
+        });
+        std::fs::write(dir.join("widget.json"), json.to_string()).unwrap();
+        let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
+        assert!(report.replaces.unwrap().secrets);
+        assert_eq!(report.permissions, hosts);
+        // Only after they confirm it.
+        let install = |replace| rig.state.install_local(&path_str(&dir), &hosts, replace);
+        assert!(install(false).is_err());
+        wait().await;
+        assert!(seen.lock().unwrap().contains_key("sparceroKey"));
+        install(true).unwrap();
+        wait().await;
+        let only_its_own = || {
+            let mut got = seen.lock().unwrap();
+            assert_eq!(got["finnhubKey"], "made-up-key");
+            assert!(!got.contains_key("sparceroKey"));
+            got.clear();
+        };
+        only_its_own();
+        let rig = start(rig.dir, &seen);
+        wait().await;
+        only_its_own();
+        // Remove deletes the copies with their keys.
+        rig.state.remove_widget("rotating-prices").unwrap();
+        assert!(rig.state.secrets.keys_set(&inst).is_empty());
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Changed
 
-- **Load from folder...** lets your own widget take the place of a widget of Perchbar with the same `id`. It asks first, and the places and settings on your taskbar stay. **Remove widget** brings the one of Perchbar back.
+- **Load from folder...** lets your own widget take the place of a widget of Perchbar with the same `id`. It asks first, and the places and settings on your taskbar stay. Your widget also gets the saved API keys that it has a setting for, and the question says so. **Remove widget** brings the one of Perchbar back.
 - The settings window shows every widget in one of two lists: **On your taskbar** or **Available widgets**. The switch moves a widget between them and its settings stay. A widget that you switch on goes to the end of the taskbar.
 - The settings of Perchbar itself are on their own page, behind **Settings** at the bottom left. A dot there means that there is a new version.
 - **Load from folder...** is always at the bottom of the lists and opens the folder picker right away.

@@ -48,12 +48,12 @@ export function reviewIntro(name: string, firstReview: boolean): string | undefi
  */
 export function replaceNotice(id: string, r: ReplacedView): string {
   const one = r.instances === 1;
-  const what = r.secrets ? "settings and saved keys" : "settings";
+  const what = r.secrets ? "settings. The new widget also gets the saved API keys" : "settings";
   const count = `${r.instances} ${one ? "copy" : "copies"}`;
   if (r.bundled !== null) {
     const head = `This takes the place of ${r.bundled} of Perchbar.`;
     if (r.instances === 0) return `${head} Remove widget on its page brings that one back.`;
-    return `${head} ${count} ${one ? "keeps its" : "keep their"} ${what}. Remove widget on its page removes ${one ? "it" : "them"} and brings the one of Perchbar back.`;
+    return `${head} ${count} ${one ? "keeps its" : "keep their"} ${what}. Remove widget on its page removes ${one ? "it" : "them"}${r.secrets ? ", with the keys," : ""} and brings the one of Perchbar back.`;
   }
   if (r.folder === null) {
     return `Perchbar still has ${count} of an earlier ${id}. This folder takes ${one ? "it" : "them"} over, and ${one ? "it keeps its" : "they keep their"} ${what}.`;
