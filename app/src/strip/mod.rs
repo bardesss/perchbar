@@ -14,10 +14,12 @@ mod uia;
 mod window;
 
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use crate::link::View;
 use crate::scheduler::SchedulerHandle;
+use covers::Covers;
 use model::StripModel;
 use placement::Place;
 
@@ -30,21 +32,35 @@ pub enum StripEvent {
     Quit,
 }
 
+/// The covers of what is playing. The strip redraws when one is ready.
+pub fn covers() -> Arc<Covers> {
+    Covers::new(Arc::new(window::image_ready))
+}
+
 /// Starts the strip thread. Send events on the channel's sender, then call
 /// [`wake`] so the thread notices them. `on_quit` runs on the strip thread
 /// when the user picks "Quit Perchbar", before the strip tears down.
 /// `on_open_settings` runs on the strip thread to open the settings window,
 /// focused on an instance or not; it must return at once, since the strip
-/// never waits on anything.
+/// never waits on anything. `covers` is what [`covers`] gave.
 pub fn spawn(
     rx: Receiver<StripEvent>,
     sched: SchedulerHandle,
+    covers: Arc<Covers>,
     on_quit: impl FnOnce() + Send + 'static,
     on_open_settings: impl Fn(Option<String>) + Send + Sync + 'static,
 ) -> JoinHandle<()> {
     std::thread::Builder::new()
         .name("perchbar-strip".into())
-        .spawn(move || window::run(rx, sched, Box::new(on_quit), Box::new(on_open_settings)))
+        .spawn(move || {
+            window::run(
+                rx,
+                sched,
+                covers,
+                Box::new(on_quit),
+                Box::new(on_open_settings),
+            )
+        })
         .expect("cannot spawn the strip thread")
 }
 

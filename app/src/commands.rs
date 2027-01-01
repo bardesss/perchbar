@@ -22,7 +22,7 @@ use crate::display::{Block, Output};
 use crate::instances::{Group, Instance, Instances};
 use crate::logbook::{LogBook, LogLevel};
 use crate::manifest::{self, Manifest, ManifestError, Permissions, SettingField, SettingKind};
-use crate::paths::{APPROVALS_FILE, LOCAL_FILE};
+use crate::paths::LOCAL_FILE;
 use crate::prefs::{self, AppPrefs, Autostart, AutostartNote};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
@@ -90,7 +90,8 @@ pub struct AppState {
     update_view: AskUpdate,
 }
 
-/// What `approvals.json` and `local.json` hold, kept in step with them.
+/// What the files with approvals and `local.json` hold, kept in step with
+/// them.
 #[derive(Debug, Clone, Default)]
 struct Registry {
     approvals: Approvals,
@@ -407,7 +408,7 @@ impl AppState {
                     }
                 };
                 Registry {
-                    approvals: Approvals::load(&data_dir.join(APPROVALS_FILE)),
+                    approvals: Approvals::load(&data_dir),
                     local,
                     local_unreadable,
                 }
@@ -423,40 +424,38 @@ impl AppState {
         self.registry.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Writes `next` over `prev` on disk: local.json first, then
-    /// approvals.json; if the second write fails, local.json is put back.
+    /// Writes `next` over `prev` on disk: local.json first, then the
+    /// approvals; if those fail, everything is put back.
     /// So a failure never leaves a new approval on disk. Files that could
     /// not be read at startup are never written.
     fn save_registry(&self, next: &Registry, prev: &Registry) -> CommandResult<()> {
-        let approvals_path = self.data_dir.join(APPROVALS_FILE);
         let local_path = self.data_dir.join(LOCAL_FILE);
         let unreadable = if prev.local_unreadable {
             Some(LOCAL_FILE)
-        } else if !prev.approvals.is_readable() {
-            Some(APPROVALS_FILE)
         } else {
-            None
+            prev.approvals.unreadable()
         };
         if let Some(name) = unreadable {
             return Err(CommandError::new(format!(
                 "Perchbar could not read {name} at startup, so it does not change it. Fix or remove that file in the data folder and restart Perchbar."
             )));
         }
-        let failed = |path: &Path, e: std::io::Error| {
-            log::warn!("cannot save {}: {e}", path.display());
+        let failed = |what: &dyn std::fmt::Display, e: std::io::Error| {
+            log::warn!("cannot save {what}: {e}");
             CommandError::new("Cannot save the widget list")
         };
         let local_changed = next.local != prev.local;
         if local_changed {
-            approvals::save_local(&local_path, &next.local).map_err(|e| failed(&local_path, e))?;
+            approvals::save_local(&local_path, &next.local)
+                .map_err(|e| failed(&local_path.display(), e))?;
         }
-        if let Err(e) = next.approvals.save(&approvals_path) {
+        if let Err(e) = next.approvals.save(&self.data_dir, &prev.approvals) {
             if local_changed {
                 if let Err(e) = approvals::save_local(&local_path, &prev.local) {
                     log::warn!("cannot restore {}: {e}", local_path.display());
                 }
             }
-            return Err(failed(&approvals_path, e));
+            return Err(failed(&"the approvals", e));
         }
         Ok(())
     }
@@ -1608,6 +1607,7 @@ mod tests {
                 widgets,
                 data,
                 Arc::new(NoHttp),
+                Arc::new(crate::media::NoMedia),
                 secrets.clone(),
                 runner(dir.path().to_path_buf()),
                 dir.path().join("instances.json"),
@@ -2270,14 +2270,23 @@ mod tests {
         std::fs::write(dir.join("widget.json"), json.to_string()).unwrap();
     }
 
+    fn write_media_manifest(dir: &std::path::Path, id: &str, hosts: &[&str]) {
+        let json = json!({
+            "id": id, "name": "Mine", "formatVersion": 1,
+            "permissions": {"network": hosts, "media": true}
+        });
+        std::fs::write(dir.join("widget.json"), json.to_string()).unwrap();
+    }
+
     fn network(hosts: &[&str]) -> Permissions {
         Permissions {
             network: hosts.iter().map(|h| h.to_string()).collect(),
+            media: false,
         }
     }
 
     fn approved_on_disk(rig: &Rig, id: &str) -> Option<Permissions> {
-        Approvals::load(&rig.dir.path().join("approvals.json")).get(id)
+        Approvals::load(rig.dir.path()).get(id)
     }
 
     fn path_str(p: &std::path::Path) -> String {
@@ -2430,6 +2439,40 @@ mod tests {
         assert_eq!(w.added, Permissions::default());
         assert_eq!(rig.state.sched.widgets()["mine"].approved, both);
         assert_eq!(approved_on_disk(&rig, "mine"), Some(both));
+    }
+
+    #[tokio::test]
+    async fn media_is_approved_and_removed_with_the_widget() {
+        let rig = Rig::start();
+        let dir = local_folder(&rig, "mine", &[]);
+        rig.state
+            .install_local(&path_str(&dir), &network(&[]), false)
+            .unwrap();
+        write_media_manifest(&dir, "mine", &[]);
+        rig.state.reload_widget("mine").unwrap();
+        let media = Permissions {
+            media: true,
+            ..network(&[])
+        };
+        let view = rig.state.get_state().unwrap();
+        let w = view.widgets.iter().find(|w| w.id == "mine").unwrap();
+        assert_eq!(w.blocked.as_deref(), Some(REVIEW_REASON));
+        assert_eq!(w.added, media);
+
+        // The page showed the widget from before it asked for this.
+        let e = rig.state.approve_permissions("mine", &network(&[]));
+        assert_eq!(e.unwrap_err(), permissions_changed());
+        assert_eq!(approved_on_disk(&rig, "mine"), Some(network(&[])));
+
+        rig.state.approve_permissions("mine", &media).unwrap();
+        assert!(rig.state.sched.widgets()["mine"].approved.media);
+        assert_eq!(approved_on_disk(&rig, "mine"), Some(media));
+
+        rig.state.remove_widget("mine").unwrap();
+        for name in ["approvals.json", "media-approvals.json"] {
+            let text = std::fs::read_to_string(rig.dir.path().join(name)).unwrap();
+            assert!(!text.contains("mine"), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -2725,11 +2768,19 @@ mod tests {
 
     #[tokio::test]
     async fn failed_install_leaves_no_approval_on_disk() {
-        for blocked in ["local.json.tmp", "approvals.json.tmp"] {
+        for blocked in [
+            "local.json.tmp",
+            "approvals.json.tmp",
+            "media-approvals.json.tmp",
+        ] {
             let rig = Rig::start();
             let dir = local_folder(&rig, "mine", &["a.example.com"]);
+            write_media_manifest(&dir, "mine", &["a.example.com"]);
             std::fs::create_dir(rig.dir.path().join(blocked)).unwrap();
-            let shown = network(&["a.example.com"]);
+            let shown = Permissions {
+                media: true,
+                ..network(&["a.example.com"])
+            };
             assert!(
                 rig.state
                     .install_local(&path_str(&dir), &shown, false)
@@ -2749,18 +2800,21 @@ mod tests {
 
     #[tokio::test]
     async fn unreadable_registry_refuses_changes() {
-        let rig = Rig::start_prepared(|data| {
-            std::fs::create_dir(data.join("approvals.json")).unwrap();
-            std::fs::write(data.join("approvals.json").join("keep"), "x").unwrap();
-        });
-        let dir = local_folder(&rig, "mine", &[]);
-        let e = rig
-            .state
-            .install_local(&path_str(&dir), &network(&[]), false)
-            .unwrap_err();
-        assert!(e.message.contains("approvals.json"), "{}", e.message);
-        assert!(rig.dir.path().join("approvals.json").join("keep").is_file());
-        assert!(!rig.dir.path().join("local.json").exists());
+        for name in ["approvals.json", "media-approvals.json"] {
+            let rig = Rig::start_prepared(|data| {
+                std::fs::create_dir(data.join(name)).unwrap();
+                std::fs::write(data.join(name).join("keep"), "x").unwrap();
+            });
+            let dir = local_folder(&rig, "mine", &[]);
+            let e = rig
+                .state
+                .install_local(&path_str(&dir), &network(&[]), false)
+                .unwrap_err();
+            let named = format!("could not read {name} at startup");
+            assert!(e.message.contains(&named), "{}", e.message);
+            assert!(rig.dir.path().join(name).join("keep").is_file());
+            assert!(!rig.dir.path().join("local.json").exists());
+        }
     }
 
     #[test]

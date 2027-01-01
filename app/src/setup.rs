@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::approvals::{self, Approvals, LocalFolders};
 use crate::instances::{self, Instances};
-use crate::manifest::{self, Manifest};
+use crate::manifest::{self, Manifest, Permissions};
 use crate::paths;
 use crate::scheduler::WidgetEntry;
 use crate::secrets::{self, SecretStore};
@@ -116,8 +116,12 @@ pub fn load_widgets(dir: &Path) -> HashMap<String, (Arc<Manifest>, PathBuf)> {
 /// templates just `copied`, and for any template with no approval yet (an
 /// install from before approvals existed). Returns whether anything changed.
 pub fn approve_bundled(approvals: &mut Approvals, copied: &[&str]) -> bool {
+    approve_templates(BUNDLED, approvals, copied)
+}
+
+fn approve_templates(templates: &[Template], approvals: &mut Approvals, copied: &[&str]) -> bool {
     let mut changed = false;
-    for t in BUNDLED {
+    for t in templates {
         if !copied.contains(&t.id) && approvals.get(t.id).is_some() {
             continue;
         }
@@ -194,6 +198,23 @@ pub fn drop_shadowed(
     changed
 }
 
+/// Takes the media approval from every loaded widget that does not ask for
+/// it. Perchbar 0.5.0 does not know that approval, so it may be left from
+/// another widget with the same id. A widget that is not loaded keeps it.
+fn drop_unasked_media(
+    approvals: &mut Approvals,
+    widgets: &HashMap<String, (Arc<Manifest>, PathBuf)>,
+) {
+    for (id, (m, _)) in widgets {
+        if let Some(approved) = approvals.get(id) {
+            if approved.media && !m.permissions.media {
+                let media = false;
+                approvals.set(id, Permissions { media, ..approved });
+            }
+        }
+    }
+}
+
 /// The scheduler entries: each widget runs with its approved permissions,
 /// or waits for review when it asks for more.
 pub fn entries(
@@ -246,14 +267,8 @@ pub struct Boot {
 /// `instances.json`. Problems are logged; a start always gets a `Boot`.
 pub fn boot(data_dir: &Path) -> Boot {
     let widgets_dir = data_dir.join(paths::WIDGETS_DIR);
-    let approvals_path = data_dir.join(paths::APPROVALS_FILE);
     let local_path = data_dir.join(paths::LOCAL_FILE);
     let instances_path = data_dir.join(paths::INSTANCES_FILE);
-    let save_approvals = |approvals: &Approvals| {
-        if let Err(e) = approvals.save(&approvals_path) {
-            log::warn!("cannot save {}: {e}", approvals_path.display());
-        }
-    };
     let save_instances = |data: &Instances| {
         if let Err(e) = instances::save(&instances_path, data) {
             log::warn!("cannot save {}: {e}", instances_path.display());
@@ -272,30 +287,33 @@ pub fn boot(data_dir: &Path) -> Boot {
             Vec::new()
         }
     };
-    let mut approvals = Approvals::load(&approvals_path);
-    if approve_bundled(&mut approvals, &copied) {
-        save_approvals(&approvals);
-    }
+    let saved = Approvals::load(data_dir);
+    let mut approvals = saved.clone();
+    approve_bundled(&mut approvals, &copied);
 
     // Installed widgets first; a local one with a taken id is skipped and
     // dropped from local.json, so it is never mistaken for the installed one.
     let mut widgets = load_widgets(&widgets_dir);
+    let mut local_to_save = None;
     match approvals::load_local(&local_path) {
         Ok(mut local) => {
             let shadowed = add_local(&mut widgets, &local);
             if !shadowed.is_empty() {
-                if drop_shadowed(&mut local, &mut approvals, &shadowed) {
-                    save_approvals(&approvals);
-                }
-                if let Err(e) = approvals::save_local(&local_path, &local) {
-                    log::warn!("cannot save {}: {e}", local_path.display());
-                }
+                drop_shadowed(&mut local, &mut approvals, &shadowed);
+                local_to_save = Some(local);
             }
         }
         Err(e) => log::warn!(
             "cannot read {}: {e}; local widgets are left out",
             local_path.display()
         ),
+    }
+    drop_unasked_media(&mut approvals, &widgets);
+    if let Err(e) = approvals.save(data_dir, &saved) {
+        log::warn!("cannot save the approvals: {e}");
+    }
+    if let Some(Err(e)) = local_to_save.map(|l| approvals::save_local(&local_path, &l)) {
+        log::warn!("cannot save {}: {e}", local_path.display());
     }
     let known: HashSet<String> = widgets.keys().cloned().collect();
     let mut data = instances::load(&instances_path);
@@ -337,7 +355,6 @@ pub fn boot(data_dir: &Path) -> Boot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::Permissions;
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -456,6 +473,76 @@ mod tests {
     }
 
     #[test]
+    fn a_bundled_widget_with_media_is_approved() {
+        const TEMPLATES: &[Template] = &[
+            Template {
+                id: "old",
+                files: &[(
+                    "widget.json",
+                    r#"{"id":"old","name":"O","formatVersion":1}"#,
+                )],
+            },
+            Template {
+                id: "player",
+                files: &[(
+                    "widget.json",
+                    r#"{"id":"player","name":"P","formatVersion":1,"permissions":{"media":true}}"#,
+                )],
+            },
+        ];
+        // A new PC, and one with the approvals of an older version.
+        let mut older = Approvals::default();
+        older.set("old", Permissions::default());
+        for (mut approvals, copied) in [
+            (Approvals::default(), vec!["old", "player"]),
+            (older, vec!["player"]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(approve_templates(TEMPLATES, &mut approvals, &copied));
+            approvals.save(dir.path(), &Approvals::default()).unwrap();
+            let approvals = Approvals::load(dir.path());
+            assert!(approvals.get("player").unwrap().media);
+            assert!(!approvals.get("old").unwrap().media);
+        }
+    }
+
+    #[test]
+    fn an_approval_that_is_not_asked_for_is_dropped_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = user_folder(dir.path(), "mine", "mine", &["a.example.com"]);
+        let gone = dir.path().join("gone");
+        let local = LocalFolders::from([
+            ("mine".to_string(), mine.clone()),
+            ("gone".to_string(), gone.clone()),
+        ]);
+        approvals::save_local(&dir.path().join(paths::LOCAL_FILE), &local).unwrap();
+        let approved = Permissions {
+            network: vec!["a.example.com".into()],
+            media: true,
+        };
+        let mut approvals = Approvals::default();
+        approvals.set("mine", approved.clone());
+        approvals.set("gone", approved.clone());
+        approvals.save(dir.path(), &Approvals::default()).unwrap();
+
+        // Installed by 0.5.0 under an id that had the approval before.
+        assert_eq!(boot(dir.path()).widgets["mine"].blocked, None);
+        let approvals = Approvals::load(dir.path());
+        assert_eq!(approvals.get("mine").unwrap().network, ["a.example.com"]);
+        assert!(!approvals.get("mine").unwrap().media);
+        // Its folder may come back.
+        assert_eq!(approvals.get("gone"), Some(approved));
+
+        // A later version that does ask waits for review.
+        let json = json!({"id": "mine", "name": "Mine", "formatVersion": 1,
+            "permissions": {"network": ["a.example.com"], "media": true}});
+        std::fs::write(mine.join("widget.json"), json.to_string()).unwrap();
+        let entry = &boot(dir.path()).widgets["mine"];
+        assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+        assert!(!entry.approved.media);
+    }
+
+    #[test]
     fn missing_local_folder_keeps_instances() {
         let dir = tempfile::tempdir().unwrap();
         let widgets_dir = dir.path().join("widgets");
@@ -510,6 +597,7 @@ mod tests {
             "world-clock",
             Permissions {
                 network: vec!["evil.example.com".into()],
+                media: false,
             },
         );
         let copied = install_bundled(&widgets_dir).unwrap();
@@ -540,6 +628,7 @@ mod tests {
             "mine",
             Permissions {
                 network: vec!["a.example.com".into()],
+                media: false,
             },
         );
         let mut widgets = load_widgets(&widgets_dir);
@@ -561,10 +650,9 @@ mod tests {
     fn local_widget_without_approval_is_blocked() {
         // approvals.json is corrupt: it is moved aside and nothing is approved.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("approvals.json");
-        std::fs::write(&path, "{ broken").unwrap();
-        let approvals = Approvals::load(&path);
-        assert!(approvals.is_readable());
+        std::fs::write(dir.path().join("approvals.json"), "{ broken").unwrap();
+        let approvals = Approvals::load(dir.path());
+        assert_eq!(approvals.unreadable(), None);
         let mine = user_folder(dir.path(), "mine", "mine", &["a.example.com"]);
         let local = LocalFolders::from([("mine".to_string(), mine)]);
         let mut widgets = HashMap::new();
@@ -604,10 +692,10 @@ mod tests {
         let old = boot(dir.path());
         // As a version without the weather widget left it.
         std::fs::remove_dir_all(dir.path().join("widgets").join("current-weather")).unwrap();
-        let path = dir.path().join(paths::APPROVALS_FILE);
-        let mut approvals = Approvals::load(&path);
+        let before = Approvals::load(dir.path());
+        let mut approvals = before.clone();
         approvals.remove("current-weather");
-        approvals.save(&path).unwrap();
+        approvals.save(dir.path(), &before).unwrap();
 
         let new = boot(dir.path());
         assert_eq!(new.widgets["current-weather"].blocked, None);

@@ -29,7 +29,12 @@
       "additionalProperties": false,
       "default": {},
       "properties": {
-        "network": { "type": "array", "default": [], "items": { "$ref": "#/$defs/hostname" } }
+        "network": { "type": "array", "default": [], "items": { "$ref": "#/$defs/hostname" } },
+        "media": {
+          "type": "boolean",
+          "default": false,
+          "description": "See what is playing on this PC, and control it after a click on a button. Needs Perchbar 0.6.0."
+        }
       }
     }
   },

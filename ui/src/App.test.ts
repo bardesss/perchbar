@@ -147,7 +147,7 @@ test("with nothing on the taskbar the page says where to start", async () => {
   await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
 });
 
-const nothing = { network: [] };
+const nothing = { network: [], media: false };
 
 function withWidgets(ids: string[], update: UpdateView | null = null): StateView {
   const widget: WidgetView = {
@@ -340,7 +340,7 @@ const REPORT: FolderReport = {
   version: "1.0.0",
   author: "Ann",
   description: "",
-  permissions: { network: ["example.com"] },
+  permissions: { network: ["example.com"], media: false },
   replaces: null,
   errors: [],
 };
@@ -507,6 +507,20 @@ test("a widget that waits for approval cannot be switched on", async () => {
   await user.click(main.getByRole("button", { name: "Allow" }));
   await waitFor(() => expect(rowSwitch().disabled).toBe(false));
   expect(saved.calls.map(([cmd]) => cmd)).toEqual(["approve_permissions"]);
+});
+
+test("a widget that wants to see what is playing says so before Allow", async () => {
+  const start = withWidgets(["a"]);
+  const asked = { network: ["example.com"], media: true };
+  Object.assign(start.widgets[0], { blocked: REVIEW, permissions: asked, added: { network: [], media: true } });
+  const { user, saved } = await backend(start);
+  await waitFor(() => expect(editor("Clock")).toBeTruthy());
+  const review = within(screen.getByRole("region", { name: "Permissions" }));
+  expect(review.getByText(/^This widget can see what is playing on this PC/)).toBeTruthy();
+  expect(review.getByText("It could send what you play to:")).toBeTruthy();
+  expect(review.getByText("example.com")).toBeTruthy();
+  await user.click(review.getByRole("button", { name: "Allow" }));
+  await waitFor(() => expect(saved.calls).toEqual([["approve_permissions", { id: "clock", permissions: asked }]]));
 });
 
 test("a copy that is off says that its widget waits for approval", async () => {
@@ -705,7 +719,7 @@ test("a folder is installed after approval", async () => {
   await waitFor(() => expect(editor("Mine")).toBeTruthy());
   expect(saved.calls.at(-1)).toEqual([
     "install_local",
-    { path: "C:\\mine", permissions: { network: ["example.com"] }, replace: false },
+    { path: "C:\\mine", permissions: { network: ["example.com"], media: false }, replace: false },
   ]);
   expect(screen.queryByRole("dialog")).toBeNull();
 });

@@ -95,6 +95,11 @@ impl Covers {
             });
     }
 
+    #[cfg(test)]
+    pub fn has(&self, id: &str) -> bool {
+        self.shared.covers().contains_key(id)
+    }
+
     /// Forgets every cover that is not in `ids`.
     pub fn keep(&self, ids: &[String]) {
         self.shared.covers().retain(|id, _| ids.contains(id));

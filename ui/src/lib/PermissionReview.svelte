@@ -1,5 +1,5 @@
 <script lang="ts">
-  // What a widget may reach, with a button to approve it (Install or Allow)
+  // What a widget may reach and see, with a button to approve it (Install or Allow)
   // and, optionally, Cancel. Everything listed comes from a widget folder,
   // so it goes through text bindings only.
   import type { Permissions } from "../api";
@@ -7,6 +7,8 @@
 
   interface Props {
     permissions: Permissions;
+    /** Everything the widget asks for, when `permissions` is only what is new. */
+    all?: Permissions;
     /** Shown above the list, e.g. what changed. */
     intro?: string;
     /** A warning shown before everything else. */
@@ -18,9 +20,9 @@
     oncancel?: () => void;
   }
 
-  let { permissions, intro, notice, confirmLabel, busy = false, error = null, onconfirm, oncancel }: Props = $props();
+  let { permissions, all, intro, notice, confirmLabel, busy = false, error = null, onconfirm, oncancel }: Props = $props();
 
-  const lines = $derived(permissionLines(permissions));
+  const lines = $derived(permissionLines(permissions, all));
 </script>
 
 <section class="review" aria-label="Permissions">

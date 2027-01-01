@@ -11,12 +11,17 @@
   const hostStorageSet = g.__host_storage_set;
   const hostLog = g.__host_log;
   const hostTimeNow = g.__host_time_now;
+  // Only there when the widget may see what is playing.
+  const hostMediaSessions = g.__host_media_sessions;
+  const hostMediaSend = g.__host_media_send;
   for (const name of [
     "__host_fetch",
     "__host_storage_get",
     "__host_storage_set",
     "__host_log",
     "__host_time_now",
+    "__host_media_sessions",
+    "__host_media_send",
   ]) {
     delete g[name];
   }
@@ -100,12 +105,25 @@
     now: (tz) => JSON.parse(hostTimeNow(tz === undefined ? null : String(tz))),
   });
 
+  const control = (name) => (id) => hostMediaSend(name, String(id));
+  const media =
+    hostMediaSend &&
+    Object.freeze({
+      // Parsed on every call, so a widget only changes its own copy.
+      sessions: () => JSON.parse(hostMediaSessions()),
+      playPause: control("playPause"),
+      next: control("next"),
+      previous: control("previous"),
+    });
+
   return async (update, settingsJson, action) => {
     if (typeof update !== "function") {
       throw new TypeError("widget.js must have a default export that is a function");
     }
     const settings = JSON.parse(settingsJson);
-    const result = await update({ settings, storage, log, time, action: action ?? null });
+    const input = { settings, storage, log, time, action: action ?? null };
+    if (media) input.media = media;
+    const result = await update(input);
     return JSON.stringify(result);
   };
 })()

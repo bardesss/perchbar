@@ -9,6 +9,7 @@ pub mod link;
 pub mod logbook;
 pub mod logger;
 pub mod manifest;
+pub mod media;
 pub mod notify;
 pub mod package;
 pub mod paths;

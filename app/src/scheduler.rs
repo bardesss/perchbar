@@ -6,7 +6,8 @@
 //! never overlap. `refresh_now` uses `Notify::notify_one`, which stores at most
 //! one permit, so a request made during a run queues exactly one follow-up.
 //! A click on a button (`click`) waits in a queue of its own and always gets
-//! its own run.
+//! its own run. A change in what is playing (`media_changed`) waits apart from
+//! both, because it must not bring a run forward after a failure.
 //! At most `MAX_CONCURRENT_RUNS` runs execute at once across all instances.
 //!
 //! All waiting is done with timers (no polling), so an idle scheduler uses no CPU.
@@ -31,8 +32,9 @@ use crate::instances::{self, Instances};
 use crate::logbook::{LogBook, LogLevel};
 use crate::manifest::SettingKind;
 use crate::manifest::{Manifest, Permissions};
+use crate::media::Media;
 use crate::paths;
-use crate::sandbox::{self, HttpClient, Limits, RunContext, RunError};
+use crate::sandbox::{self, HttpClient, Limits, MediaRun, RunContext, RunError};
 use crate::secrets::{Redactor, SecretLoad, SecretStore};
 use crate::strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
 
@@ -247,6 +249,10 @@ struct Running {
     /// The actions of clicks that wait for their run. There is a permit in
     /// `notify` while there are any.
     clicks: VecDeque<String>,
+    /// The widget may see what is playing.
+    media: bool,
+    /// What is playing changed.
+    changed: Arc<Notify>,
     task: JoinHandle<()>,
 }
 
@@ -320,11 +326,15 @@ struct Shared {
     /// so handle methods work from threads outside the runtime (the strip).
     runtime: tokio::runtime::Handle,
     http: Arc<dyn HttpClient>,
+    media: Arc<dyn Media>,
+    /// What `media` was last told. Locked before `inner`, never after.
+    listening: Mutex<bool>,
     runner: Runner,
     semaphore: Arc<Semaphore>,
     publish: Box<dyn Fn(StripModel) + Send + Sync>,
-    /// Serialises publish calls so models reach the callback in generation order.
-    publish_lock: Mutex<()>,
+    /// Serialises publish calls so models reach the callback in generation
+    /// order. Holds the covers in the last model.
+    publish_lock: Mutex<Vec<String>>,
     /// Writes instances.json in the background.
     saver: Saver,
     logbook: LogBook,
@@ -338,9 +348,21 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Listens to what is playing while a running widget may see it. Called
+    /// without the state lock after every change in what runs.
+    fn follow_media(&self) {
+        let mut listening = self.listening.lock().unwrap_or_else(|p| p.into_inner());
+        // Read here, so that the last of two calls at once is right.
+        let want = self.lock().tasks.values().any(|running| running.media);
+        if want != *listening {
+            *listening = want;
+            self.media.listen(want);
+        }
+    }
+
     /// Runs `f` on the state, then rebuilds the slots. If they or the times
-    /// moving bars count from changed, bumps the generation and publishes. The state lock is released before the
-    /// callback runs; the publish lock is taken before that release, so
+    /// moving bars count from changed, bumps the generation and publishes. The
+    /// state lock is released before the callback runs; the publish lock is taken before that release, so
     /// callbacks still arrive in generation order.
     fn update<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut inner = self.lock();
@@ -354,10 +376,15 @@ impl Shared {
             inner.model.ran_at = inner.ran_at.clone();
             inner.model.generation += 1;
             let model = inner.model.clone();
-            let order = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut shown = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
             drop(inner);
+            let covers = covers_of(&model.slots);
             (self.publish)(model);
-            drop(order);
+            // After the model: until then the strip shows the ones before.
+            if covers != *shown {
+                *shown = covers.clone();
+                self.media.shown(covers);
+            }
         }
         result
     }
@@ -402,6 +429,20 @@ impl Shared {
         }
         slots
     }
+}
+
+/// The ids of the covers in `slots`.
+fn covers_of(slots: &[Slot]) -> Vec<String> {
+    let states = slots.iter().flat_map(|slot| match &slot.kind {
+        SlotKind::Single { state, .. } => vec![state],
+        SlotKind::Group { members, .. } => members.iter().map(|m| &m.state).collect(),
+    });
+    let outputs = states.filter_map(|state| match state {
+        SlotState::Ok(output) | SlotState::Stale(output) => Some(output),
+        SlotState::Error { last, .. } => last.as_ref(),
+        SlotState::Loading => None,
+    });
+    outputs.flat_map(Output::covers).map(String::from).collect()
 }
 
 /// Brings the running loops and states in line with the data and widgets:
@@ -477,6 +518,7 @@ impl Scheduler {
         widgets: HashMap<String, WidgetEntry>,
         instances: Instances,
         http: Arc<dyn HttpClient>,
+        media: Arc<dyn Media>,
         secrets: SecretStore,
         publish: impl Fn(StripModel) + Send + Sync + 'static,
     ) -> SchedulerHandle {
@@ -484,6 +526,7 @@ impl Scheduler {
             widgets,
             instances,
             http,
+            media,
             secrets,
             sandbox_runner(),
             paths::instances_file(),
@@ -491,10 +534,12 @@ impl Scheduler {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_with_runner(
         widgets: HashMap<String, WidgetEntry>,
         instances: Instances,
         http: Arc<dyn HttpClient>,
+        media: Arc<dyn Media>,
         secrets: SecretStore,
         runner: Runner,
         instances_path: PathBuf,
@@ -504,6 +549,7 @@ impl Scheduler {
             widgets,
             instances,
             http,
+            media,
             secrets,
             runner,
             instances_path,
@@ -517,6 +563,7 @@ impl Scheduler {
         widgets: HashMap<String, WidgetEntry>,
         instances: Instances,
         http: Arc<dyn HttpClient>,
+        media: Arc<dyn Media>,
         secrets: SecretStore,
         runner: Runner,
         instances_path: PathBuf,
@@ -526,10 +573,12 @@ impl Scheduler {
         let shared = Arc::new(Shared {
             runtime: tokio::runtime::Handle::current(),
             http,
+            media,
+            listening: Mutex::new(false),
             runner,
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_RUNS)),
             publish: Box::new(publish),
-            publish_lock: Mutex::new(()),
+            publish_lock: Mutex::default(),
             saver: Saver::start(instances_path, writer),
             logbook: LogBook::default(),
             secrets,
@@ -560,6 +609,7 @@ impl Scheduler {
         drop(inner);
         (shared.publish)(model);
         drop(order);
+        shared.follow_media();
         SchedulerHandle { shared }
     }
 }
@@ -567,11 +617,16 @@ impl Scheduler {
 fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
     inner.states.insert(id.clone(), SlotState::Loading);
     let notify = Arc::new(Notify::new());
+    let changed = Arc::new(Notify::new());
     let guard = inner.guards.entry(id.clone()).or_default().clone();
+    let instance = inner.data.instances.iter().find(|i| i.id == id);
+    let widget = instance.and_then(|i| inner.widgets.get(&i.widget));
+    let media = widget.is_some_and(|w| w.approved.media);
     let task = shared.runtime.spawn(instance_loop(
         shared.clone(),
         id.clone(),
         notify.clone(),
+        changed.clone(),
         guard,
     ));
     let clicks = VecDeque::new();
@@ -580,6 +635,8 @@ fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
         Running {
             notify,
             clicks,
+            media,
+            changed,
             task,
         },
     );
@@ -589,6 +646,7 @@ async fn instance_loop(
     shared: Arc<Shared>,
     id: String,
     notify: Arc<Notify>,
+    changed: Arc<Notify>,
     guard: Arc<tokio::sync::Mutex<()>>,
 ) {
     let mut wait = Duration::from_millis(rand::random_range(0..=MAX_START_JITTER_MS));
@@ -596,8 +654,13 @@ async fn instance_loop(
     let mut last_good: Option<Output> = None;
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
+            // In this order: a run for a request also answers a change.
+            biased;
             _ = notify.notified() => {}
+            // After a failure only the normal retry comes, so a service that
+            // refuses the widget is not asked at every song.
+            _ = changed.notified(), if failures == 0 => {}
+            _ = tokio::time::sleep(wait) => {}
         }
         // A run left over from before a stop may still be executing; its
         // task holds the guard, so wait for it before starting another.
@@ -619,6 +682,18 @@ async fn instance_loop(
         let Ok(permit) = shared.semaphore.clone().acquire_owned().await else {
             return;
         };
+        // As late as possible, and after forgetting the changes so far: the
+        // list has them.
+        let may_see_media = ctx.permissions.media;
+        ctx.media = may_see_media.then(|| {
+            std::pin::pin!(changed.notified()).enable();
+            MediaRun {
+                sessions: shared.media.sessions(),
+                at: tokio::time::Instant::now().into_std(),
+                player: shared.media.clone(),
+            }
+        });
+        let media_at = ctx.media.as_ref().map(|m| m.at);
         // The run lives in its own task that owns the guard and the permit.
         // Aborting this loop (stop, shutdown) only drops the join handle, so
         // the permit and guard are released when the run itself ends, never
@@ -641,7 +716,10 @@ async fn instance_loop(
             .err()
             .map(|e| redactor.apply(&e.to_string()));
         let state = match result {
-            Ok(output) => {
+            Ok(mut output) => {
+                if !may_see_media {
+                    output.forget_covers();
+                }
                 log::debug!("widget run ok for {id}");
                 failures = 0;
                 last_good = Some(output.clone());
@@ -651,7 +729,7 @@ async fn instance_loop(
                 failures = failures.saturating_add(1);
                 log::warn!(
                     "widget run failed for {id}: {}",
-                    failure.as_deref().unwrap_or_default()
+                    for_log_file(&e, failure.as_deref().unwrap_or_default(), may_see_media)
                 );
                 // The user gets the widget's own message; the kind of error
                 // and the line in the script are only in the log.
@@ -676,7 +754,8 @@ async fn instance_loop(
             }
             if let SlotState::Ok(output) = &state {
                 if output.has_moving_bar() {
-                    inner.ran_at.insert(id.clone(), ended);
+                    // A position is given for when the list was taken.
+                    inner.ran_at.insert(id.clone(), media_at.unwrap_or(ended));
                 } else {
                     inner.ran_at.remove(&id);
                 }
@@ -686,6 +765,17 @@ async fn instance_loop(
             }
         });
         wait = next_delay(refresh, failures, offline);
+    }
+}
+
+/// What the log file gets of a failed run. An error can quote what the widget
+/// was busy with, such as an address with a title in it, so of a widget that
+/// sees media only the kind of error is written. The settings window has the
+/// rest, in memory.
+fn for_log_file(e: &RunError, failure: &str, media: bool) -> String {
+    match media {
+        true => format!("{} (more in the log of the widget)", e.kind()),
+        false => failure.to_string(),
     }
 }
 
@@ -719,6 +809,8 @@ fn make_context(shared: &Shared, id: &str, notify: &Arc<Notify>) -> Option<(RunC
         logbook: shared.logbook.clone(),
         redactor: Arc::default(),
         action,
+        // Filled in when the run gets its place.
+        media: None,
     };
     Some((ctx, manifest.refresh, inner.epoch(id)))
 }
@@ -782,6 +874,15 @@ impl SchedulerHandle {
         }
         drop(inner);
         log::debug!("too many clicks wait for {instance_id}; one is dropped");
+    }
+
+    /// What is playing changed: runs every widget that may see it, or once
+    /// more after the run it is in. Not one whose last run failed.
+    pub fn media_changed(&self) {
+        let inner = self.shared.lock();
+        for running in inner.tasks.values().filter(|r| r.media) {
+            running.changed.notify_one();
+        }
     }
 
     /// The installed widgets, by manifest id.
@@ -886,7 +987,7 @@ impl SchedulerHandle {
         f: impl FnOnce(&mut Instances) -> Result<T, E>,
     ) -> Result<(T, bool), E> {
         let shared = &self.shared;
-        shared.update(|inner| {
+        let edited = shared.update(|inner| {
             let mut next = inner.data.clone();
             let out = f(&mut next)?;
             let known: HashSet<String> = inner.widgets.keys().cloned().collect();
@@ -928,7 +1029,9 @@ impl SchedulerHandle {
             // the order the changes happened. The saver writes off-thread.
             shared.saver.submit(inner.data.clone());
             Ok((out, true))
-        })
+        });
+        shared.follow_media();
+        edited
     }
 
     /// Adds or replaces a widget. Its instances restart with the new
@@ -951,6 +1054,7 @@ impl SchedulerHandle {
             }
             reconcile(shared, inner);
         });
+        shared.follow_media();
     }
 
     /// Forgets a widget. Its instances stop and leave the strip but stay in
@@ -961,6 +1065,7 @@ impl SchedulerHandle {
             inner.widgets.remove(id);
             reconcile(shared, inner);
         });
+        shared.follow_media();
     }
 
     /// Hides or shows an instance (see `apply`).
@@ -990,6 +1095,7 @@ impl SchedulerHandle {
                 inner.stop(&id);
             }
         }
+        self.shared.follow_media();
         if !self.flush_saves(SHUTDOWN_SAVE_WAIT) {
             log::warn!("instances.json was not saved within {SHUTDOWN_SAVE_WAIT:?}");
         }
@@ -1003,6 +1109,8 @@ mod tests {
     use crate::instances::{Group, Instance};
     use crate::logbook::LogLevel;
     use crate::manifest::Permissions;
+    use crate::media::fake::{session, FakeMedia};
+    use crate::media::NoMedia;
     use crate::sandbox::{HttpFuture, HttpRequest};
     use crate::secrets::SecretStore;
     use crate::strip::model::{Member, SlotKind, SlotState};
@@ -1077,6 +1185,7 @@ mod tests {
         written: Arc<Mutex<Vec<Instances>>>,
         path: PathBuf,
         secrets: SecretStore,
+        media: Arc<FakeMedia>,
         _dir: tempfile::TempDir,
     }
 
@@ -1115,10 +1224,12 @@ mod tests {
             let published: Published = Arc::default();
             let sink = published.clone();
             let secrets = test_store(&dir);
+            let media: Arc<FakeMedia> = Arc::default();
             let handle = Scheduler::start_with_writer(
                 widgets,
                 data,
                 Arc::new(NoHttp),
+                media.clone(),
                 secrets.clone(),
                 runner,
                 path.clone(),
@@ -1131,6 +1242,7 @@ mod tests {
                 written,
                 path,
                 secrets,
+                media,
                 _dir: dir,
             }
         }
@@ -1368,6 +1480,7 @@ mod tests {
                 widgets(),
                 data(vec![inst(1, true)]),
                 Arc::new(NoHttp),
+                Arc::new(NoMedia),
                 test_store(&dir),
                 Arc::new(|_| Box::pin(async { Ok(out("x")) })),
                 dir.path().join("i.json"),
@@ -1439,6 +1552,7 @@ mod tests {
                 widgets(),
                 data(vec![inst(1, false), inst(2, false)]),
                 Arc::new(NoHttp),
+                Arc::new(NoMedia),
                 test_store(&dir),
                 Arc::new(|_| Box::pin(std::future::pending())),
                 path.clone(),
@@ -1782,6 +1896,7 @@ mod tests {
             widgets,
             data(vec![inst(1, false)]),
             Arc::new(NoHttp),
+            Arc::new(NoMedia),
             test_store(&dir),
             runner,
             dir.path().join("i.json"),
@@ -1838,6 +1953,7 @@ mod tests {
             widgets,
             data((1..=count).map(|n| inst(n, false)).collect()),
             Arc::new(NoHttp),
+            Arc::new(NoMedia),
             test_store(&dir),
             slow_runner(c),
             dir.path().join("i.json"),
@@ -2126,6 +2242,7 @@ mod tests {
         .unwrap();
         let approved = Permissions {
             network: vec!["approved.example.com".into()],
+            media: false,
         };
         let widgets = HashMap::from([(
             "w".to_string(),
@@ -2384,6 +2501,7 @@ mod tests {
                 widgets(),
                 data(vec![inst(1, false), inst(2, false)]),
                 Arc::new(NoHttp),
+                Arc::new(NoMedia),
                 test_store(&dir),
                 Arc::new(|_| Box::pin(std::future::pending())),
                 dir.path().join("i.json"),
@@ -2443,5 +2561,275 @@ mod tests {
         rig.handle
             .when_idle(&id(2), move || n.store(true, Ordering::SeqCst));
         assert!(now.load(Ordering::SeqCst));
+    }
+
+    /// `entry`, allowed to see what is playing.
+    fn media_entry() -> WidgetEntry {
+        let mut widget = entry("wdir");
+        widget.approved.media = true;
+        widget
+    }
+
+    /// Instances 1 and 2 are of "w", which may see what is playing, and 3 is
+    /// of "plain", which may not.
+    fn media_rig(f: impl Fn(RunContext) -> RunFuture + Send + Sync + 'static) -> Rig {
+        let mut plain = inst(3, false);
+        plain.widget = "plain".into();
+        Rig::start_full(
+            HashMap::from([
+                ("w".to_string(), media_entry()),
+                ("plain".to_string(), entry("plain")),
+            ]),
+            data(vec![inst(1, false), inst(2, true), plain]),
+            Arc::new(f),
+        )
+    }
+
+    fn image(cover: &str) -> Output {
+        crate::display::parse(json!({ "blocks": [{ "type": "image", "src": cover }] })).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listens_only_for_a_visible_approved_widget() {
+        let rig = media_rig(|_| Box::pin(async { Ok(out("x")) }));
+        let listened = || std::mem::take(&mut *rig.media.listened.lock().unwrap());
+        assert_eq!(listened(), [true]);
+        rig.handle.set_hidden(&id(3), true);
+        rig.handle.set_hidden(&id(2), false);
+        rig.handle.set_hidden(&id(1), true);
+        assert_eq!(listened(), [] as [bool; 0], "still one, or not for it");
+        rig.handle.set_hidden(&id(2), true);
+        assert_eq!(listened(), [false]);
+        rig.handle.set_hidden(&id(1), false);
+        assert_eq!(listened(), [true]);
+        rig.handle.remove_widget("w");
+        assert_eq!(listened(), [false]);
+        rig.handle.upsert_widget("w", media_entry());
+        assert_eq!(listened(), [true]);
+        let blocked = WidgetEntry {
+            blocked: Some("Review".into()),
+            ..media_entry()
+        };
+        rig.handle.upsert_widget("w", blocked);
+        assert_eq!(listened(), [false]);
+        rig.handle.upsert_widget("w", entry("wdir"));
+        assert_eq!(listened(), [] as [bool; 0], "it may not see it any more");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_approved_widget_gets_media() {
+        let got: Arc<Mutex<HashMap<String, bool>>> = Arc::default();
+        let sink = got.clone();
+        let rig = media_rig(move |ctx| {
+            let has = ctx.media.is_some();
+            sink.lock().unwrap().insert(ctx.instance_id, has);
+            Box::pin(async { Ok(out("x")) })
+        });
+        advance(3).await;
+        let want = HashMap::from([(id(1), true), (id(3), false)]);
+        assert_eq!(*got.lock().unwrap(), want);
+        // Blocked until the user agrees again.
+        got.lock().unwrap().clear();
+        let blocked = WidgetEntry {
+            blocked: Some("Review".into()),
+            ..media_entry()
+        };
+        rig.handle.upsert_widget("w", blocked);
+        rig.handle.media_changed();
+        advance(130).await;
+        assert!(!got.lock().unwrap().contains_key(&id(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_list_is_taken_when_the_run_starts() {
+        let titles: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = titles.clone();
+        let rig = media_rig(move |ctx| {
+            let sessions = ctx.media.into_iter().flat_map(|m| m.sessions);
+            sink.lock().unwrap().extend(sessions.map(|s| s.title));
+            Box::pin(async { Ok(out("x")) })
+        });
+        *rig.media.list.lock().unwrap() = vec![session("p", "old")];
+        let places = rig.handle.shared.semaphore.clone();
+        let taken = places.acquire_many(MAX_CONCURRENT_RUNS as u32).await;
+        advance(5).await;
+        *rig.media.list.lock().unwrap() = vec![session("p", "new")];
+        rig.handle.media_changed();
+        drop(taken);
+        advance(5).await;
+        assert_eq!(*titles.lock().unwrap(), ["new"], "one run, with the last");
+    }
+
+    /// The runs of instance 1, which take `secs` and fail when `fails` says so
+    /// for that number, from 1.
+    fn media_runs(secs: u64, fails: fn(usize) -> bool) -> (Rig, Arc<AtomicUsize>) {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let count = runs.clone();
+        let rig = media_rig(move |ctx| {
+            let mut n = 0;
+            if ctx.instance_id == id(1) {
+                n = count.fetch_add(1, Ordering::SeqCst) + 1;
+            }
+            Box::pin(async move {
+                advance(secs).await;
+                match fails(n) {
+                    true => Err(RunError::Timeout),
+                    false => Ok(out("x")),
+                }
+            })
+        });
+        (rig, runs)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_runs_the_media_widgets() {
+        let calls: Calls = Arc::default();
+        let run = counting(calls.clone());
+        let rig = media_rig(move |ctx| {
+            let result = run(&ctx.instance_id);
+            Box::pin(async move { result })
+        });
+        advance(3).await;
+        rig.handle.media_changed();
+        advance(1).await;
+        assert_eq!([1, 2, 3].map(|n| calls_of(&calls, n)), [2, 0, 1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_during_a_run_gives_one_more_run() {
+        let (rig, runs) = media_runs(5, |_| false);
+        advance(3).await;
+        for _ in 0..3 {
+            rig.handle.media_changed();
+        }
+        advance(30).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_does_not_bring_the_next_try_forward() {
+        // The second run, at 60 s or later, takes 5 s and fails.
+        let (rig, runs) = media_runs(5, |n| n == 2);
+        advance(10).await;
+        rig.handle.media_changed();
+        advance(2).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        rig.handle.media_changed();
+        advance(20).await;
+        rig.handle.media_changed();
+        advance(90).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // The normal retry, 120 s after the failure. It answers the changes.
+        advance(20).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        advance(20).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        rig.handle.media_changed();
+        advance(1).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_and_refresh_now_run_after_a_failure() {
+        let (rig, runs) = media_runs(0, |_| true);
+        advance(3).await;
+        rig.handle.media_changed();
+        advance(1).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        rig.handle.click(&id(1), "next");
+        advance(1).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        rig.handle.media_changed();
+        rig.handle.refresh_now(&id(1));
+        advance(1).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_output_without_the_permission_has_no_covers() {
+        let rig = media_rig(|_| Box::pin(async { Ok(image("cover-1")) }));
+        advance(3).await;
+        let model = rig.last();
+        assert_eq!(single_state(&model, 0), SlotState::Ok(image("cover-1")));
+        let mut bare = image("cover-1");
+        bare.forget_covers();
+        assert_eq!(single_state(&model, 1), SlotState::Ok(bare));
+        assert_eq!(
+            rig.media.shown.lock().unwrap().last().unwrap(),
+            &["cover-1"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_covers_on_screen_are_kept() {
+        let runs = AtomicUsize::new(0);
+        let rig = media_rig(move |ctx| {
+            let mut result = Ok(out("x"));
+            if ctx.instance_id == id(1) {
+                result = match runs.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(image("cover-1")),
+                    1 => Ok(image("cover-2")),
+                    _ => Err(RunError::Timeout),
+                };
+            }
+            Box::pin(async move { result })
+        });
+        let published = rig.published.clone();
+        *rig.media.when_shown.lock().unwrap() = Some(Box::new(move |covers| {
+            let model = published.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(covers_of(&model.slots), covers, "after the model");
+        }));
+        advance(3).await;
+        rig.handle.media_changed();
+        advance(1).await;
+        rig.handle.refresh_now(&id(1));
+        advance(1).await;
+        let stale = SlotState::Stale(image("cover-2"));
+        assert_eq!(single_state(&rig.last(), 0), stale);
+        assert_eq!(*rig.media.shown.lock().unwrap(), [["cover-1"], ["cover-2"]]);
+        rig.handle.set_hidden(&id(1), true);
+        assert!(rig.media.shown.lock().unwrap().last().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bar_counts_from_when_the_list_was_taken() {
+        let taken: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let sink = taken.clone();
+        let rig = media_rig(move |ctx| {
+            if let Some(media) = &ctx.media {
+                *sink.lock().unwrap() = Some(media.at);
+            }
+            Box::pin(async {
+                advance(4).await;
+                Ok(bar(0.01))
+            })
+        });
+        advance(8).await;
+        let ran_at = rig.last().ran_at;
+        assert_eq!(ran_at.get(&id(1)).copied(), *taken.lock().unwrap());
+    }
+
+    #[test]
+    fn the_log_file_never_quotes_a_widget_that_sees_media() {
+        let quoting = [
+            RunError::BadOutput("invalid type: string \"Secret Title\"".into()),
+            RunError::Script("Secret Title".into()),
+            RunError::Thrown {
+                message: "Secret Title".into(),
+                full: "Error: Secret Title".into(),
+            },
+            RunError::Permission("Secret Title".into()),
+            RunError::Offline(Box::new(RunError::Script("q=Secret%20Title".into()))),
+        ];
+        for e in quoting {
+            let line = for_log_file(&e, "all of it", true);
+            assert!(
+                !line.contains("Secret") && !line.contains("all of it"),
+                "{line}"
+            );
+            assert_eq!(for_log_file(&e, "all of it", false), "all of it");
+        }
+        let line = for_log_file(&RunError::Timeout, "x", true);
+        assert!(line.contains("timed out"), "{line}");
     }
 }

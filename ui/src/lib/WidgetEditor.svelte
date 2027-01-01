@@ -272,6 +272,7 @@
     <section class="card" aria-label="Permission review">
       <PermissionReview
         permissions={widget.added}
+        all={widget.permissions}
         intro={reviewIntro(widget.name, widget.firstReview)}
         confirmLabel="Allow"
         {busy}

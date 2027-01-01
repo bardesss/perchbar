@@ -98,6 +98,7 @@ impl Installed {
             logbook: LogBook::default(),
             redactor: Default::default(),
             action: None,
+            media: None,
         })
         .await
     }

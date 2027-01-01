@@ -26,6 +26,8 @@ export interface SettingField {
 
 export interface Permissions {
   network: string[];
+  /** See what is playing on this PC, and control it after a click. */
+  media: boolean;
 }
 
 export interface WidgetView {

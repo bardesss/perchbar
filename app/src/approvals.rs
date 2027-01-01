@@ -1,19 +1,24 @@
-//! The permissions the user approved per widget (`approvals.json`) and the
-//! folders of local widgets (`local.json`).
+//! The permissions the user approved per widget (`approvals.json` and
+//! `media-approvals.json`) and the folders of local widgets (`local.json`).
+//!
+//! The widgets that may see what is playing are in a file of their own:
+//! Perchbar 0.5.0 and older set the whole `approvals.json` aside when there
+//! is a field in it that they do not know.
 //!
 //! A widget runs only with permissions the user approved. One whose manifest
 //! asks for more than its approval is registered blocked until the user
 //! reviews the new permissions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Manifest, Permissions};
+use crate::paths::{APPROVALS_FILE, MEDIA_APPROVALS_FILE};
 use crate::scheduler::WidgetEntry;
 
 /// Why a widget whose permissions grew does not run.
@@ -26,10 +31,10 @@ fn host_in(host: &str, list: &[String]) -> bool {
     list.iter().any(|h| h.eq_ignore_ascii_case(host))
 }
 
-/// Whether every host in `asked` is in `approved`, compared ASCII
+/// Whether everything in `asked` is in `approved`. Hosts are compared ASCII
 /// case-insensitively.
 pub fn is_within(asked: &Permissions, approved: &Permissions) -> bool {
-    asked.network.iter().all(|h| host_in(h, &approved.network))
+    asked.network.iter().all(|h| host_in(h, &approved.network)) && (approved.media || !asked.media)
 }
 
 /// What `asked` has that `approved` does not.
@@ -41,6 +46,7 @@ pub fn added(asked: &Permissions, approved: &Permissions) -> Permissions {
             .filter(|h| !host_in(h, &approved.network))
             .cloned()
             .collect(),
+        media: asked.media && !approved.media,
     }
 }
 
@@ -67,63 +73,131 @@ pub fn entry(manifest: Arc<Manifest>, dir: PathBuf, approved: Option<&Permission
     }
 }
 
+/// What `approvals.json` holds for a widget. Never anything else, see the
+/// start of this module.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Websites {
+    #[serde(default)]
+    network: Vec<String>,
+    /// From Perchbar 0.4.0 and older, see `manifest::Permissions`.
+    #[serde(default, rename = "files", skip_serializing)]
+    _files: IgnoredAny,
+    #[serde(default, rename = "sources", skip_serializing)]
+    _sources: IgnoredAny,
+}
+
 /// The approved permissions per widget id.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Approvals {
-    by_widget: BTreeMap<String, Permissions>,
-    /// The file could not be read: it is never overwritten.
-    unreadable: bool,
+    /// Every widget with an approval, also one for no websites.
+    websites: BTreeMap<String, Websites>,
+    /// The widgets that may see what is playing. An id that is not in
+    /// `websites` counts for nothing: Perchbar 0.5.0 removed that widget.
+    media: BTreeSet<String>,
+    /// Files that could not be read: they are never overwritten.
+    websites_unreadable: bool,
+    media_unreadable: bool,
+}
+
+/// The file with `T`, and whether it could not be read.
+fn load_or_default<T: DeserializeOwned + Default>(path: &Path) -> (T, bool) {
+    match read_json(path) {
+        Ok(value) => (value, false),
+        Err(e) => {
+            log::warn!(
+                "cannot read {}: {e}; approvals will not be saved",
+                path.display()
+            );
+            (T::default(), true)
+        }
+    }
 }
 
 impl Approvals {
-    /// Reads `approvals.json`. Missing gives none; a corrupt file is moved
-    /// aside, so its widgets wait for review again. A file that cannot be
-    /// read (or moved aside) gives none and is never saved over.
-    pub fn load(path: &Path) -> Approvals {
-        match read_json(path) {
-            Ok(by_widget) => Approvals {
-                by_widget,
-                unreadable: false,
-            },
-            Err(e) => {
-                log::warn!(
-                    "cannot read {}: {e}; approvals will not be saved",
-                    path.display()
-                );
-                Approvals {
-                    by_widget: BTreeMap::new(),
-                    unreadable: true,
+    /// Reads both files. A missing one gives none; a corrupt one is moved
+    /// aside, so what it approved waits for review again. A file that cannot
+    /// be read (or moved aside) gives none and is never saved over.
+    pub fn load(data_dir: &Path) -> Approvals {
+        let (websites, websites_unreadable) = load_or_default(&data_dir.join(APPROVALS_FILE));
+        let (media, media_unreadable) = load_or_default(&data_dir.join(MEDIA_APPROVALS_FILE));
+        Approvals {
+            websites,
+            media,
+            websites_unreadable,
+            media_unreadable,
+        }
+    }
+
+    /// The file that could not be read at startup, if any.
+    pub fn unreadable(&self) -> Option<&'static str> {
+        if self.websites_unreadable {
+            Some(APPROVALS_FILE)
+        } else if self.media_unreadable {
+            Some(MEDIA_APPROVALS_FILE)
+        } else {
+            None
+        }
+    }
+
+    /// Writes the files that changed since `prev`. When one fails, the ones
+    /// before it are put back. A file that could not be read is never
+    /// written, and then neither is the other one.
+    pub fn save(&self, data_dir: &Path, prev: &Approvals) -> io::Result<()> {
+        let websites_path = data_dir.join(APPROVALS_FILE);
+        let media_path = data_dir.join(MEDIA_APPROVALS_FILE);
+        let websites_changed = self.websites != prev.websites;
+        let media_changed = self.media != prev.media;
+        if websites_changed && self.websites_unreadable {
+            return Err(unreadable_error(&websites_path));
+        }
+        if media_changed && self.media_unreadable {
+            return Err(unreadable_error(&media_path));
+        }
+        if websites_changed {
+            write_json(&websites_path, &self.websites)?;
+        }
+        if media_changed {
+            if let Err(e) = write_json(&media_path, &self.media) {
+                if websites_changed {
+                    if let Err(e) = write_json(&websites_path, &prev.websites) {
+                        log::warn!("cannot restore {}: {e}", websites_path.display());
+                    }
                 }
+                return Err(e);
             }
         }
-    }
-
-    /// Whether `save` may write the file.
-    pub fn is_readable(&self) -> bool {
-        !self.unreadable
-    }
-
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        if self.unreadable {
-            return Err(unreadable_error(path));
-        }
-        write_json(path, &self.by_widget)
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Option<Permissions> {
-        self.by_widget.get(id).cloned()
+        self.websites.get(id).map(|w| Permissions {
+            network: w.network.clone(),
+            media: self.media.contains(id),
+        })
     }
 
     pub fn set(&mut self, id: &str, permissions: Permissions) {
-        self.by_widget.insert(id.to_string(), permissions);
+        let websites = Websites {
+            network: permissions.network,
+            _files: IgnoredAny,
+            _sources: IgnoredAny,
+        };
+        self.websites.insert(id.to_string(), websites);
+        if permissions.media {
+            self.media.insert(id.to_string());
+        } else {
+            self.media.remove(id);
+        }
     }
 
     pub fn remove(&mut self, id: &str) {
-        self.by_widget.remove(id);
+        self.websites.remove(id);
+        self.media.remove(id);
     }
 }
 
-pub(crate) fn unreadable_error(path: &Path) -> io::Error {
+fn unreadable_error(path: &Path) -> io::Error {
     io::Error::other(format!(
         "{} could not be read at startup, so it is not overwritten",
         path.display()
@@ -197,7 +271,27 @@ mod tests {
     fn perms(network: &[&str]) -> Permissions {
         Permissions {
             network: network.iter().map(|x| x.to_string()).collect(),
+            media: false,
         }
+    }
+
+    fn with_media(network: &[&str]) -> Permissions {
+        Permissions {
+            media: true,
+            ..perms(network)
+        }
+    }
+
+    fn text(dir: &tempfile::TempDir, name: &str) -> String {
+        std::fs::read_to_string(dir.path().join(name)).unwrap()
+    }
+
+    fn moved_aside(dir: &tempfile::TempDir, name: &str) -> bool {
+        let prefix = format!("{name}.bak-");
+        let files = std::fs::read_dir(dir.path()).unwrap().flatten();
+        files
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .any(|n| n.starts_with(&prefix))
     }
 
     #[test]
@@ -210,23 +304,165 @@ mod tests {
     }
 
     #[test]
+    fn media_counts_in_a_review() {
+        let (asks, not) = (with_media(&[]), perms(&[]));
+        assert!(!is_within(&asks, &not));
+        assert!(is_within(&not, &asks));
+        assert!(is_within(&asks, &asks));
+        assert!(added(&asks, &not).media);
+        assert!(!added(&asks, &asks).media);
+        assert!(!added(&not, &not).media);
+    }
+
+    #[test]
     fn unreadable_files_are_never_overwritten() {
         // A folder where the file goes: reading fails with something other
         // than "not found".
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("approvals.json");
+        let path = dir.path().join(APPROVALS_FILE);
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("keep"), "x").unwrap();
-        let mut a = Approvals::load(&path);
-        assert!(!a.is_readable());
-        a.set("x", Permissions::default());
-        assert!(a.save(&path).is_err());
+        let before = Approvals::load(dir.path());
+        assert_eq!(before.unreadable(), Some(APPROVALS_FILE));
+        let mut a = before.clone();
+        a.set("x", with_media(&[]));
+        assert!(a.save(dir.path(), &before).is_err());
         assert!(path.join("keep").is_file());
+        assert!(!dir.path().join(MEDIA_APPROVALS_FILE).exists());
         assert!(load_local(&path).is_err());
         // Missing is fine: nothing to lose.
-        let missing = dir.path().join("none.json");
-        assert!(Approvals::load(&missing).is_readable());
-        assert!(load_local(&missing).unwrap().is_empty());
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(Approvals::load(empty.path()).unreadable(), None);
+        assert!(load_local(&empty.path().join("none.json"))
+            .unwrap()
+            .is_empty());
+    }
+
+    /// `approvals.json` as Perchbar 0.5.0 reads it.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Old {
+        network: Vec<String>,
+        #[serde(default)]
+        files: serde::de::IgnoredAny,
+        #[serde(default)]
+        sources: serde::de::IgnoredAny,
+    }
+
+    #[test]
+    fn approvals_json_never_mentions_media() {
+        let saved = |p: Permissions| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut a = Approvals::default();
+            a.set("x", p.clone());
+            a.save(dir.path(), &Approvals::default()).unwrap();
+            assert_eq!(Approvals::load(dir.path()).get("x"), Some(p));
+            dir
+        };
+        let (plain, media) = (saved(perms(&["a.com"])), saved(with_media(&["a.com"])));
+        assert_eq!(text(&media, APPROVALS_FILE), text(&plain, APPROVALS_FILE));
+        let old: BTreeMap<String, Old> =
+            serde_json::from_str(&text(&media, APPROVALS_FILE)).unwrap();
+        assert_eq!(old["x"].network, ["a.com"]);
+        let ids: Vec<String> = serde_json::from_str(&text(&media, MEDIA_APPROVALS_FILE)).unwrap();
+        assert_eq!(ids, ["x"]);
+        // Without media there is no second file.
+        assert!(!plain.path().join(MEDIA_APPROVALS_FILE).exists());
+    }
+
+    #[test]
+    fn media_needs_an_entry_in_both_files() {
+        // Perchbar 0.5.0 removed the widget and knows only the other file.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(MEDIA_APPROVALS_FILE), r#"["x"]"#).unwrap();
+        let before = Approvals::load(dir.path());
+        assert_eq!(before.get("x"), None);
+        // Approved again without media: the old entry does not come back.
+        let mut a = before.clone();
+        a.set("x", perms(&["a.com"]));
+        a.save(dir.path(), &before).unwrap();
+        assert_eq!(
+            Approvals::load(dir.path()).get("x"),
+            Some(perms(&["a.com"]))
+        );
+    }
+
+    #[test]
+    fn removing_clears_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Approvals::default();
+        a.set("x", with_media(&["a.com"]));
+        a.set("y", with_media(&[]));
+        a.save(dir.path(), &Approvals::default()).unwrap();
+        let before = a.clone();
+        a.remove("x");
+        a.save(dir.path(), &before).unwrap();
+        for name in [APPROVALS_FILE, MEDIA_APPROVALS_FILE] {
+            let text = text(&dir, name);
+            assert!(!text.contains("\"x\""), "{name}: {text}");
+            assert!(text.contains("\"y\""), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_broken_media_file_only_takes_media_away() {
+        let asks: Arc<Manifest> = Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "id": "x", "name": "X", "formatVersion": 1,
+                "permissions": {"network": ["a.com"], "media": true}
+            }))
+            .unwrap(),
+        );
+        let approved = || {
+            let dir = tempfile::tempdir().unwrap();
+            let mut a = Approvals::default();
+            a.set("x", asks.permissions.clone());
+            a.save(dir.path(), &Approvals::default()).unwrap();
+            dir
+        };
+        let waits_for_media = |a: &Approvals| {
+            assert_eq!(a.get("x"), Some(perms(&["a.com"])));
+            let e = entry(asks.clone(), PathBuf::from("x"), a.get("x").as_ref());
+            assert_eq!(e.blocked.as_deref(), Some(REVIEW_REASON));
+            let added = added(&asks.permissions, &e.approved);
+            assert_eq!(added, with_media(&[]));
+        };
+
+        let dir = approved();
+        std::fs::write(dir.path().join(MEDIA_APPROVALS_FILE), "{ broken").unwrap();
+        let a = Approvals::load(dir.path());
+        waits_for_media(&a);
+        assert_eq!(a.unreadable(), None);
+        assert!(moved_aside(&dir, MEDIA_APPROVALS_FILE));
+
+        let dir = approved();
+        let path = dir.path().join(MEDIA_APPROVALS_FILE);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("keep"), "x").unwrap();
+        let before = Approvals::load(dir.path());
+        waits_for_media(&before);
+        assert_eq!(before.unreadable(), Some(MEDIA_APPROVALS_FILE));
+        let mut a = before.clone();
+        a.set("y", with_media(&[]));
+        assert!(a.save(dir.path(), &before).is_err());
+        assert!(path.join("keep").is_file());
+        assert!(!text(&dir, APPROVALS_FILE).contains("\"y\""));
+    }
+
+    #[test]
+    fn a_failed_save_puts_the_first_file_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut before = Approvals::default();
+        before.set("x", perms(&["a.com"]));
+        before.save(dir.path(), &Approvals::default()).unwrap();
+        // A folder where the temporary file goes.
+        std::fs::create_dir(dir.path().join(format!("{MEDIA_APPROVALS_FILE}.tmp"))).unwrap();
+        let mut a = before.clone();
+        a.set("y", with_media(&["b.com"]));
+        assert!(a.save(dir.path(), &before).is_err());
+        assert_eq!(Approvals::load(dir.path()), before);
     }
 
     #[test]
@@ -254,44 +490,36 @@ mod tests {
     #[test]
     fn approvals_round_trip_and_corrupt_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sub").join("approvals.json");
-        let mut a = Approvals::load(&path);
-        assert_eq!(a.get("x"), None);
+        let data = dir.path().join("sub");
+        let before = Approvals::load(&data);
+        assert_eq!(before.get("x"), None);
+        let mut a = before.clone();
         a.set("x", perms(&["a.com"]));
-        a.save(&path).unwrap();
-        let back = Approvals::load(&path);
-        assert_eq!(back.get("x"), Some(perms(&["a.com"])));
+        a.save(&data, &before).unwrap();
+        assert_eq!(Approvals::load(&data).get("x"), Some(perms(&["a.com"])));
 
-        std::fs::write(&path, "{ not json").unwrap();
-        assert_eq!(Approvals::load(&path).get("x"), None);
+        std::fs::write(dir.path().join(APPROVALS_FILE), "{ not json").unwrap();
+        assert_eq!(Approvals::load(dir.path()).get("x"), None);
         // The broken file is kept aside, not overwritten.
-        let kept = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .any(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("approvals.json.bak-")
-            });
-        assert!(kept);
+        assert!(moved_aside(&dir, APPROVALS_FILE));
     }
 
     #[test]
     fn approvals_from_0_4_0_keep_their_hosts() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("approvals.json");
+        let path = dir.path().join(APPROVALS_FILE);
         let json = serde_json::json!({
             "empty": {"network": ["a.com"], "files": [], "sources": []},
             "filled": {"network": ["b.com"], "files": ["x.txt"], "sources": ["cpu"]},
         });
         std::fs::write(&path, json.to_string()).unwrap();
-        let a = Approvals::load(&path);
+        let a = Approvals::load(dir.path());
         assert_eq!(a.get("empty"), Some(perms(&["a.com"])));
         assert_eq!(a.get("filled"), Some(perms(&["b.com"])));
         // Not taken for a corrupt file and moved aside.
         assert!(path.is_file());
-        a.save(&path).unwrap();
-        assert_eq!(Approvals::load(&path), a);
+        a.save(dir.path(), &Approvals::default()).unwrap();
+        assert_eq!(Approvals::load(dir.path()), a);
     }
 
     #[test]

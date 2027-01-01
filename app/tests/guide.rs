@@ -3,14 +3,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
 use perchbar::display::{self, Block, Output};
 use perchbar::logbook::LogBook;
 use perchbar::manifest;
+use perchbar::media::{Command, Done, Media, Session, Status};
 use perchbar::sandbox::{
-    self, HttpClient, HttpFuture, HttpRequest, HttpResponse, Limits, RunContext, RunError,
+    self, HttpClient, HttpFuture, HttpRequest, HttpResponse, Limits, MediaRun, RunContext, RunError,
 };
 
 fn repo(path: &str) -> PathBuf {
@@ -76,6 +78,16 @@ async fn click(
     data: &Path,
     action: Option<&str>,
 ) -> Result<Output, RunError> {
+    run_with(dir, http, data, action, None).await
+}
+
+async fn run_with(
+    dir: &Path,
+    http: Arc<FakeHttp>,
+    data: &Path,
+    action: Option<&str>,
+    media: Option<MediaRun>,
+) -> Result<Output, RunError> {
     let m = manifest::load(dir).unwrap();
     let settings: Map<String, Value> = m
         .settings
@@ -94,6 +106,7 @@ async fn click(
         logbook: LogBook::default(),
         redactor: Default::default(),
         action: action.map(String::from),
+        media,
     })
     .await
 }
@@ -248,4 +261,119 @@ fn the_guide_names_the_fields_of_blocks() {
     ] {
         assert!(guide.contains(&format!("`{name}`")), "{name} is missing");
     }
+}
+
+#[test]
+fn the_guide_names_everything_media_has() {
+    let guide = read("docs/making-widgets.md");
+    for field in [
+        "id",
+        "app",
+        "appName",
+        "title",
+        "artist",
+        "album",
+        "status",
+        "position",
+        "duration",
+        "canPlayPause",
+        "canNext",
+        "canPrevious",
+        "cover",
+    ] {
+        // In the table of the fields, some of them together in one row.
+        let row = guide
+            .lines()
+            .any(|l| l.starts_with("| `") && l.contains(&format!("`{field}`")));
+        assert!(row, "{field} has no row");
+    }
+    for name in [
+        "media.sessions()",
+        "media.playPause(id)",
+        "media.next(id)",
+        "media.previous(id)",
+        "image",
+    ] {
+        assert!(guide.contains(&format!("`{name}`")), "{name} is missing");
+    }
+    assert!(guide.contains("\"media\": true"));
+}
+
+/// Two players that take every command.
+#[derive(Default)]
+struct FakePlayers(Mutex<Vec<(String, Command)>>);
+
+impl Media for FakePlayers {
+    fn listen(&self, _on: bool) {}
+    fn sessions(&self) -> Vec<Session> {
+        let player = |id: &str, title: &str, cover: Option<&str>| Session {
+            id: id.into(),
+            app: id.into(),
+            app_name: "Player".into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            status: Status::Playing,
+            position: 60.0,
+            at: Instant::now(),
+            duration: 240.0,
+            can_play_pause: true,
+            can_next: true,
+            can_previous: false,
+            cover: cover.map(String::from),
+        };
+        vec![
+            player("one", "First song", Some("cover-1")),
+            player("two", "Second song", None),
+        ]
+    }
+    fn send(&self, id: &str, command: Command) -> Done {
+        self.0.lock().unwrap().push((id.into(), command));
+        Box::pin(async { true })
+    }
+    fn shown(&self, _covers: Vec<String>) {}
+}
+
+#[tokio::test]
+async fn the_media_example_runs() {
+    let manifest = code_blocks("json")
+        .into_iter()
+        .find(|c| c.contains("\"media\": true") && c.contains("\"id\""))
+        .expect("a widget.json with media");
+    let code = code_blocks("js")
+        .into_iter()
+        .find(|c| c.contains("media.sessions()"))
+        .expect("an example with media");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("widget.json"), manifest).unwrap();
+    std::fs::write(dir.path().join("widget.js"), code).unwrap();
+    let players = Arc::new(FakePlayers::default());
+    let data = tempfile::tempdir().unwrap();
+    let show = async |sessions: Vec<Session>, action: Option<&str>| {
+        let media = MediaRun {
+            sessions,
+            at: Instant::now(),
+            player: players.clone(),
+        };
+        let http = FakeHttp::new(200, "");
+        run_with(dir.path(), http, data.path(), action, Some(media)).await
+    };
+
+    let out = show(players.sessions(), None).await.unwrap();
+    assert_eq!(out.key.as_deref(), Some("First song"));
+    assert!(matches!(&out.frames[0].blocks[1], Block::Stack { top, .. }
+        if matches!(&**top, Block::Text { value, .. } if value == "First song")));
+    assert_eq!(out.covers(), ["cover-1"]);
+    assert!(out.has_moving_bar());
+    assert!(players.0.lock().unwrap().is_empty());
+
+    show(players.sessions(), Some("next")).await.unwrap();
+    let sent = std::mem::take(&mut *players.0.lock().unwrap());
+    assert_eq!(sent, [("one".to_string(), Command::Next)]);
+
+    for action in [None, Some("next")] {
+        let out = show(Vec::new(), action).await.unwrap();
+        assert_eq!(texts(&out), ["Nothing playing"]);
+    }
+    assert!(players.0.lock().unwrap().is_empty());
 }

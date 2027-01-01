@@ -3,7 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::future::Future;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -12,9 +12,10 @@ use windows::core::PCWSTR;
 
 use perchbar::commands::AppState;
 use perchbar::link::View;
+use perchbar::media::WindowsMedia;
 use perchbar::prefs::{self, Autostart, NoAutostart, Registration, RegistryAutostart};
 use perchbar::sandbox::ReqwestClient;
-use perchbar::scheduler::Scheduler;
+use perchbar::scheduler::{Scheduler, SchedulerHandle};
 use perchbar::settings_window::{self, ExitDecision, StateBridge};
 use perchbar::startup_task::StoreAutostart;
 use perchbar::strip::{self, StripEvent};
@@ -221,6 +222,16 @@ fn main() {
     let sched_bridge = bridge.clone();
     // The same store, shared with the settings commands.
     let sched_secrets = secret_store.clone();
+    let covers = strip::covers();
+    // The scheduler and the media thread need each other. A change before the
+    // scheduler is there needs nothing: its first runs read the list.
+    let to_run: Arc<OnceLock<SchedulerHandle>> = Arc::default();
+    let runs = to_run.clone();
+    let media = WindowsMedia::start(covers.clone(), move || {
+        if let Some(sched) = runs.get() {
+            sched.media_changed();
+        }
+    });
     // The scheduler spawns onto the runtime it starts in, and its runner needs
     // a multi-thread runtime; Tauri's global runtime is one.
     let sched = tauri::async_runtime::block_on(async move {
@@ -228,6 +239,7 @@ fn main() {
             widgets,
             data,
             Arc::new(ReqwestClient::new()),
+            media,
             sched_secrets,
             move |model| {
                 // Runs on scheduler threads under the publish lock: never block.
@@ -237,6 +249,7 @@ fn main() {
             },
         )
     });
+    let _ = to_run.set(sched.clone());
     let how = Updates::pick(dev_mode, package::full_name().is_some());
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -255,6 +268,7 @@ fn main() {
     let strip_thread = strip::spawn(
         rx,
         sched.clone(),
+        covers,
         move || quit_handle.exit(0),
         // Queued for the main thread; the strip never waits.
         move |focus| settings_window::open_later(&open_handle, focus),

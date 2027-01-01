@@ -98,6 +98,7 @@ impl App {
             boot.widgets,
             boot.data,
             Arc::new(NoHttp),
+            Arc::new(perchbar::media::NoMedia),
             boot.secrets.clone(),
             fake_runner(seen.clone()),
             data_dir.join("instances.json"),

@@ -247,6 +247,26 @@ impl Output {
         }
         self.frames.iter().flat_map(|f| &f.blocks).any(moves)
     }
+
+    /// The ids in its `image` blocks. A stack cannot hold one.
+    pub fn covers(&self) -> Vec<&str> {
+        let blocks = self.frames.iter().flat_map(|f| &f.blocks);
+        blocks
+            .filter_map(|b| match b {
+                Block::Image { src, .. } => src.as_deref(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Leaves only the `music` icon in its `image` blocks.
+    pub fn forget_covers(&mut self) {
+        for block in self.frames.iter_mut().flat_map(|f| &mut f.blocks) {
+            if let Block::Image { src, .. } = block {
+                *src = None;
+            }
+        }
+    }
 }
 
 /// Parse and validate a widget's returned value. Accepts a full `Output`
@@ -954,5 +974,22 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn an_output_can_forget_its_covers() {
+        let mut o = parse(json!({ "frames": [
+            { "blocks": [
+                { "type": "image", "src": "a", "action": "go", "label": "Go" },
+                { "type": "text", "value": "x" }
+            ] },
+            { "blocks": [{ "type": "image" }, { "type": "image", "src": "b" }] }
+        ] }))
+        .unwrap();
+        assert_eq!(o.covers(), ["a", "b"]);
+        o.forget_covers();
+        assert_eq!(o.covers(), [] as [&str; 0]);
+        let button = &o.frames[0].blocks[0];
+        assert!(matches!(button, Block::Image { action: Some(a), .. } if a == "go"));
     }
 }

@@ -63,14 +63,18 @@ pub struct SettingField {
 #[serde(from = "PermissionsJson")]
 pub struct Permissions {
     pub network: Vec<String>,
+    /// See what is playing on this PC, and control it after a click.
+    pub media: bool,
 }
 
-/// `Permissions` as read from a `widget.json` or `approvals.json`.
+/// `Permissions` as read from a `widget.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PermissionsJson {
     #[serde(default)]
     network: Vec<String>,
+    #[serde(default)]
+    media: bool,
     /// Perchbar 0.4.0 and older knew `files` and `sources`, which never gave
     /// a widget anything. They are ignored, so old files still load.
     #[serde(default, rename = "files")]
@@ -83,6 +87,7 @@ impl From<PermissionsJson> for Permissions {
     fn from(json: PermissionsJson) -> Permissions {
         Permissions {
             network: json.network,
+            media: json.media,
         }
     }
 }
@@ -289,7 +294,7 @@ mod tests {
         assert_eq!(m.permissions.network, ["a.com"]);
         assert_eq!(
             serde_json::to_value(&m.permissions).unwrap(),
-            json!({"network": ["a.com"]})
+            json!({"network": ["a.com"], "media": false})
         );
         // Any other unknown field is still an error.
         let mut j = base();
@@ -338,6 +343,21 @@ mod tests {
         j["id"] = json!("my-widget-2");
         let dir = fixture(j, true);
         assert!(load(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn media_is_a_permission() {
+        let load_with = |permissions: serde_json::Value| {
+            let mut j = base();
+            j["permissions"] = permissions;
+            load(fixture(j, true).path())
+        };
+        assert!(load_with(json!({"media": true})).unwrap().permissions.media);
+        assert!(!load_with(json!({})).unwrap().permissions.media);
+        assert!(matches!(
+            load_with(json!({"media": "yes"})),
+            Err(ManifestError::Json(_))
+        ));
     }
 
     #[test]

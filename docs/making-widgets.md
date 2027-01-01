@@ -115,7 +115,7 @@ Both files are also in [`docs/examples/outside-temperature`](examples/outside-te
 | `version` | no | The version of your widget, as text. Without it: `"0.0.0"`. |
 | `refresh` | no | Seconds between two runs, a whole number. Without it: 60. Lower than 10 becomes 10. |
 | `settings` | no | What people can fill in. See [Settings](#settings). |
-| `permissions` | no | The websites the widget may reach. See [Websites and approval](#websites-and-approval). |
+| `permissions` | no | The websites the widget may reach, and whether it may see what is playing. See [Websites and approval](#websites-and-approval) and [What is playing](#what-is-playing). |
 | `$schema` | no | Lets editors such as VS Code check the file while you type. Copy the line from the example. |
 
 Any other field is an error, so a typing mistake shows up right away. The full description is in [`widget.schema.json`](../schema/widget.schema.json).
@@ -184,10 +184,11 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 | `icon` | `name` or `src`, `tint`, `color`, `action`\*, `label`\*, `disabled`\* | A built-in icon or your own |
 | `bar` | `value` from 0 to 1, `width` (whole number, 32 by default, at most 200), `color`, `perSecond`\* | A progress bar |
 | `ring` | `value` from 0 to 1, `color` | A round progress bar |
+| `image`\* | `src`: the `cover` of a player, `action`, `label`, `disabled` | The cover of what is playing |
 | `spark` | `values` (2 to 60 numbers), `color` | A small line chart, 32 pixels wide, drawn from the lowest to the highest value |
 | `stack` | `top` and `bottom`, each one block | Two blocks above each other |
 
-\* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text) and [Buttons](#buttons).
+\* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text), [Buttons](#buttons) and [What is playing](#what-is-playing).
 
 - **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
 - **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`. Any other name shows a dot.
@@ -226,7 +227,7 @@ These need Perchbar 0.6.0 or newer:
 
 #### Buttons
 
-A `text` or `icon` block becomes a button when you give it an `action`. This needs Perchbar 0.6.0 or newer:
+A `text`, `icon` or `image` block becomes a button when you give it an `action`. This needs Perchbar 0.6.0 or newer:
 
 - **`action`** is the name your code gets when someone clicks the button, from 1 to 64 characters.
 - **`label`** says what the button does, in at most 120 characters. People see it when they point at the button. Every button needs one.
@@ -285,7 +286,9 @@ const data = await res.json();
 
 **`action`** is the name of the button that was clicked, or `null` when the run did not start with a click. See [Buttons](#buttons).
 
-`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time` and `action` come in through `update({ ... })`.
+**`media`** tells what is playing on this PC. It only exists with the permission for it. See [What is playing](#what-is-playing).
+
+`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time`, `action` and `media` come in through `update({ ... })`.
 
 ## Websites and approval
 
@@ -303,6 +306,86 @@ A widget can only reach the websites listed in `widget.json`:
 Perchbar shows the list when you install the widget. If you add a website later, the widget stops after **Reload** until you choose **Allow**. Perchbar does not ask again when you remove a website or change `widget.js`.
 
 A widget cannot read files on the PC or start programs. An older `widget.json` may still list `files` or `sources` under `permissions`. Perchbar ignores them, so you can delete those lines.
+
+## What is playing
+
+A widget can show what plays in Spotify, a browser and most other players, and control it with buttons. This needs Perchbar 0.6.0 or newer. It starts with a permission in `widget.json`:
+
+```json
+{
+  "id": "my-player",
+  "name": "My Player",
+  "formatVersion": 1,
+  "permissions": { "media": true }
+}
+```
+
+When someone installs the widget, Perchbar says: "This widget can see what is playing on this PC, and control it when you click its buttons." If you add the permission later, the widget stops after **Reload** until they choose **Allow**. Titles can be private, so ask for it only when your widget shows them.
+
+`media.sessions()` gives a list of players, the one that Windows sees as current first. Two players of the same app, such as two windows of a browser, can look the same to Perchbar: same state, position, duration and time of the last update. Then the order of those two stays as it was. The list is empty when there are none. It stays the same during a run. Each player has:
+
+| Field | What it is |
+|---|---|
+| `id` | Text for the buttons below. It stays the same while the player is open. |
+| `app` | The name Windows uses for the app, such as `SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify` |
+| `appName` | The name people know, or empty text when Windows has none |
+| `title`, `artist`, `album` | Text, empty when the player does not say. At most 500 characters. |
+| `status` | `"playing"`, `"paused"` or `"stopped"` |
+| `position`, `duration` | Seconds. The position is that of the start of the run. `duration` is 0 when the player does not say. |
+| `canPlayPause`, `canNext`, `canPrevious` | `true` when the player allows it now |
+| `cover` | The `src` for an `image` block, or `null` when there is no cover |
+
+The widget runs every `refresh` seconds as always, and also shortly after something changes: a player comes or goes, another one becomes current, there is another title, artist, album, cover or duration, it starts, pauses or stops, someone jumps 2 seconds or more to another place in the song, or a button of the player can or can no longer be used. It does not run because time passes, so let the bar move by itself with `perSecond`. In a widget with this permission that counts from the start of the run, like `position`. After a failed run it waits for the normal next try.
+
+An `image` block shows the cover: `{ "type": "image", "src": player.cover }`. It is a square of 32 pixels. Without a cover it shows the `music` icon in the same space. Your code cannot get the picture itself. A cover cannot be in a `stack`, and it can be a button.
+
+These control a player. Each gives a promise of `true` when the player took the command, and `false` when it did not or did not answer within 2 seconds:
+
+- `media.playPause(id)`
+- `media.next(id)`
+- `media.previous(id)`
+
+There are two rules. They only work in a run that started with a click on a [button](#buttons) of your widget, and are an error in any other run. And each click is good for one call: more calls in the same run give `false` and do nothing. You do not have to show the result yourself, because the widget runs again when the player has changed.
+
+```js
+export default async function update({ media, action }) {
+  const player = media.sessions()[0];
+  if (!player) return { blocks: [{ type: "text", value: "Nothing playing" }] };
+
+  if (action === "toggle") await media.playPause(player.id);
+  if (action === "next") await media.next(player.id);
+
+  const { title, position, duration, status } = player;
+  const playing = status === "playing";
+  return {
+    blocks: [
+      { type: "image", src: player.cover },
+      {
+        type: "stack",
+        top: { type: "text", value: title, size: "small", width: 120 },
+        bottom: {
+          type: "bar",
+          value: duration ? Math.min(position / duration, 1) : 0,
+          perSecond: playing && duration ? Math.min(1 / duration, 1) : 0,
+          width: 120,
+        },
+      },
+      {
+        type: "icon",
+        name: playing ? "pause" : "play",
+        action: "toggle",
+        label: playing ? "Pause" : "Play",
+        disabled: !player.canPlayPause,
+      },
+      { type: "icon", name: "next", action: "next", label: "Next", disabled: !player.canNext },
+    ],
+    tooltip: [title, player.artist].filter(Boolean).join(" by "),
+    key: title.slice(0, 300),
+  };
+}
+```
+
+Perchbar itself never writes a title, artist or album to its log file. When your widget fails, that file only says what kind of error it was. The message is in the **Log** of the widget, which Perchbar forgets when it closes. What you give to `log`, `storage` or `fetch` does leave the widget, so leave titles out there.
 
 ## Limits
 
@@ -367,4 +450,4 @@ Then tell me what I will see on the taskbar.
 
 Save the two files in a folder and load it as in [step 2](#2-put-it-on-the-taskbar). If it does not work, copy the lines from the widget's log back to the assistant.
 
-Look at the list of websites before you choose **Install** or **Allow**. A widget can send what you type in its settings to the websites in that list, so check that you know them.
+Look at what the widget asks for before you choose **Install** or **Allow**. A widget can send what you type in its settings to the websites in that list, so check that you know them.

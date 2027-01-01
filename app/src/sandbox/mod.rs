@@ -3,6 +3,7 @@
 
 mod heap;
 mod host;
+mod media;
 pub(crate) use host::describe;
 pub use host::ReqwestClient;
 mod permissions;
@@ -24,6 +25,7 @@ use serde_json::{Map, Value};
 use crate::display::Output;
 use crate::logbook::LogBook;
 use crate::manifest::{Manifest, Permissions};
+use crate::media::{Media, Session};
 use crate::secrets::Redactor;
 
 /// Wall-time and JS heap limits for one run.
@@ -98,6 +100,17 @@ pub struct RunContext {
     pub redactor: Arc<Redactor>,
     /// The button that was clicked, when a click started this run.
     pub action: Option<String>,
+    /// `None` without the approved permission.
+    pub media: Option<MediaRun>,
+}
+
+/// What one run knows about what is playing.
+#[derive(Clone)]
+pub struct MediaRun {
+    pub sessions: Vec<Session>,
+    /// When the run started: positions are given for this moment.
+    pub at: Instant,
+    pub player: Arc<dyn Media>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +143,18 @@ impl RunError {
             RunError::Thrown { message, .. } => message.clone(),
             RunError::Offline(e) => e.shown(),
             _ => self.to_string(),
+        }
+    }
+
+    /// What went wrong, without anything that the widget made.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            RunError::Timeout => "timed out",
+            RunError::OutOfMemory => "ran out of memory",
+            RunError::Script(_) | RunError::Thrown { .. } => "script error",
+            RunError::BadOutput(_) => "bad output",
+            RunError::Permission(_) => "permission denied",
+            RunError::Offline(_) => "no connection",
         }
     }
 }
@@ -273,6 +298,7 @@ async fn execute(
     let seen = violation.clone();
     let settings = Value::Object(ctx.settings.clone()).to_string();
     let action = ctx.action.clone();
+    let media = ctx.media.clone();
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
     let job_refused = refused.clone();
@@ -280,8 +306,21 @@ async fn execute(
     let outcome = js
         .async_with(async move |ctx| {
             let result: rquickjs::Result<Option<String>> = async {
-                install_fetch(&ctx, http, allowed, seen, redactor.clone(), traffic)?;
+                // An address can hold a title.
+                let may_log = media.is_none();
+                install_fetch(
+                    &ctx,
+                    http,
+                    allowed,
+                    seen,
+                    redactor.clone(),
+                    traffic,
+                    may_log,
+                )?;
                 host::install(&ctx, storage, instance_id, logbook, redactor.clone())?;
+                if let Some(media) = media {
+                    media::install(&ctx, media, action.is_some())?;
+                }
                 let invoke: Function = ctx.eval(PRELUDE)?;
                 let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
                 loaded.into_future::<()>().await?;
@@ -406,6 +445,7 @@ fn install_fetch<'js>(
     violation: Violation,
     redactor: Arc<Redactor>,
     traffic: Arc<Traffic>,
+    may_log: bool,
 ) -> rquickjs::Result<()> {
     // Per run (each run installs fetch into a fresh context): a cap on
     // requests in flight and on the total response bytes.
@@ -443,7 +483,9 @@ fn install_fetch<'js>(
                         // The URL may hold a secret: hide it before the
                         // message is logged, stored or thrown.
                         let msg = redactor.apply(&msg);
-                        log::warn!("blocked widget request: {msg}");
+                        if may_log {
+                            log::warn!("blocked widget request: {msg}");
+                        }
                         *violation.lock().unwrap() = Some(msg.clone());
                         return Err(Exception::throw_type(&ctx, &msg));
                     }
@@ -583,11 +625,13 @@ mod tests {
                 storage_path: self.storage_path(),
                 limits: self.limits,
                 permissions: Permissions {
+                    media: false,
                     network: self.approved.clone().unwrap_or(self.network.clone()),
                 },
                 logbook: self.logbook.clone(),
                 redactor: self.redactor.clone(),
                 action: None,
+                media: None,
             }
         }
 
