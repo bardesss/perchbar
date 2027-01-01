@@ -3,6 +3,8 @@
 //! Only totals: nothing in here knows a program, a website, or the name or
 //! address of a network.
 
+#[cfg(test)]
+pub mod fake;
 mod meter;
 mod reader;
 mod windows;

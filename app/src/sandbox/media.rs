@@ -140,6 +140,7 @@ mod tests {
                 player,
             }),
             battery: None,
+            load: None,
         })
         .await?;
         let stored = std::fs::read(dir.path().join("inst-1.json")).unwrap();

@@ -32,7 +32,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 - **Stays out of the way.** Widgets never cover your app buttons. When space runs out, the rest fold into a small "+N" button.
 - **Light.** Native rendering instead of a browser engine. Idle CPU is about zero and memory stays well under 100 MB.
 - **Survives Explorer.** Explorer restarts, taskbar moves, monitor and DPI changes: the strip reattaches by itself.
-- **Safe to try new widgets.** Every widget runs in a sandbox. It can only reach the websites it declares, and see what is playing or your Bluetooth devices only if you approve that. It has time and memory limits, so a broken widget shows an error instead of taking anything down.
+- **Safe to try new widgets.** Every widget runs in a sandbox. It can only reach the websites it declares, and see what is playing, your Bluetooth devices or how busy your PC is only if you approve that. It has time and memory limits, so a broken widget shows an error instead of taking anything down.
 
 ## What you can put on it
 
@@ -44,6 +44,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | Weather | The temperature and conditions now in a place you choose. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
 | Now playing | The song in Spotify or any other player, with its cover, progress and buttons to pause and skip |
 | Device battery | Battery of your Bluetooth headset, mouse, keyboard or controller, for one device or several, in another color when it is low. Only for devices that tell Windows their level |
+| PC load | How busy your processor and memory are and how fast your network is, every 2 seconds. In another color from 90% |
 | Rain soon | When the rain starts or stops in a place you choose *(coming soon)* |
 | Countdown | How many days are left until a date you choose *(coming soon)* |
 | Focus timer | Time to work and time for a break, in turn *(coming soon)* |
@@ -92,7 +93,7 @@ When a new version brings a widget with the same `id` as one you loaded from a f
 
 ## Status
 
-Perchbar is in early development. The taskbar strip, the sandbox, the settings window and six widgets work today: Bitcoin price, World clock, Rotating prices, Weather, Now playing and Device battery. Next up:
+Perchbar is in early development. The taskbar strip, the sandbox, the settings window and seven widgets work today: Bitcoin price, World clock, Rotating prices, Weather, Now playing, Device battery and PC load. Next up:
 
 1. A [catalog](https://github.com/bardesss/perchbar/issues/43) of widgets made by others, which you browse and install from the app. A button to share your own widget comes with it or later.
 2. The widgets marked *coming soon* in the table above: Rain soon, Countdown, Focus timer and GitHub.

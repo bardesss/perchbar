@@ -28,11 +28,16 @@ use windows::Win32::Graphics::Gdi::{
     BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
+    POWERBROADCAST_SETTING,
+};
 use windows::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
     WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION, WTSINFOEXW, WTS_CURRENT_SESSION,
     WTS_SESSIONSTATE_LOCK,
 };
+use windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_ABSOLUTE,
@@ -68,6 +73,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST,
+};
 use windows::Win32::UI::WindowsAndMessaging::{PA_NOACTIVATE, WM_POINTERACTIVATE};
 use windows::Win32::UI::WindowsAndMessaging::{WA_INACTIVE, WM_ACTIVATE, WM_CLOSE};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,7 +84,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::display::Frame;
 use crate::link::View;
-use crate::scheduler::SchedulerHandle;
+use crate::scheduler::{OnScreen, SchedulerHandle};
 use crate::settings_window::FOCUS_UPDATE;
 use crate::strip::covers::Covers;
 use crate::strip::flyout::{ButtonLatch, Flyout, FlyoutKey, FLYOUT_CLASS};
@@ -103,6 +111,8 @@ const WM_APP_BUTTONS: u32 = WM_APP + 2;
 const WM_APP_ICONS: u32 = WM_APP + 3;
 /// The flyout lost the activation: close it unless it got it back.
 const WM_APP_FLYOUT_FOCUS: u32 = WM_APP + 4;
+/// The screen went off (wParam 1) or came on (0).
+const WM_APP_SCREEN: u32 = WM_APP + 5;
 /// The strip-creation warning is logged at most this often.
 const CREATE_WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// Not exported by the `windows` features in use.
@@ -270,6 +280,12 @@ struct State {
     motion: Motion,
     /// Nobody sees the taskbar while the PC is locked, so nothing is drawn.
     locked: bool,
+    /// The screen is off.
+    screen_off: bool,
+    /// Has Windows tell when the screen goes off or comes on.
+    screen_notice: Option<HPOWERNOTIFY>,
+    /// What the scheduler was last told.
+    on_screen: Option<OnScreen>,
     /// The wait `T_ANIMATE` was last armed with; `None` while it is stopped.
     animate_in: Option<Duration>,
 }
@@ -495,6 +511,21 @@ fn setup(
     if let Err(e) = unsafe { WTSRegisterSessionNotification(ctl, NOTIFY_FOR_THIS_SESSION) } {
         log::warn!("the strip keeps moving while the PC is locked: {e}");
     }
+    // Windows tells how it is now at once, and then every change.
+    // SAFETY: our own window and a constant; undone in `quit`.
+    let notice = unsafe {
+        RegisterPowerSettingNotification(
+            ctl.into(),
+            &GUID_SESSION_DISPLAY_STATUS,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+    };
+    match notice {
+        Ok(notice) => {
+            with_state(|s| s.screen_notice = Some(notice));
+        }
+        Err(e) => log::warn!("widgets do not wait while the screen is off: {e}"),
+    }
     // SAFETY: timer on our own window.
     unsafe { SetTimer(Some(ctl), T_FALLBACK, FALLBACK_MS, None) };
     with_state(|s| {
@@ -575,6 +606,9 @@ impl State {
             flyout: Flyout::default(),
             motion: Motion::new(animation_effects()),
             locked: false,
+            screen_off: false,
+            screen_notice: None,
+            on_screen: None,
             animate_in: None,
         }
     }
@@ -674,10 +708,51 @@ impl State {
         self.locked = locked;
         if locked {
             self.arm_animation(Instant::now());
+            self.tell_on_screen();
         } else {
             self.rotate();
             self.schedule_tick();
         }
+    }
+
+    /// The screen went off or came on. The strip stays as it is, but what only
+    /// matters to someone who looks can wait.
+    fn set_screen_off(&mut self, off: bool) {
+        if off != self.screen_off {
+            log::debug!("the screen is off: {off}");
+            self.screen_off = off;
+            self.tell_on_screen();
+        }
+    }
+
+    /// Tells the scheduler which widgets someone can see, when that changed.
+    fn tell_on_screen(&mut self) {
+        let now = self.now_on_screen();
+        if self.on_screen.as_ref() == Some(&now) {
+            return;
+        }
+        if let Some(sched) = &self.sched {
+            sched.on_screen(now.clone());
+        }
+        self.on_screen = Some(now);
+    }
+
+    fn now_on_screen(&self) -> OnScreen {
+        let taskbar = self.strip.and(self.info).is_some_and(|i| !i.hidden);
+        if !taskbar || self.locked || self.screen_off {
+            return OnScreen::Nothing;
+        }
+        let folded = |id: &String| !self.flyout.open && self.layout.overflow.contains(id);
+        let slots = self.model.slots.iter().filter(|s| !folded(&s.id));
+        let shown = slots.filter_map(|s| match &s.kind {
+            SlotKind::Single { instance_id, .. } => Some(instance_id.clone()),
+            SlotKind::Group { members, .. } => {
+                let index = self.rot.group_index.get(&s.id).copied().unwrap_or(0);
+                let member = members.get(index % members.len().max(1))?;
+                Some(member.instance_id.clone())
+            }
+        });
+        OnScreen::Instances(shown.collect())
     }
 
     /// Without the message about unlocking, the strip would stand still for
@@ -733,6 +808,7 @@ impl State {
             self.info = None;
             TASKBAR.store(0, Ordering::Release);
             self.close_flyout(false);
+            self.tell_on_screen();
             return;
         };
         let mut search = search;
@@ -980,6 +1056,7 @@ impl State {
         }
         self.refresh_strip(now);
         self.refresh_flyout(now);
+        self.tell_on_screen();
     }
 
     fn refresh_strip(&mut self, now: Instant) {
@@ -1396,6 +1473,7 @@ impl State {
         }
         self.flyout.close(deactivated);
         self.update_pause();
+        self.tell_on_screen();
     }
 
     /// The flyout lost the activation; it closes unless it is the
@@ -1985,6 +2063,10 @@ impl State {
         self.uia.shutdown();
         CTL.store(0, Ordering::Release);
         TASKBAR.store(0, Ordering::Release);
+        if let Some(notice) = self.screen_notice.take() {
+            // SAFETY: registered in `setup`, and taken, so undone once.
+            let _ = unsafe { UnregisterPowerSettingNotification(notice) };
+        }
         // SAFETY: our own window; the loop ends on WM_QUIT.
         unsafe {
             let _ = WTSUnRegisterSessionNotification(self.ctl);
@@ -2011,6 +2093,35 @@ fn lock_change(event: u32) -> Option<bool> {
         WTS_SESSION_LOCK => Some(true),
         WTS_SESSION_UNLOCK => Some(false),
         _ => None,
+    }
+}
+
+/// Whether the screen is off, by the value Windows gives for it: 0 is off, 1
+/// on and 2 dimmed.
+fn is_screen_off(value: u32) -> bool {
+    value == 0
+}
+
+/// Whether the screen is off after a `WM_POWERBROADCAST`; `None` when the message
+/// is about something else.
+///
+/// # Safety
+/// The parameters must be those of the message.
+unsafe fn screen_change(wparam: WPARAM, lparam: LPARAM) -> Option<bool> {
+    let setting = lparam.0 as *const POWERBROADCAST_SETTING;
+    if wparam.0 as u32 != PBT_POWERSETTINGCHANGE || setting.is_null() {
+        return None;
+    }
+    // SAFETY: with this wParam, lParam is such a setting, followed by as many
+    // bytes of data as it says. Read byte by byte, so nothing has to be aligned.
+    unsafe {
+        let id = std::ptr::addr_of!((*setting).PowerSetting).read_unaligned();
+        let length = std::ptr::addr_of!((*setting).DataLength).read_unaligned();
+        if id != GUID_SESSION_DISPLAY_STATUS || (length as usize) < std::mem::size_of::<u32>() {
+            return None;
+        }
+        let data = std::ptr::addr_of!((*setting).Data).cast::<u32>();
+        Some(is_screen_off(data.read_unaligned()))
     }
 }
 
@@ -2596,6 +2707,20 @@ unsafe extern "system" fn ctl_proc(
                 if with_state(|s| s.set_locked(locked)).is_none() {
                     post_to_ctl_with(WM_WTSSESSION_CHANGE, wparam);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            // SAFETY: the parameters of this message.
+            if let Some(off) = unsafe { screen_change(wparam, lparam) } {
+                // Posted: this message can arrive in the middle of other work.
+                post_to_ctl_with(WM_APP_SCREEN, WPARAM(off.into()));
+            }
+            LRESULT(1)
+        }
+        WM_APP_SCREEN => {
+            if with_state(|s| s.set_screen_off(wparam.0 != 0)).is_none() {
+                post_to_ctl_with(WM_APP_SCREEN, wparam);
             }
             LRESULT(0)
         }
@@ -4027,6 +4152,124 @@ mod tests {
         assert_eq!(key.generation, 3);
         assert_eq!(slid(&rig), 50);
         assert!(rig.state.animate_in.is_some());
+    }
+
+    /// What the scheduler was told: the instances that someone can see.
+    fn seen(rig: &Rig) -> Vec<String> {
+        match rig.state.on_screen.as_ref().expect("the strip tells") {
+            OnScreen::Nothing => vec!["nothing".into()],
+            OnScreen::Instances(ids) => {
+                let mut ids: Vec<String> = ids.iter().cloned().collect();
+                ids.sort();
+                ids
+            }
+        }
+    }
+
+    #[test]
+    fn tells_which_widgets_someone_can_see() {
+        let mut rig = Rig::new();
+        assert_eq!(seen(&rig), ["w1"]);
+        // Also while it loads. Of a group only the member that is shown.
+        let loading = StripModel {
+            generation: 2,
+            ..model(vec![
+                single("w1", "w1", SlotState::Loading),
+                group(
+                    "g",
+                    vec![("a", SlotState::Loading), ("b", SlotState::Loading)],
+                ),
+            ])
+        };
+        rig.send([StripEvent::Model(loading)]);
+        assert_eq!(seen(&rig), ["a", "w1"]);
+        rig.state.rotate_at(Instant::now() + Duration::from_secs(6));
+        assert_eq!(seen(&rig), ["b", "w1"]);
+        // All of them hide.
+        rig.send([StripEvent::Model(StripModel {
+            generation: 3,
+            ..model(vec![])
+        })]);
+        assert_eq!(seen(&rig), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_widget_behind_plus_n_is_seen_only_in_the_open_flyout() {
+        let mut rig = Rig::new();
+        with_a_hidden_title(&mut rig, "title", 2);
+        rig.state.refresh();
+        assert_eq!(seen(&rig), ["w1"]);
+        open_unseen(&mut rig, Instant::now());
+        assert_eq!(seen(&rig), ["w1", "w2"]);
+        rig.state.close_flyout(false);
+        assert_eq!(seen(&rig), ["w1"]);
+    }
+
+    #[test]
+    fn nothing_is_seen_while_locked_off_or_hidden() {
+        let mut rig = Rig::new();
+        rig.state.set_locked(true);
+        assert_eq!(seen(&rig), ["nothing"]);
+        // Nor does a new model change that.
+        rig.send([StripEvent::Model(widget("12:35", 2))]);
+        assert_eq!(seen(&rig), ["nothing"]);
+        rig.state.set_screen_off(true);
+        rig.state.set_locked(false);
+        assert_eq!(seen(&rig), ["nothing"]);
+        rig.state.set_screen_off(false);
+        assert_eq!(seen(&rig), ["w1"]);
+        let hidden = TaskbarInfo {
+            hidden: true,
+            ..bottom()
+        };
+        rig.see(hidden, &[], Search::IfRowChanged);
+        assert_eq!(seen(&rig), ["nothing"]);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(seen(&rig), ["w1"]);
+        // Explorer is gone.
+        rig.state.observe(
+            rig.taskbar,
+            EXPLORER,
+            None,
+            Vec::new(),
+            Search::IfRowChanged,
+        );
+        assert_eq!(seen(&rig), ["nothing"]);
+    }
+
+    #[test]
+    fn a_dimmed_screen_is_not_off() {
+        assert_eq!([0, 1, 2].map(is_screen_off), [true, false, false]);
+    }
+
+    #[test]
+    fn reads_the_screen_from_the_message_of_windows() {
+        #[repr(C)]
+        struct Message {
+            setting: windows::core::GUID,
+            length: u32,
+            value: u32,
+        }
+        let read = |event: u32, setting, length, value| {
+            let m = Message {
+                setting,
+                length,
+                value,
+            };
+            let at = LPARAM(&m as *const Message as isize);
+            // SAFETY: laid out as the setting of Windows, and alive.
+            unsafe { screen_change(WPARAM(event as usize), at) }
+        };
+        let (event, screen) = (PBT_POWERSETTINGCHANGE, GUID_SESSION_DISPLAY_STATUS);
+        assert_eq!(read(event, screen, 4, 0), Some(true));
+        assert_eq!(read(event, screen, 4, 1), Some(false));
+        assert_eq!(read(event, screen, 0, 0), None);
+        assert_eq!(read(event, windows::core::GUID::zeroed(), 4, 0), None);
+        // The PC wakes up.
+        assert_eq!(read(18, screen, 4, 0), None);
+        // SAFETY: a null setting is not read.
+        let nothing = unsafe { screen_change(WPARAM(event as usize), LPARAM(0)) };
+        assert_eq!(nothing, None);
     }
 
     #[test]

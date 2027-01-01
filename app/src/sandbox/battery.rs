@@ -76,6 +76,7 @@ mod tests {
             action: None,
             media: None,
             battery: devices,
+            load: None,
         })
         .await
         .unwrap();

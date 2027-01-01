@@ -9,6 +9,8 @@
 //! its own run. A change in what is playing or in the devices
 //! (`media_changed`, `battery_changed`) waits apart from both, because it
 //! must not bring a run forward after a failure.
+//! A widget that sees the load of the PC may run every 2 seconds, so it waits
+//! while nobody can see it (`on_screen`).
 //! At most `MAX_CONCURRENT_RUNS` runs execute at once across all instances.
 //!
 //! All waiting is done with timers (no polling), so an idle scheduler uses no CPU.
@@ -25,12 +27,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinHandle;
 
 use crate::battery::Battery;
 use crate::display::Output;
 use crate::instances::{self, Instances};
+use crate::load::Load;
 use crate::logbook::{LogBook, LogLevel};
 use crate::manifest::SettingKind;
 use crate::manifest::{Manifest, Permissions};
@@ -267,8 +270,13 @@ struct Running {
     media: bool,
     /// The widget may see the battery of devices.
     battery: bool,
+    /// The widget may see the load of the PC.
+    load: bool,
     /// What it may see changed.
     changed: Arc<Notify>,
+    /// Whether it may run by itself. Off for a widget that sees the load
+    /// while nobody can see that widget.
+    awake: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
@@ -291,6 +299,8 @@ struct Inner {
     /// stopped. A run records the epoch it started in; if the epoch has moved
     /// on by the time it ends, its result is discarded.
     epochs: HashMap<String, u64>,
+    /// What the strip said last. `None` until it says something.
+    on_screen: Option<OnScreen>,
 }
 
 impl Running {
@@ -321,6 +331,27 @@ impl Inner {
         *self.epochs.entry(id.to_string()).or_default() += 1;
     }
 
+    /// Wakes the widgets that someone can see and lets the others wait. One
+    /// without any output yet gets that first, and one that hides itself is
+    /// not on the strip but has to find out when to come back.
+    fn wake_seen(&self) {
+        for (id, running) in &self.tasks {
+            let state = self.states.get(id);
+            let awake = !running.load
+                || matches!(state, None | Some(SlotState::Loading))
+                || match &self.on_screen {
+                    None => true,
+                    Some(OnScreen::Nothing) => false,
+                    Some(OnScreen::Instances(ids)) => {
+                        ids.contains(id) || state.is_some_and(|s| s.hiding().is_some())
+                    }
+                };
+            running
+                .awake
+                .send_if_modified(|was| std::mem::replace(was, awake) != awake);
+        }
+    }
+
     fn epoch(&self, id: &str) -> u64 {
         self.epochs.get(id).copied().unwrap_or(0)
     }
@@ -345,6 +376,7 @@ impl Inner {
 pub struct Sources {
     pub media: Arc<dyn Media>,
     pub battery: Arc<dyn Battery>,
+    pub load: Arc<dyn Load>,
 }
 
 impl Sources {
@@ -353,8 +385,18 @@ impl Sources {
         Sources {
             media: Arc::new(crate::media::NoMedia),
             battery: Arc::new(crate::battery::NoBattery),
+            load: Arc::new(crate::load::NoLoad),
         }
     }
+}
+
+/// What of the strip someone can see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnScreen {
+    /// Nobody sees the taskbar.
+    Nothing,
+    /// These instances, loading or not.
+    Instances(HashSet<String>),
 }
 
 /// Which sources a running widget may see.
@@ -421,6 +463,7 @@ impl Shared {
     fn update<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut inner = self.lock();
         let result = f(&mut inner);
+        inner.wake_seen();
         let slots = self.build_slots(&inner);
         let Inner { ran_at, states, .. } = &mut *inner;
         ran_at
@@ -659,6 +702,7 @@ impl Scheduler {
                 tasks: HashMap::new(),
                 guards: HashMap::new(),
                 epochs: HashMap::new(),
+                on_screen: None,
             }),
         });
         let mut inner = shared.lock();
@@ -688,11 +732,14 @@ fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
     let widget = instance.and_then(|i| inner.widgets.get(&i.widget));
     let may = |sees: fn(&Permissions) -> bool| widget.is_some_and(|w| sees(&w.approved));
     let (media, battery) = (may(|p| p.media), may(|p| p.battery));
+    let load = may(|p| p.load);
+    let (awake, wakes) = watch::channel(true);
     let task = shared.runtime.spawn(instance_loop(
         shared.clone(),
         id.clone(),
         notify.clone(),
         changed.clone(),
+        wakes,
         guard,
     ));
     let clicks = VecDeque::new();
@@ -703,7 +750,9 @@ fn spawn_instance(shared: &Arc<Shared>, inner: &mut Inner, id: String) {
             clicks,
             media,
             battery,
+            load,
             changed,
+            awake,
             task,
         },
     );
@@ -714,6 +763,7 @@ async fn instance_loop(
     id: String,
     notify: Arc<Notify>,
     changed: Arc<Notify>,
+    awake: watch::Receiver<bool>,
     guard: Arc<tokio::sync::Mutex<()>>,
 ) {
     let mut wait = Duration::from_millis(rand::random_range(0..=MAX_START_JITTER_MS));
@@ -726,8 +776,8 @@ async fn instance_loop(
             _ = notify.notified() => {}
             // After a failure only the normal retry comes, so a service that
             // refuses the widget is not asked at every song.
-            _ = changed.notified(), if failures == 0 => {}
-            _ = tokio::time::sleep(wait) => {}
+            _ = once_awake(&awake, changed.notified()), if failures == 0 => {}
+            _ = once_awake(&awake, tokio::time::sleep(wait)) => {}
         }
         // A run left over from before a stop may still be executing; its
         // task holds the guard, so wait for it before starting another.
@@ -746,6 +796,11 @@ async fn instance_loop(
                 unreadable: true,
             });
         add_secrets(&mut ctx, secrets);
+        // Before the run gets its place: this can take a second or more, and no
+        // other widget has to wait for it.
+        if ctx.permissions.load {
+            ctx.load = Some(shared.sources.load.read().await);
+        }
         let Ok(permit) = shared.semaphore.clone().acquire_owned().await else {
             return;
         };
@@ -837,6 +892,13 @@ async fn instance_loop(
     }
 }
 
+/// Waits for `reason`, and then until the widget may run by itself.
+async fn once_awake(awake: &watch::Receiver<bool>, reason: impl Future<Output = ()>) {
+    reason.await;
+    // An error means that the loop was stopped.
+    let _ = awake.clone().wait_for(|awake| *awake).await;
+}
+
 /// What the log file gets of a failed run. An error can quote what the widget
 /// was busy with, such as an address with a title in it, so of a widget that
 /// sees something private only the kind of error is written. The settings
@@ -881,6 +943,7 @@ fn make_context(shared: &Shared, id: &str, notify: &Arc<Notify>) -> Option<(RunC
         // Filled in when the run gets its place.
         media: None,
         battery: None,
+        load: None,
     };
     Some((ctx, manifest.refresh, inner.epoch(id)))
 }
@@ -971,6 +1034,14 @@ impl SchedulerHandle {
         for running in inner.tasks.values().filter(|r| r.battery) {
             running.changed.notify_one();
         }
+    }
+
+    /// What of the strip someone can see changed. A widget that sees the load
+    /// of the PC waits while it is not on screen.
+    pub fn on_screen(&self, now: OnScreen) {
+        let mut inner = self.shared.lock();
+        inner.on_screen = Some(now);
+        inner.wake_seen();
     }
 
     /// The installed widgets, by manifest id.
@@ -1222,6 +1293,8 @@ mod tests {
     use crate::battery::Kind;
     use crate::display::{Block, Color, Frame, TextSize};
     use crate::instances::{Group, Instance};
+    use crate::load::fake::FakeLoad;
+    use crate::load::Reading;
     use crate::logbook::LogLevel;
     use crate::manifest::Permissions;
     use crate::media::fake::{session, FakeMedia};
@@ -1303,6 +1376,7 @@ mod tests {
         secrets: SecretStore,
         media: Arc<FakeMedia>,
         battery: Arc<FakeBattery>,
+        load: Arc<FakeLoad>,
         _dir: tempfile::TempDir,
     }
 
@@ -1343,9 +1417,11 @@ mod tests {
             let secrets = test_store(&dir);
             let media: Arc<FakeMedia> = Arc::default();
             let battery: Arc<FakeBattery> = Arc::default();
+            let load: Arc<FakeLoad> = Arc::default();
             let sources = Sources {
                 media: media.clone(),
                 battery: battery.clone(),
+                load: load.clone(),
             };
             let handle = Scheduler::start_with_writer(
                 widgets,
@@ -1366,6 +1442,7 @@ mod tests {
                 secrets,
                 media,
                 battery,
+                load,
                 _dir: dir,
             }
         }
@@ -2826,6 +2903,216 @@ mod tests {
         rig.handle.media_changed();
         advance(1).await;
         assert_eq!(taken(), [(id(4), None)]);
+    }
+
+    fn load_entry() -> WidgetEntry {
+        let mut widget = entry("wdir");
+        widget.approved.load = true;
+        let mut manifest = (*widget.manifest).clone();
+        manifest.refresh = 2;
+        widget.manifest = Arc::new(manifest);
+        widget
+    }
+
+    /// Instances 1 and 2 are of "w", which may see the load and runs every 2
+    /// seconds, and 3 is of "plain", which may not and runs every 10.
+    fn load_rig(f: impl Fn(RunContext) -> RunFuture + Send + Sync + 'static) -> Rig {
+        let mut plain = inst(3, false);
+        plain.widget = "plain".into();
+        let mut every_ten = entry("plain");
+        let mut manifest = (*every_ten.manifest).clone();
+        manifest.refresh = 10;
+        every_ten.manifest = Arc::new(manifest);
+        Rig::start_full(
+            HashMap::from([
+                ("w".to_string(), load_entry()),
+                ("plain".to_string(), every_ten),
+            ]),
+            data(vec![inst(1, false), inst(2, false), plain]),
+            Arc::new(f),
+        )
+    }
+
+    /// How often each instance ran since the last look, by its number.
+    #[derive(Clone, Default)]
+    struct Runs(Arc<Mutex<HashMap<String, usize>>>);
+
+    impl Runs {
+        fn add(&self, ctx: &RunContext) {
+            *self
+                .0
+                .lock()
+                .unwrap()
+                .entry(ctx.instance_id.clone())
+                .or_default() += 1;
+        }
+
+        fn take(&self) -> [usize; 3] {
+            let all = std::mem::take(&mut *self.0.lock().unwrap());
+            [1, 2, 3].map(|n| all.get(&id(n)).copied().unwrap_or(0))
+        }
+    }
+
+    fn only(ids: &[u32]) -> OnScreen {
+        OnScreen::Instances(ids.iter().map(|n| id(*n)).collect())
+    }
+
+    fn count_runs(runs: &Runs) -> impl Fn(RunContext) -> RunFuture + Send + Sync + 'static {
+        let runs = runs.clone();
+        move |ctx| {
+            runs.add(&ctx);
+            Box::pin(async { Ok(out("x")) })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_approved_widget_gets_the_load() {
+        type Got = Vec<(String, Option<Reading>)>;
+        let got: Arc<Mutex<Got>> = Arc::default();
+        let sink = got.clone();
+        let rig = load_rig(move |ctx| {
+            sink.lock().unwrap().push((ctx.instance_id, ctx.load));
+            Box::pin(async { Ok(out("x")) })
+        });
+        let reading = Reading {
+            cpu: Some(0.5),
+            ..Default::default()
+        };
+        *rig.load.reading.lock().unwrap() = reading;
+        rig.handle.set_hidden(&id(2), true);
+        advance(3).await;
+        let got = std::mem::take(&mut *got.lock().unwrap());
+        assert!(got.contains(&(id(1), Some(reading))));
+        assert!(got.contains(&(id(3), None)));
+        let of_w = got.iter().filter(|(i, _)| *i == id(1)).count();
+        assert_eq!(rig.load.asked.load(Ordering::SeqCst), of_w);
+        // Without such a widget nobody asks.
+        rig.handle.set_hidden(&id(1), true);
+        let before = rig.load.asked.load(Ordering::SeqCst);
+        advance(60).await;
+        assert_eq!(rig.load.asked.load(Ordering::SeqCst), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_load_widget_runs_only_while_it_is_on_screen() {
+        let runs = Runs::default();
+        let rig = load_rig(count_runs(&runs));
+        rig.handle.on_screen(only(&[1, 2, 3]));
+        advance(5).await;
+        runs.take();
+        advance(20).await;
+        assert_eq!(runs.take(), [10, 10, 2]);
+        // Another member of its group is shown.
+        rig.handle.on_screen(only(&[1, 3]));
+        advance(20).await;
+        assert_eq!(runs.take(), [10, 0, 2]);
+        rig.handle.on_screen(OnScreen::Nothing);
+        advance(20).await;
+        assert_eq!(runs.take(), [0, 0, 2], "the others go on");
+        // Back: at once, and then as before.
+        rig.handle.on_screen(only(&[2, 3]));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.take(), [0, 1, 0]);
+        advance(20).await;
+        assert_eq!(runs.take(), [0, 10, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_look_away_does_not_bring_runs_forward() {
+        let runs = Runs::default();
+        let rig = load_rig(count_runs(&runs));
+        rig.handle.on_screen(only(&[1, 2, 3]));
+        advance(5).await;
+        runs.take();
+        for _ in 0..100 {
+            rig.handle.on_screen(OnScreen::Nothing);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            rig.handle.on_screen(only(&[1, 2, 3]));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let [one, two, _] = runs.take();
+        assert!(one <= 11 && two <= 11, "{one} {two}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_load_widget_that_nobody_sees_still_gets_its_first_output() {
+        let runs = Runs::default();
+        let rig = load_rig(count_runs(&runs));
+        rig.handle.on_screen(OnScreen::Nothing);
+        advance(8).await;
+        assert_eq!(runs.take()[..2], [1, 1]);
+        // And what someone asks for.
+        rig.handle.refresh_now(&id(1));
+        rig.handle.click(&id(2), "go");
+        advance(8).await;
+        assert_eq!(runs.take()[..2], [1, 1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_load_widget_that_hides_itself_can_come_back() {
+        let runs = Runs::default();
+        let counted = count_runs(&runs);
+        let rig = load_rig(move |ctx| {
+            drop(counted(ctx));
+            let hides = crate::display::parse(json!({ "hide": "Not busy" })).unwrap();
+            Box::pin(async { Ok(hides) })
+        });
+        // The strip has nothing of it.
+        rig.handle.on_screen(only(&[]));
+        advance(5).await;
+        runs.take();
+        advance(20).await;
+        assert_eq!(runs.take(), [10, 10, 2]);
+        rig.handle.on_screen(OnScreen::Nothing);
+        advance(20).await;
+        assert_eq!(runs.take(), [0, 0, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn coming_on_screen_does_not_skip_the_wait_after_a_failure() {
+        let runs = Runs::default();
+        let counted = count_runs(&runs);
+        let rig = load_rig(move |ctx| {
+            drop(counted(ctx));
+            Box::pin(async { Err(RunError::Script("broken".into())) })
+        });
+        rig.handle.on_screen(only(&[1, 2, 3]));
+        // After 2, 4, 8 and 16 s the next try is 32 s away.
+        advance(34).await;
+        runs.take();
+        for _ in 0..5 {
+            rig.handle.on_screen(OnScreen::Nothing);
+            advance(1).await;
+            rig.handle.on_screen(only(&[1, 2, 3]));
+            advance(1).await;
+        }
+        assert_eq!(runs.take()[..2], [0, 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_reading_keeps_no_other_widget_waiting() {
+        let runs = Runs::default();
+        let counted = count_runs(&runs);
+        let instances = (1..=MAX_CONCURRENT_RUNS as u32 + 1).map(|n| {
+            let mut i = inst(n, false);
+            if n != 3 {
+                i.widget = "w".into();
+            } else {
+                i.widget = "plain".into();
+            }
+            i
+        });
+        let rig = Rig::start_full(
+            HashMap::from([
+                ("w".to_string(), load_entry()),
+                ("plain".to_string(), entry("plain")),
+            ]),
+            data(instances.chain([inst(9, false)]).collect()),
+            Arc::new(counted),
+        );
+        rig.load.slow.store(true, Ordering::SeqCst);
+        advance(5).await;
+        assert_eq!(runs.take(), [0, 0, 1]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -28,7 +28,10 @@ export interface Permissions {
   network: string[];
   /** See what is playing on this PC, and control it after a click. */
   media: boolean;
+  /** See the names and battery levels of connected Bluetooth devices. */
   battery: boolean;
+  /** See how busy this PC is, in totals. */
+  load: boolean;
 }
 
 export interface WidgetView {

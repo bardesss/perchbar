@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 /// Lowest allowed refresh interval in seconds; smaller values are raised.
 pub const MIN_REFRESH_SECS: u32 = 10;
+/// The same for a widget that shows the load of this PC, which is old after a
+/// few seconds. Not when it also contacts websites: those would be asked as
+/// often.
+const MIN_LOAD_REFRESH_SECS: u32 = 2;
 const DEFAULT_REFRESH_SECS: u32 = 60;
 const SUPPORTED_FORMAT_VERSION: u32 = 1;
 /// Largest `widget.json` read.
@@ -67,6 +71,8 @@ pub struct Permissions {
     pub media: bool,
     /// See the names and battery levels of connected Bluetooth devices.
     pub battery: bool,
+    /// See how busy this PC is, in totals.
+    pub load: bool,
 }
 
 /// `Permissions` as read from a `widget.json`.
@@ -79,6 +85,8 @@ struct PermissionsJson {
     media: bool,
     #[serde(default)]
     battery: bool,
+    #[serde(default)]
+    load: bool,
     /// Perchbar 0.4.0 and older knew `files` and `sources`, which never gave
     /// a widget anything. They are ignored, so old files still load.
     #[serde(default, rename = "files")]
@@ -93,6 +101,7 @@ impl From<PermissionsJson> for Permissions {
             network: json.network,
             media: json.media,
             battery: json.battery,
+            load: json.load,
         }
     }
 }
@@ -222,7 +231,12 @@ fn validate(m: &mut Manifest) -> Result<(), ManifestError> {
     if m.name.trim().is_empty() {
         return invalid("name must not be empty");
     }
-    m.refresh = m.refresh.max(MIN_REFRESH_SECS);
+    let least = if m.permissions.load && m.permissions.network.is_empty() {
+        MIN_LOAD_REFRESH_SECS
+    } else {
+        MIN_REFRESH_SECS
+    };
+    m.refresh = m.refresh.max(least);
     for host in &m.permissions.network {
         if !is_bare_hostname(host) {
             return invalid(format!("network entry {host:?} must be a bare hostname"));
@@ -307,7 +321,7 @@ mod tests {
         assert_eq!(m.permissions.network, ["a.com"]);
         assert_eq!(
             serde_json::to_value(&m.permissions).unwrap(),
-            json!({"network": ["a.com"], "media": false, "battery": false})
+            json!({"network": ["a.com"], "media": false, "battery": false, "load": false})
         );
         // Any other unknown field is still an error.
         let mut j = base();
@@ -384,6 +398,35 @@ mod tests {
         assert!(battery(json!({"battery": true})));
         assert!(!battery(json!({"media": true})));
         assert!(load_with(json!({"battery": "yes"})).is_err());
+    }
+
+    #[test]
+    fn load_is_a_permission() {
+        let load_with = |permissions: serde_json::Value| {
+            let mut j = base();
+            j["permissions"] = permissions;
+            load(fixture(j, true).path())
+        };
+        let asks = |p| load_with(p).unwrap().permissions.load;
+        assert!(asks(json!({"load": true})));
+        assert!(!asks(json!({"battery": true})));
+        assert!(load_with(json!({"load": "yes"})).is_err());
+    }
+
+    #[test]
+    fn only_a_widget_with_load_and_no_websites_may_run_every_two_seconds() {
+        let refresh = |secs: u32, permissions: serde_json::Value| {
+            let mut j = base();
+            j["refresh"] = json!(secs);
+            j["permissions"] = permissions;
+            load(fixture(j, true).path()).unwrap().refresh
+        };
+        assert_eq!(refresh(2, json!({"load": true})), 2);
+        assert_eq!(refresh(5, json!({"load": true})), 5);
+        assert_eq!(refresh(0, json!({"load": true})), 2);
+        assert_eq!(refresh(2, json!({"load": true, "network": ["a.com"]})), 10);
+        assert_eq!(refresh(2, json!({"media": true, "battery": true})), 10);
+        assert_eq!(refresh(2, json!({"load": false})), 10);
     }
 
     #[test]

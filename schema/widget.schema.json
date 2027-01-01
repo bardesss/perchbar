@@ -17,7 +17,7 @@
       "type": "integer",
       "minimum": 0,
       "default": 60,
-      "description": "Refresh interval in seconds. Values below 10 are raised to 10."
+      "description": "Refresh interval in seconds. Values below 10 are raised to 10. A widget with the load permission and no websites can go down to 2."
     },
     "settings": {
       "type": "array",
@@ -39,6 +39,11 @@
           "type": "boolean",
           "default": false,
           "description": "See the names and battery levels of connected Bluetooth devices. Needs Perchbar 0.7.0."
+        },
+        "load": {
+          "type": "boolean",
+          "default": false,
+          "description": "See how busy this PC is: the processor, the memory and the network speed, in totals. Needs Perchbar 0.8.0."
         }
       }
     }

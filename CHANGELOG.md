@@ -6,6 +6,8 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Added
 
+- A **PC Load** widget, under **Available widgets**: how busy your processor and memory are and how fast your network is, every 2 seconds. Choose which of the three you see, and Mbps or MB/s. A bar changes color from 90%. It rests while nobody can see it.
+- For people who make widgets: a widget can ask to see how busy the PC is, and then run every 2 seconds. See [The load of the PC](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#the-load-of-the-pc).
 - A **Device Battery** widget, under **Available widgets**: the battery of your connected Bluetooth headset, mouse, keyboard or controller. Show all of them or choose some, side by side or in turn. The color warns at 20%, or at the percentage you set. Only devices that tell Windows their level are in it.
 - For people who make widgets: a widget can ask to see the names and battery levels of connected Bluetooth devices, and there are icons for a headset, mouse, keyboard and controller. See [Bluetooth batteries](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#bluetooth-batteries).
 - **Hide when nothing is playing**, a setting of **Now Playing**: the widget leaves the taskbar when there is no song, and comes back when a player starts. A paused song stays. It is off until you turn it on. The settings window says why the widget is hidden.

@@ -24,12 +24,14 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - A website that a widget contacts sees your IP address, the name and version of Perchbar, and what the widget asks for. A widget can also send what it knows: the settings you gave it, such as an API key for that website, what it remembered earlier, and your PC's time and time zone offset. What the website does with this is up to its own privacy policy.
 - A widget can ask to see what is playing on your PC. Perchbar shows that before you approve it, for a widget you add yourself. Such a widget gets the title, artist, album, player, position and whether a player has a cover, for everything that tells Windows what it plays, such as Spotify and videos in a browser. It can send that to the websites it lists. It does not get the picture of the cover. It can pause, resume and skip, but only when you click one of its buttons.
 - A widget can ask to see the battery of your Bluetooth devices. Perchbar shows that before you approve it, for a widget you add yourself. Such a widget gets the name, the kind (such as a mouse) and the battery level of each connected device, and can send that to the websites it lists. The name of a device can hold your own name. It does not get the address or serial number of a device, or devices that are not connected.
+- A widget can ask to see how busy your PC is. Perchbar shows that before you approve it, for a widget you add yourself. Such a widget gets how busy the processor is, how much memory is in use and how fast data comes in and goes out, all in totals, and can send that to the websites it lists. It does not get which programs or websites use them, or the name or address of your network.
 - **Bitcoin Price** comes with Perchbar and is on from the first start. It asks Coinbase (`api.coinbase.com`) for the price of the coin and currency you picked, about once a minute. To stop this, switch the widget off or remove it in the settings window.
 - **Weather** comes with Perchbar and does nothing until you switch it on and fill in a place. It sends the place you typed to Open-Meteo (`geocoding-api.open-meteo.com`) to find its coordinates, which it remembers. It sends the coordinates, rounded to about a kilometer, to `api.open-meteo.com` about every hour. [Open-Meteo says](https://open-meteo.com/en/terms) its logs can hold IP addresses and coordinates and are deleted after 90 days. To stop this, remove the widget.
 - **World Clock** also comes with Perchbar and contacts no websites.
 - **Rotating Prices** comes with Perchbar and does nothing until you switch it on. About once a minute it asks Coinbase (`api.exchange.coinbase.com`) for the price of each coin in your list, in the currency you picked. If you enter your own API key for [Finnhub](https://finnhub.io), it sends that key and the US stocks in your list to `finnhub.io`. If you enter your own key for [Sparcero](https://sparcero.com), it sends that key and the European stocks in your list to `mapper.sparcero.com`, to look each one up, and to `mifid.sparcero.com` for the prices. With a key, these services can link the requests to your account. To stop this, remove the widget, or only the stocks or the key.
 - **Now Playing** comes with Perchbar and does nothing until you switch it on. It asks Windows what is playing, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
 - **Device Battery** comes with Perchbar and does nothing until you switch it on. It asks Windows for the battery levels of your connected Bluetooth devices, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
+- **PC Load** comes with Perchbar and does nothing until you switch it on. It asks Windows how busy your PC is, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
 
 ### With a proxy
 
@@ -58,13 +60,15 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 - your widgets, their settings and their order, and the settings of Perchbar itself
 - what each widget remembers, such as the last prices
 - when Perchbar last looked for a new version, what it found and the release notes of that version, the version it is installing, when a download last failed, how often automatic downloads of a version failed, why the last installation failed, and when it tried to install a version automatically, in `update.json`
-- what you approved for each widget, in `approvals.json`, for which folder and whether it may see what is playing or the battery of your Bluetooth devices, in `approved-folders.json`, and the location of widget folders you added yourself
+- what you approved for each widget, in `approvals.json`, for which folder and whether it may see what is playing, the battery of your Bluetooth devices or how busy your PC is, in `approved-folders.json`, and the location of widget folders you added yourself
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
 - a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
 
 Perchbar only asks Windows what is playing while a widget that is approved for it is on the taskbar. It keeps titles, artists, albums and covers in memory and writes none of them to its log or files. A widget can write them to its own log or remember them.
 
 In the same way, Perchbar only asks Windows for Bluetooth devices while a widget that is approved for it is on the taskbar. It reads what Windows already knows and does not contact the devices. It keeps their names and levels in memory and writes none of them to its log or files. What you type under **Devices** in the settings of **Device Battery** is stored like any other setting.
+
+Perchbar only asks Windows how busy your PC is when a widget that is approved for it runs, and writes none of it to its log or files.
 
 The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.perchbar.app`.
 

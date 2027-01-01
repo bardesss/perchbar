@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use perchbar::display::{Block, Color, Output};
+use perchbar::load::{Memory, Network, Reading};
 use perchbar::logbook::LogBook;
 use perchbar::manifest::Manifest;
 use perchbar::sandbox::{self, HttpClient, HttpFuture, HttpRequest, Limits, RunContext};
@@ -20,20 +21,24 @@ impl HttpClient for NoHttp {
     }
 }
 
-/// The sandbox has no `load` yet, so the script gets it from a function
-/// around its own.
-fn with_load(reading: &Value) -> String {
-    let own = SCRIPT.replace(
-        "export default async function update",
-        "async function update",
-    );
-    assert_ne!(own, SCRIPT);
-    format!("{own}\nexport default (input) => update({{ ...input, load: {{ now: () => ({reading}) }} }});")
+/// The reading in the JSON that the widget gets.
+fn reading(json: &Value) -> Reading {
+    Reading {
+        cpu: json["cpu"].as_f64(),
+        memory: json["memory"].as_object().map(|m| Memory {
+            used: m["used"].as_f64().unwrap() as u64,
+            total: m["total"].as_f64().unwrap() as u64,
+        }),
+        network: json["network"].as_object().map(|n| Network {
+            down: n["down"].as_f64().unwrap(),
+            up: n["up"].as_f64().unwrap(),
+        }),
+    }
 }
 
-async fn run(reading: Value, settings: Value) -> Output {
+async fn run(load: Value, settings: Value) -> Output {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("widget.js"), with_load(&reading)).unwrap();
+    std::fs::write(dir.path().join("widget.js"), SCRIPT).unwrap();
     let shipped: Value = serde_json::from_str(MANIFEST).unwrap();
     let fields = shipped["settings"].as_array().unwrap();
     let mut all: Map<String, Value> = fields
@@ -56,6 +61,8 @@ async fn run(reading: Value, settings: Value) -> Output {
         redactor: Default::default(),
         action: None,
         media: None,
+        battery: None,
+        load: Some(reading(&load)),
     })
     .await
     .unwrap()
