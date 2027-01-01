@@ -149,7 +149,7 @@ test("with nothing on the taskbar the page says where to start", async () => {
   await screen.findByText("Switch on a widget on the left to put it on your taskbar.");
 });
 
-const nothing = { network: [], media: false, battery: false };
+const nothing = { network: [], media: false, battery: false, load: false };
 
 function withWidgets(ids: string[], update: UpdateView | null = null): StateView {
   const widget: WidgetView = {
@@ -358,7 +358,7 @@ const REPORT: FolderReport = {
   version: "1.0.0",
   author: "Ann",
   description: "",
-  permissions: { network: ["example.com"], media: false, battery: false },
+  permissions: { network: ["example.com"], media: false, battery: false, load: false },
   replaces: null,
   errors: [],
 };
@@ -529,8 +529,8 @@ test("a widget that waits for approval cannot be switched on", async () => {
 
 test("a widget that wants to see what is playing says so before Allow", async () => {
   const start = withWidgets(["a"]);
-  const asked = { network: ["example.com"], media: true, battery: false };
-  Object.assign(start.widgets[0], { blocked: REVIEW, permissions: asked, added: { network: [], media: true, battery: false } });
+  const asked = { network: ["example.com"], media: true, battery: false, load: false };
+  Object.assign(start.widgets[0], { blocked: REVIEW, permissions: asked, added: { network: [], media: true, battery: false, load: false } });
   const { user, saved } = await backend(start);
   await waitFor(() => expect(editor("Clock")).toBeTruthy());
   const review = within(screen.getByRole("region", { name: "Permissions" }));
@@ -829,7 +829,7 @@ test("a folder is installed after approval", async () => {
   await waitFor(() => expect(editor("Mine")).toBeTruthy());
   expect(saved.calls.at(-1)).toEqual([
     "install_local",
-    { path: "C:\\mine", permissions: { network: ["example.com"], media: false, battery: false }, replace: false },
+    { path: "C:\\mine", permissions: { network: ["example.com"], media: false, battery: false, load: false }, replace: false },
   ]);
   expect(screen.queryByRole("dialog")).toBeNull();
 });

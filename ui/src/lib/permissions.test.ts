@@ -4,7 +4,9 @@ import { permissionLines, replaceNotice, reviewIntro } from "./permissions";
 const MEDIA = "This widget can see what is playing on this PC, and control it when you click its buttons.";
 const SENDS = "It could send what you play to these websites.";
 const BATTERY = "This widget can see the names and battery levels of your connected Bluetooth devices.";
-const asks = (network: string[], media = false, battery = false) => ({ network, media, battery });
+const LOAD =
+  "This widget can see how busy this PC is: processor, memory and network speed. It cannot see which programs or websites.";
+const asks = (network: string[], media = false, battery = false, load = false) => ({ network, media, battery, load });
 
 test("empty permissions say so", () =>
   expect(permissionLines(asks([]))).toEqual([{ lead: "No network, file or data access", items: [] }]));
@@ -60,6 +62,14 @@ test("the battery of devices and websites together get a warning", () => {
   expect(permissionLines(asks(["a.com"]), all)).toEqual([
     { lead: "This widget will contact:", items: ["a.com"] },
     { lead: `${sends} these websites.`, items: [] },
+  ]);
+});
+
+test("how busy the PC is has its own line", () => {
+  expect(permissionLines(asks([], false, false, true))).toEqual([{ lead: LOAD, items: [] }]);
+  expect(permissionLines(asks([], false, false, true), asks(["a.com"], false, true, true))).toEqual([
+    { lead: LOAD, items: [] },
+    { lead: "It could send the names and battery levels of your devices and how busy this PC is to:", items: ["a.com"] },
   ]);
 });
 

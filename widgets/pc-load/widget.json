@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "pc-load",
+  "name": "PC Load",
+  "description": "How busy this PC is: processor, memory and network speed.",
+  "author": "Perchbar",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 2,
+  "settings": [
+    {
+      "key": "processor",
+      "label": "Show processor",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "memory",
+      "label": "Show memory",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "network",
+      "label": "Show network speed",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "unit",
+      "label": "Network unit",
+      "kind": "select",
+      "options": ["Mbps", "MB/s"],
+      "default": "Mbps"
+    }
+  ],
+  "permissions": {
+    "load": true
+  }
+}

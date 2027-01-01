@@ -16,6 +16,8 @@
   const hostMediaSend = g.__host_media_send;
   // Only there when the widget may see the battery of devices.
   const hostBatteryDevices = g.__host_battery_devices;
+  // Only there when the widget may see how busy the PC is.
+  const hostLoadNow = g.__host_load_now;
   for (const name of [
     "__host_fetch",
     "__host_storage_get",
@@ -25,6 +27,7 @@
     "__host_media_sessions",
     "__host_media_send",
     "__host_battery_devices",
+    "__host_load_now",
   ]) {
     delete g[name];
   }
@@ -122,6 +125,8 @@
   const battery =
     hostBatteryDevices && Object.freeze({ devices: () => JSON.parse(hostBatteryDevices()) });
 
+  const load = hostLoadNow && Object.freeze({ now: () => JSON.parse(hostLoadNow()) });
+
   return async (update, settingsJson, action) => {
     if (typeof update !== "function") {
       throw new TypeError("widget.js must have a default export that is a function");
@@ -130,6 +135,7 @@
     const input = { settings, storage, log, time, action: action ?? null };
     if (media) input.media = media;
     if (battery) input.battery = battery;
+    if (load) input.load = load;
     const result = await update(input);
     return JSON.stringify(result);
   };

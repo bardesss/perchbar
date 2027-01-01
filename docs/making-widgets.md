@@ -113,9 +113,9 @@ Both files are also in [`docs/examples/outside-temperature`](examples/outside-te
 | `description` | no | One line about the widget. |
 | `author` | no | Your name. |
 | `version` | no | The version of your widget, as text. Without it: `"0.0.0"`. |
-| `refresh` | no | Seconds between two runs, a whole number. Without it: 60. Lower than 10 becomes 10. |
+| `refresh` | no | Seconds between two runs, a whole number. Without it: 60. Lower than 10 becomes 10. A widget that shows [the load of the PC](#the-load-of-the-pc) can go down to 2. |
 | `settings` | no | What people can fill in. See [Settings](#settings). |
-| `permissions` | no | The websites the widget may reach, and whether it may see what is playing. See [Websites and approval](#websites-and-approval) and [What is playing](#what-is-playing). |
+| `permissions` | no | The websites the widget may reach, and whether it may see what is playing, the battery of Bluetooth devices or how busy the PC is. See [Websites and approval](#websites-and-approval), [What is playing](#what-is-playing), [Bluetooth batteries](#bluetooth-batteries) and [The load of the PC](#the-load-of-the-pc). |
 | `$schema` | no | Lets editors such as VS Code check the file while you type. Copy the line from the example. |
 
 Any other field is an error, so a typing mistake shows up right away. The full description is in [`widget.schema.json`](../schema/widget.schema.json).
@@ -302,7 +302,9 @@ const data = await res.json();
 
 **`battery`** tells the battery levels of connected Bluetooth devices. It only exists with the permission for it. See [Bluetooth batteries](#bluetooth-batteries).
 
-`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time`, `action`, `media` and `battery` come in through `update({ ... })`.
+**`load`** tells how busy this PC is. It only exists with the permission for it. See [The load of the PC](#the-load-of-the-pc).
+
+`fetch`, `format` and `console` always exist. `settings`, `storage`, `log`, `time`, `action`, `media`, `battery` and `load` come in through `update({ ... })`.
 
 ## Websites and approval
 
@@ -450,6 +452,51 @@ export default async function update({ battery }) {
 The widget **Device Battery** that comes with Perchbar is a complete example, with settings: [`widgets/device-battery`](../widgets/device-battery).
 
 The name of a device often holds the name of a person. Perchbar never writes it to its log file, and keeps the message of a failed run out of that file, as with [what is playing](#what-is-playing). What you give to `log`, `storage` or `fetch` does leave the widget, so leave names out there.
+
+## The load of the PC
+
+A widget can show how busy the PC is: the processor, the memory and the network speed. This needs Perchbar 0.7.0 or newer. It starts with a permission in `widget.json`:
+
+```json
+{
+  "id": "my-load",
+  "name": "My Load",
+  "formatVersion": 1,
+  "refresh": 2,
+  "permissions": { "load": true }
+}
+```
+
+When someone installs the widget, Perchbar says: "This widget can see how busy this PC is: processor, memory and network speed. It cannot see which programs or websites." If you add the permission later, the widget stops after **Reload** until they choose **Allow**.
+
+`load.now()` gives the figures of the moment the run started. It stays the same during a run:
+
+| Field | What it is |
+|---|---|
+| `cpu` | How busy all processors together were since the reading before, from 0 to 1 |
+| `memory` | `{ used, total }`, in bytes |
+| `network` | `{ down, up }`, in bytes per second over the same time. It is the sum of all Wi-Fi and cable connections, so copying a file to another PC at home counts too. |
+
+Each of them is `null` when Windows does not tell it. `network` is also `null` without a connection.
+
+With this permission `refresh` can go down to 2. If the widget also contacts websites it stays at 10 or more, because they would be asked as often. A widget with this permission does not run while its group shows another widget, while it is behind "+N", and while the taskbar is hidden, the PC is locked or the screen is off. After that it runs again at once. A full-screen app in front of the taskbar does not stop it, and neither does [`hide`](#nothing-to-show) while the taskbar is there. Its first run always comes, and **Refresh now** and a click on a button always work.
+
+```js
+export default async function update({ load }) {
+  const { cpu, memory } = load.now();
+  if (cpu === null || memory === null) return { blocks: [{ type: "text", value: "–" }] };
+
+  return {
+    blocks: [
+      { type: "text", value: format.percent(cpu), width: 32, color: cpu >= 0.9 ? "warn" : "default" },
+      { type: "bar", value: cpu },
+    ],
+    tooltip: `Memory: ${format.percent(memory.used / memory.total)} in use`,
+  };
+}
+```
+
+Give a text that changes this often a fixed `width`, so the widget does not move the ones next to it. When the widget fails, the log file of Perchbar only says what kind of error it was, as with [what is playing](#what-is-playing). The widget **PC Load** that comes with Perchbar is a complete example, with settings: [`widgets/pc-load`](../widgets/pc-load).
 
 ## Limits
 

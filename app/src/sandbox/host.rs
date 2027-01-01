@@ -986,6 +986,7 @@ mod tests {
             action: None,
             media: None,
             battery: None,
+            load: None,
         });
         output.await.unwrap().frames.remove(0).blocks
     }

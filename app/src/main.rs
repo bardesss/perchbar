@@ -238,7 +238,11 @@ fn main() {
             sched.battery_changed();
         }
     });
-    let sources = Sources { media, battery };
+    let sources = Sources {
+        media,
+        battery,
+        load: perchbar::load::of_windows(),
+    };
     // The scheduler spawns onto the runtime it starts in, and its runner needs
     // a multi-thread runtime; Tauri's global runtime is one.
     let sched = tauri::async_runtime::block_on(async move {

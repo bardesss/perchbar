@@ -2,7 +2,8 @@
 //! `approved-folders.json`) and the folders of local widgets (`local.json`).
 //!
 //! An approval is for one folder. Which one, and whether that widget may see
-//! what is playing or the battery of devices, is in a file of its own: Perchbar 0.5.0 and older set the
+//! what is playing, the battery of devices or how busy the PC is, is in a file
+//! of its own: Perchbar 0.5.0 and older set the
 //! whole `approvals.json` aside when there is a field in it that they do not
 //! know.
 //!
@@ -39,6 +40,7 @@ pub fn is_within(asked: &Permissions, approved: &Permissions) -> bool {
     asked.network.iter().all(|h| host_in(h, &approved.network))
         && (approved.media || !asked.media)
         && (approved.battery || !asked.battery)
+        && (approved.load || !asked.load)
 }
 
 /// What `asked` has that `approved` does not.
@@ -52,6 +54,7 @@ pub fn added(asked: &Permissions, approved: &Permissions) -> Permissions {
             .collect(),
         media: asked.media && !approved.media,
         battery: asked.battery && !approved.battery,
+        load: asked.load && !approved.load,
     }
 }
 
@@ -106,6 +109,10 @@ struct Given {
     /// review; the one of Perchbar gets it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     battery: bool,
+    /// Whether it may see how busy the PC is. Perchbar 0.6.0 drops this
+    /// too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    load: bool,
 }
 
 /// The approved permissions per widget id.
@@ -268,6 +275,7 @@ impl Approvals {
                 network,
                 media: given.media,
                 battery: given.battery,
+                load: given.load,
             }),
         }
     }
@@ -300,6 +308,7 @@ impl Approvals {
                 folder: dir.map(|d| self.named(d)),
                 media: false,
                 battery: false,
+                load: false,
             };
             self.given.insert(id.clone(), given);
         }
@@ -317,6 +326,7 @@ impl Approvals {
             folder: Some(self.named(dir)),
             media: permissions.media,
             battery: permissions.battery,
+            load: permissions.load,
         };
         self.given.insert(id.to_string(), given);
     }
@@ -419,6 +429,7 @@ mod tests {
     fn with_battery(network: &[&str]) -> Permissions {
         Permissions {
             battery: true,
+            load: false,
             ..perms(network)
         }
     }
@@ -491,6 +502,47 @@ mod tests {
         std::fs::write(dir.path().join(APPROVED_FOLDERS_FILE), old).unwrap();
         let back = Approvals::load(dir.path());
         assert_eq!(back.get("x", Path::new("x")), Some(perms(&["a.com"])));
+    }
+
+    fn with_load(network: &[&str]) -> Permissions {
+        Permissions {
+            load: true,
+            ..perms(network)
+        }
+    }
+
+    #[test]
+    fn load_counts_in_a_review() {
+        let (asks, not, battery) = (with_load(&[]), perms(&[]), with_battery(&[]));
+        assert!(!is_within(&asks, &not));
+        assert!(!is_within(&asks, &battery));
+        assert!(is_within(&not, &asks));
+        assert!(is_within(&asks, &asks));
+        assert!(added(&asks, &battery).load);
+        assert!(!added(&asks, &asks).load);
+        assert!(!added(&not, &not).load);
+    }
+
+    #[test]
+    fn load_is_kept_next_to_battery() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = Approvals::load(dir.path());
+        let mut a = prev.clone();
+        a.set("x", Path::new("x"), with_load(&["a.com"]));
+        a.set("y", Path::new("y"), with_battery(&[]));
+        a.save(dir.path(), &prev).unwrap();
+        assert!(!text(&dir, APPROVALS_FILE).contains("load"));
+        let given: serde_json::Value =
+            serde_json::from_str(&text(&dir, APPROVED_FOLDERS_FILE)).unwrap();
+        let want = serde_json::json!({
+            "x": {"folder": "x", "media": false, "load": true},
+            "y": {"folder": "y", "media": false, "battery": true},
+        });
+        assert_eq!(given, want);
+        let back = Approvals::load(dir.path());
+        assert_eq!(back.get("x", Path::new("x")), Some(with_load(&["a.com"])));
+        assert_eq!(back.get("y", Path::new("y")), Some(with_battery(&[])));
+        assert_eq!(back.get("x", Path::new("other")), None);
     }
 
     #[test]

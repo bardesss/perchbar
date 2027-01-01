@@ -4,6 +4,7 @@
 mod battery;
 mod heap;
 mod host;
+mod load;
 mod media;
 pub(crate) use host::describe;
 pub use host::ReqwestClient;
@@ -25,6 +26,7 @@ use serde_json::{Map, Value};
 
 use crate::battery::Device;
 use crate::display::Output;
+use crate::load::Reading;
 use crate::logbook::LogBook;
 use crate::manifest::{Manifest, Permissions};
 use crate::media::{Media, Session};
@@ -107,6 +109,9 @@ pub struct RunContext {
     /// The devices when the run started. `None` without the approved
     /// permission.
     pub battery: Option<Vec<Device>>,
+    /// How busy the PC was when the run started. `None` without the approved
+    /// permission.
+    pub load: Option<Reading>,
 }
 
 /// What one run knows about what is playing.
@@ -305,6 +310,7 @@ async fn execute(
     let action = ctx.action.clone();
     let media = ctx.media.clone();
     let battery = ctx.battery.clone();
+    let load = ctx.load;
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
     let job_refused = refused.clone();
@@ -312,8 +318,8 @@ async fn execute(
     let outcome = js
         .async_with(async move |ctx| {
             let result: rquickjs::Result<Option<String>> = async {
-                // An address can hold a title or the name of a device.
-                let may_log = media.is_none() && battery.is_none();
+                // An address can hold a title, the name of a device or a figure.
+                let may_log = media.is_none() && battery.is_none() && load.is_none();
                 install_fetch(
                     &ctx,
                     http,
@@ -329,6 +335,9 @@ async fn execute(
                 }
                 if let Some(devices) = battery {
                     battery::install(&ctx, &devices)?;
+                }
+                if let Some(reading) = load {
+                    load::install(&ctx, reading)?;
                 }
                 let invoke: Function = ctx.eval(PRELUDE)?;
                 let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
@@ -642,6 +651,7 @@ mod tests {
                 action: None,
                 media: None,
                 battery: None,
+                load: None,
             }
         }
 

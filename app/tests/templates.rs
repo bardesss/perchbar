@@ -116,6 +116,7 @@ impl Installed {
             action: action.map(String::from),
             media,
             battery: None,
+            load: None,
         })
         .await
     }
@@ -1398,7 +1399,8 @@ fn bundled_templates_pass_manifest_validation() {
             "current-weather",
             "rotating-prices",
             "now-playing",
-            "device-battery"
+            "device-battery",
+            "pc-load"
         ]
     );
     for id in ids {
@@ -1446,6 +1448,7 @@ async fn batteries(overrides: Value, devices: Vec<Device>) -> Output {
         action: None,
         media: None,
         battery: Some(devices),
+        load: None,
     })
     .await
     .unwrap();

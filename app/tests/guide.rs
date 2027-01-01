@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 
 use perchbar::battery::{Device, Kind};
 use perchbar::display::{self, Block, Output};
+use perchbar::load::{Memory, Reading};
 use perchbar::logbook::LogBook;
 use perchbar::manifest;
 use perchbar::media::{Command, Done, Media, Session, Status};
@@ -119,6 +120,7 @@ fn context(
         action: action.map(String::from),
         media,
         battery: None,
+        load: None,
     }
 }
 
@@ -453,4 +455,55 @@ async fn the_battery_example_runs() {
         out.frames[0].tooltip.as_deref(),
         Some("Buds: 80%\nMouse: 15%")
     );
+}
+
+#[test]
+fn the_guide_names_everything_load_has() {
+    let guide = read("docs/making-widgets.md");
+    for text in [
+        "\"load\": true",
+        "`load.now()`",
+        "| `cpu` |",
+        "| `memory` | `{ used, total }`",
+        "| `network` | `{ down, up }`",
+        "can go down to 2",
+    ] {
+        assert!(guide.contains(text), "{text} is missing");
+    }
+    let asks = "This widget can see how busy this PC is: processor, memory and network speed. \
+                It cannot see which programs or websites.";
+    assert!(guide.contains(asks));
+    assert!(read("ui/src/lib/permissions.ts").contains(asks));
+}
+
+#[tokio::test]
+async fn the_load_example_runs() {
+    let manifest = code_blocks("json")
+        .into_iter()
+        .find(|c| c.contains("\"load\": true") && c.contains("\"id\""))
+        .expect("a widget.json with load");
+    let code = code_blocks("js")
+        .into_iter()
+        .find(|c| c.contains("load.now()"))
+        .expect("an example with load");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("widget.json"), manifest).unwrap();
+    std::fs::write(dir.path().join("widget.js"), code).unwrap();
+    assert_eq!(manifest::load(dir.path()).unwrap().refresh, 2);
+    let data = tempfile::tempdir().unwrap();
+    let show = async |reading: Reading| {
+        let ctx = context(dir.path(), FakeHttp::new(200, ""), data.path(), None, None);
+        let load = Some(reading);
+        sandbox::run(RunContext { load, ..ctx }).await.unwrap()
+    };
+
+    assert_eq!(texts(&show(Reading::default()).await), ["–"]);
+    let out = show(Reading {
+        cpu: Some(0.24),
+        memory: Some(Memory { used: 1, total: 4 }),
+        network: None,
+    })
+    .await;
+    assert_eq!(texts(&out), ["24%"]);
+    assert_eq!(out.frames[0].tooltip.as_deref(), Some("Memory: 25% in use"));
 }
