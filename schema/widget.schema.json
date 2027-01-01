@@ -34,6 +34,11 @@
           "type": "boolean",
           "default": false,
           "description": "See what is playing on this PC, and control it after a click on a button. Needs Perchbar 0.6.0."
+        },
+        "battery": {
+          "type": "boolean",
+          "default": false,
+          "description": "See the names and battery levels of connected Bluetooth devices. Needs Perchbar 0.7.0."
         }
       }
     }

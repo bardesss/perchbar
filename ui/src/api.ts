@@ -28,6 +28,7 @@ export interface Permissions {
   network: string[];
   /** See what is playing on this PC, and control it after a click. */
   media: boolean;
+  battery: boolean;
 }
 
 export interface WidgetView {

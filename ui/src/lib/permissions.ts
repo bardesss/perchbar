@@ -9,25 +9,27 @@ export interface PermissionLine {
 }
 
 const MEDIA = "This widget can see what is playing on this PC, and control it when you click its buttons.";
+const BATTERY = "This widget can see the names and battery levels of your connected Bluetooth devices.";
 
 /**
  * What `added` lets a widget do, or one line saying there is no access.
  * `all` is everything the widget asks for, also what was approved before: a
- * website and what is playing are a risk together, whichever came first.
+ * website and something private are a risk together, whichever came first.
  */
 export function permissionLines(added: Permissions, all: Permissions = added): PermissionLine[] {
   const lines: PermissionLine[] = [];
   if (added.network.length > 0) lines.push({ lead: "This widget will contact:", items: added.network });
   if (added.media) lines.push({ lead: MEDIA, items: [] });
+  if (added.battery) lines.push({ lead: BATTERY, items: [] });
   if (lines.length === 0) return [{ lead: "No network, file or data access", items: [] }];
-  if (all.media && all.network.length > 0) {
+  const seen: string[] = [];
+  if (all.media) seen.push("what you play");
+  if (all.battery) seen.push("the names and battery levels of your devices");
+  if (seen.length > 0 && all.network.length > 0) {
+    const sends = `It could send ${seen.join(" and ")} to`;
     // Websites from an earlier review are not in the lines above.
-    const unseen = added.media && added.network.length < all.network.length;
-    lines.push(
-      unseen
-        ? { lead: "It could send what you play to:", items: all.network }
-        : { lead: "It could send what you play to these websites.", items: [] },
-    );
+    const unseen = (added.media || added.battery) && added.network.length < all.network.length;
+    lines.push(unseen ? { lead: `${sends}:`, items: all.network } : { lead: `${sends} these websites.`, items: [] });
   }
   return lines;
 }

@@ -2,7 +2,7 @@
 //! `approved-folders.json`) and the folders of local widgets (`local.json`).
 //!
 //! An approval is for one folder. Which one, and whether that widget may see
-//! what is playing, is in a file of its own: Perchbar 0.5.0 and older set the
+//! what is playing or the battery of devices, is in a file of its own: Perchbar 0.5.0 and older set the
 //! whole `approvals.json` aside when there is a field in it that they do not
 //! know.
 //!
@@ -36,7 +36,9 @@ fn host_in(host: &str, list: &[String]) -> bool {
 /// Whether everything in `asked` is in `approved`. Hosts are compared ASCII
 /// case-insensitively.
 pub fn is_within(asked: &Permissions, approved: &Permissions) -> bool {
-    asked.network.iter().all(|h| host_in(h, &approved.network)) && (approved.media || !asked.media)
+    asked.network.iter().all(|h| host_in(h, &approved.network))
+        && (approved.media || !asked.media)
+        && (approved.battery || !asked.battery)
 }
 
 /// What `asked` has that `approved` does not.
@@ -49,6 +51,7 @@ pub fn added(asked: &Permissions, approved: &Permissions) -> Permissions {
             .cloned()
             .collect(),
         media: asked.media && !approved.media,
+        battery: asked.battery && !approved.battery,
     }
 }
 
@@ -98,6 +101,11 @@ struct Given {
     /// Whether that widget may see what is playing.
     #[serde(default)]
     media: bool,
+    /// Whether it may see the battery of Bluetooth devices. Perchbar 0.6.0
+    /// drops this when it saves the file. Someone's own widget then waits for
+    /// review; the one of Perchbar gets it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    battery: bool,
 }
 
 /// The approved permissions per widget id.
@@ -254,11 +262,12 @@ impl Approvals {
             None if self.folders_lost => None,
             None => Some(Permissions {
                 network,
-                media: false,
+                ..Permissions::default()
             }),
             Some(given) => self.is_given_to(given, dir).then_some(Permissions {
                 network,
                 media: given.media,
+                battery: given.battery,
             }),
         }
     }
@@ -290,6 +299,7 @@ impl Approvals {
             let given = Given {
                 folder: dir.map(|d| self.named(d)),
                 media: false,
+                battery: false,
             };
             self.given.insert(id.clone(), given);
         }
@@ -306,6 +316,7 @@ impl Approvals {
         let given = Given {
             folder: Some(self.named(dir)),
             media: permissions.media,
+            battery: permissions.battery,
         };
         self.given.insert(id.to_string(), given);
     }
@@ -401,7 +412,14 @@ mod tests {
     fn perms(network: &[&str]) -> Permissions {
         Permissions {
             network: network.iter().map(|x| x.to_string()).collect(),
-            media: false,
+            ..Permissions::default()
+        }
+    }
+
+    fn with_battery(network: &[&str]) -> Permissions {
+        Permissions {
+            battery: true,
+            ..perms(network)
         }
     }
 
@@ -431,6 +449,48 @@ mod tests {
         assert!(!is_within(&perms(&["c.com"]), &ab));
         assert!(is_within(&perms(&["A.COM"]), &ab));
         assert!(is_within(&Permissions::default(), &Permissions::default()));
+    }
+
+    #[test]
+    fn battery_counts_in_a_review() {
+        let (asks, not, media) = (with_battery(&[]), perms(&[]), with_media(&[]));
+        assert!(!is_within(&asks, &not));
+        assert!(!is_within(&asks, &media));
+        assert!(is_within(&not, &asks));
+        assert!(is_within(&asks, &asks));
+        assert!(added(&asks, &media).battery);
+        assert!(!added(&asks, &asks).battery);
+        assert!(!added(&not, &not).battery);
+    }
+
+    #[test]
+    fn battery_is_kept_next_to_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = Approvals::load(dir.path());
+        let mut a = prev.clone();
+        a.set("x", Path::new("x"), with_battery(&["a.com"]));
+        a.set("y", Path::new("y"), with_media(&[]));
+        a.save(dir.path(), &prev).unwrap();
+        // Perchbar 0.5.0 sets this file aside when it knows a field not.
+        assert!(!text(&dir, APPROVALS_FILE).contains("battery"));
+        let given: serde_json::Value =
+            serde_json::from_str(&text(&dir, APPROVED_FOLDERS_FILE)).unwrap();
+        let want = serde_json::json!({
+            "x": {"folder": "x", "media": false, "battery": true},
+            "y": {"folder": "y", "media": true},
+        });
+        assert_eq!(given, want);
+        let back = Approvals::load(dir.path());
+        assert_eq!(
+            back.get("x", Path::new("x")),
+            Some(with_battery(&["a.com"]))
+        );
+        assert_eq!(back.get("x", Path::new("other")), None);
+        // As 0.6.0 writes it back.
+        let old = r#"{"x": {"folder": "x", "media": false}}"#;
+        std::fs::write(dir.path().join(APPROVED_FOLDERS_FILE), old).unwrap();
+        let back = Approvals::load(dir.path());
+        assert_eq!(back.get("x", Path::new("x")), Some(perms(&["a.com"])));
     }
 
     #[test]

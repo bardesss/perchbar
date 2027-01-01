@@ -985,6 +985,7 @@ mod tests {
             redactor: Default::default(),
             action: None,
             media: None,
+            battery: None,
         });
         output.await.unwrap().frames.remove(0).blocks
     }

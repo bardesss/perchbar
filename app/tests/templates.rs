@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
+use perchbar::battery::{Device, Kind};
 use perchbar::display::{Block, Color, Output};
 use perchbar::logbook::LogBook;
 use perchbar::manifest::{self, Manifest};
@@ -114,6 +115,7 @@ impl Installed {
             redactor: Default::default(),
             action: action.map(String::from),
             media,
+            battery: None,
         })
         .await
     }
@@ -1395,7 +1397,8 @@ fn bundled_templates_pass_manifest_validation() {
             "world-clock",
             "current-weather",
             "rotating-prices",
-            "now-playing"
+            "now-playing",
+            "device-battery"
         ]
     );
     for id in ids {
@@ -1409,4 +1412,155 @@ fn bundled_templates_pass_manifest_validation() {
             "{id}/README.md has {readme} lines"
         );
     }
+}
+
+fn device(name: &str, kind: Kind, level: u8) -> Device {
+    Device {
+        name: name.into(),
+        kind,
+        level,
+    }
+}
+
+fn three() -> Vec<Device> {
+    vec![
+        device("Ann's Buds", Kind::Headset, 80),
+        device("Desk Keys", Kind::Keyboard, 21),
+        device("Travel Mouse", Kind::Mouse, 20),
+    ]
+}
+
+async fn batteries(overrides: Value, devices: Vec<Device>) -> Output {
+    let w = Installed::new();
+    let out = sandbox::run(RunContext {
+        manifest: Arc::new(w.manifest("device-battery")),
+        widget_dir: w.widget_dir("device-battery"),
+        instance_id: "inst-00000001".into(),
+        settings: w.settings("device-battery", overrides),
+        http: FakeHttp::with(&[]),
+        storage_path: w.dir.path().join("storage").join("inst-00000001.json"),
+        limits: Limits::default(),
+        permissions: w.manifest("device-battery").permissions,
+        logbook: w.logbook.clone(),
+        redactor: Default::default(),
+        action: None,
+        media: None,
+        battery: Some(devices),
+    })
+    .await
+    .unwrap();
+    // A name must not stay behind anywhere.
+    assert!(!w.dir.path().join("storage").exists());
+    assert!(w.logbook.lines("inst-00000001").is_empty());
+    out
+}
+
+/// Each frame as text: `headset 80%`, with a `!` when it warns.
+fn levels(out: &Output) -> Vec<String> {
+    let block = |b: &Block| match b {
+        Block::Icon {
+            name: Some(name), ..
+        } => name.clone(),
+        Block::Text { value, color, .. } => match color {
+            Color::Warn => format!("{value}!"),
+            _ => value.clone(),
+        },
+        other => panic!("unexpected {other:?}"),
+    };
+    let frame = |f: &perchbar::display::Frame| {
+        let blocks: Vec<String> = f.blocks.iter().map(block).collect();
+        blocks.join(" ")
+    };
+    out.frames.iter().map(frame).collect()
+}
+
+#[tokio::test]
+async fn device_battery_shows_all_side_by_side() {
+    let out = batteries(json!({}), three()).await;
+    assert_eq!(levels(&out), ["headset 80% keyboard 21% mouse 20%!"]);
+    assert_eq!(
+        tooltip(&out, 0),
+        "Ann's Buds: 80%\nDesk Keys: 21%\nTravel Mouse: 20%"
+    );
+    let one = batteries(json!({}), vec![device("Pad", Kind::Controller, 0)]).await;
+    assert_eq!(levels(&one), ["controller 0%!"]);
+    let one = batteries(json!({}), vec![device("Phone", Kind::Other, 100)]).await;
+    assert_eq!(levels(&one), ["battery 100%"]);
+}
+
+#[tokio::test]
+async fn device_battery_in_turn_and_with_names() {
+    let out = batteries(json!({"show": "In turn", "names": true}), three()).await;
+    assert_eq!(
+        levels(&out),
+        [
+            "headset Ann's Buds 80%",
+            "keyboard Desk Keys 21%",
+            "mouse Travel Mouse 20%!"
+        ]
+    );
+    let long = vec![device(&"\u{1F3A7}".repeat(40), Kind::Headset, 50)];
+    let out = batteries(json!({"names": true}), long).await;
+    let want = format!("headset {}… 50%", "\u{1F3A7}".repeat(19));
+    assert_eq!(levels(&out), [want]);
+}
+
+#[tokio::test]
+async fn device_battery_puts_the_fifth_in_the_next_turn() {
+    let many = |n: usize| (0..n).map(|i| device(&format!("D{i:02}"), Kind::Mouse, 50));
+    let out = batteries(json!({}), many(5).collect()).await;
+    assert_eq!(
+        levels(&out),
+        ["mouse 50% mouse 50% mouse 50% mouse 50%", "mouse 50%"]
+    );
+    let out = batteries(json!({"show": "In turn"}), many(40).collect()).await;
+    assert_eq!(out.frames.len(), 16);
+}
+
+#[tokio::test]
+async fn device_battery_shows_the_chosen_devices_in_that_order() {
+    let chosen = |rows: Value| batteries(json!({ "devices": rows }), three());
+    let out = chosen(json!([" mouse ", "", "ANN"])).await;
+    assert_eq!(levels(&out), ["mouse 20%! headset 80%"]);
+    let out = chosen(json!(["desk", "keys"])).await;
+    assert_eq!(levels(&out), ["keyboard 21%"], "there once");
+    assert_eq!(levels(&chosen(json!(["", " "])).await).len(), 1);
+    let out = chosen(json!(["printer"])).await;
+    assert_eq!(tooltip(&out, 0), "None of the chosen devices is connected");
+}
+
+#[tokio::test]
+async fn device_battery_shows_both_with_the_same_name() {
+    let pods = vec![
+        device("Pods", Kind::Headset, 30),
+        device("Pods", Kind::Headset, 90),
+    ];
+    for settings in [json!({}), json!({"devices": ["pods"]})] {
+        let out = batteries(settings, pods.clone()).await;
+        assert_eq!(levels(&out), ["headset 30% headset 90%"]);
+    }
+}
+
+#[tokio::test]
+async fn device_battery_warns_at_the_chosen_percentage() {
+    let at = |low: Value| batteries(json!({ "low": low }), three());
+    assert_eq!(
+        levels(&at(json!(21)).await),
+        ["headset 80% keyboard 21%! mouse 20%!"]
+    );
+    let flat = vec![device("M", Kind::Mouse, 1)];
+    let out = batteries(json!({"low": 0}), flat).await;
+    assert_eq!(levels(&out), ["mouse 1%"]);
+}
+
+#[tokio::test]
+async fn device_battery_hides_only_when_asked_and_nothing_is_connected() {
+    let none = "No Bluetooth device with a battery level is connected";
+    let out = batteries(json!({}), Vec::new()).await;
+    assert_eq!(levels(&out), ["battery"]);
+    assert_eq!(tooltip(&out, 0), none);
+    let hide = json!({"hide": true});
+    let out = batteries(hide.clone(), Vec::new()).await;
+    assert_eq!(out.hide.as_deref(), Some(none));
+    assert_eq!(batteries(hide, three()).await.hide, None);
 }

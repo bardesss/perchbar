@@ -14,6 +14,8 @@
   // Only there when the widget may see what is playing.
   const hostMediaSessions = g.__host_media_sessions;
   const hostMediaSend = g.__host_media_send;
+  // Only there when the widget may see the battery of devices.
+  const hostBatteryDevices = g.__host_battery_devices;
   for (const name of [
     "__host_fetch",
     "__host_storage_get",
@@ -22,6 +24,7 @@
     "__host_time_now",
     "__host_media_sessions",
     "__host_media_send",
+    "__host_battery_devices",
   ]) {
     delete g[name];
   }
@@ -116,6 +119,9 @@
       previous: control("previous"),
     });
 
+  const battery =
+    hostBatteryDevices && Object.freeze({ devices: () => JSON.parse(hostBatteryDevices()) });
+
   return async (update, settingsJson, action) => {
     if (typeof update !== "function") {
       throw new TypeError("widget.js must have a default export that is a function");
@@ -123,6 +129,7 @@
     const settings = JSON.parse(settingsJson);
     const input = { settings, storage, log, time, action: action ?? null };
     if (media) input.media = media;
+    if (battery) input.battery = battery;
     const result = await update(input);
     return JSON.stringify(result);
   };

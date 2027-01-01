@@ -6,6 +6,8 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Added
 
+- A **Device Battery** widget, under **Available widgets**: the battery of your connected Bluetooth headset, mouse, keyboard or controller. Show all of them or choose some, side by side or in turn. The color warns at 20%, or at the percentage you set. Only devices that tell Windows their level are in it.
+- For people who make widgets: a widget can ask to see the names and battery levels of connected Bluetooth devices, and there are icons for a headset, mouse, keyboard and controller. See [Bluetooth batteries](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#bluetooth-batteries).
 - **Hide when nothing is playing**, a setting of **Now Playing**: the widget leaves the taskbar when there is no song, and comes back when a player starts. A paused song stays. It is off until you turn it on. The settings window says why the widget is hidden.
 - **Show dots under rotating widgets**, a switch in the settings of Perchbar itself: turn it off to hide the small dots under every widget and group that takes turns. Rotating, scrolling and clicking work the same without them. The dots stay until you turn them off.
 - For people who make widgets: a widget that has nothing to show can leave the taskbar for a while. See [Nothing to show](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#nothing-to-show).

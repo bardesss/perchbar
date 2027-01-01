@@ -15,7 +15,7 @@ use perchbar::link::View;
 use perchbar::media::WindowsMedia;
 use perchbar::prefs::{self, Autostart, NoAutostart, Registration, RegistryAutostart};
 use perchbar::sandbox::ReqwestClient;
-use perchbar::scheduler::{Scheduler, SchedulerHandle};
+use perchbar::scheduler::{Scheduler, SchedulerHandle, Sources};
 use perchbar::settings_window::{self, ExitDecision, StateBridge};
 use perchbar::startup_task::StoreAutostart;
 use perchbar::strip::{self, StripEvent};
@@ -224,15 +224,21 @@ fn main() {
     // The same store, shared with the settings commands.
     let sched_secrets = secret_store.clone();
     let covers = strip::covers();
-    // The scheduler and the media thread need each other. A change before the
+    // The scheduler and the threads of its sources need each other. A change before the
     // scheduler is there needs nothing: its first runs read the list.
     let to_run: Arc<OnceLock<SchedulerHandle>> = Arc::default();
-    let runs = to_run.clone();
+    let (runs, battery_runs) = (to_run.clone(), to_run.clone());
     let media = WindowsMedia::start(covers.clone(), move || {
         if let Some(sched) = runs.get() {
             sched.media_changed();
         }
     });
+    let battery = perchbar::battery::start(move || {
+        if let Some(sched) = battery_runs.get() {
+            sched.battery_changed();
+        }
+    });
+    let sources = Sources { media, battery };
     // The scheduler spawns onto the runtime it starts in, and its runner needs
     // a multi-thread runtime; Tauri's global runtime is one.
     let sched = tauri::async_runtime::block_on(async move {
@@ -240,7 +246,7 @@ fn main() {
             widgets,
             data,
             Arc::new(ReqwestClient::new()),
-            media,
+            sources,
             sched_secrets,
             move |model| {
                 // Runs on scheduler threads under the publish lock: never block.

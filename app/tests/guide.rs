@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
+use perchbar::battery::{Device, Kind};
 use perchbar::display::{self, Block, Output};
 use perchbar::logbook::LogBook;
 use perchbar::manifest;
@@ -88,13 +89,23 @@ async fn run_with(
     action: Option<&str>,
     media: Option<MediaRun>,
 ) -> Result<Output, RunError> {
+    sandbox::run(context(dir, http, data, action, media)).await
+}
+
+fn context(
+    dir: &Path,
+    http: Arc<FakeHttp>,
+    data: &Path,
+    action: Option<&str>,
+    media: Option<MediaRun>,
+) -> RunContext {
     let m = manifest::load(dir).unwrap();
     let settings: Map<String, Value> = m
         .settings
         .iter()
         .filter_map(|f| f.default.clone().map(|d| (f.key.clone(), d)))
         .collect();
-    sandbox::run(RunContext {
+    RunContext {
         permissions: m.permissions.clone(),
         manifest: Arc::new(m),
         widget_dir: dir.to_path_buf(),
@@ -107,8 +118,8 @@ async fn run_with(
         redactor: Default::default(),
         action: action.map(String::from),
         media,
-    })
-    .await
+        battery: None,
+    }
 }
 
 fn texts(out: &Output) -> Vec<&str> {
@@ -380,4 +391,66 @@ async fn the_media_example_runs() {
         assert_eq!(texts(&out), ["Nothing playing"]);
     }
     assert!(players.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_guide_names_everything_battery_has() {
+    let guide = read("docs/making-widgets.md");
+    for text in [
+        "\"battery\": true",
+        "`battery.devices()`",
+        "| `name` |",
+        "| `kind` |",
+        "| `level` |",
+        "`\"headset\"`",
+        "`\"mouse\"`",
+        "`\"keyboard\"`",
+        "`\"controller\"`",
+        "`\"other\"`",
+        "`headset`, `mouse`, `keyboard` and `controller`",
+    ] {
+        assert!(guide.contains(text), "{text} is missing");
+    }
+    let asks =
+        "This widget can see the names and battery levels of your connected Bluetooth devices.";
+    assert!(guide.contains(asks));
+    assert!(read("ui/src/lib/permissions.ts").contains(asks));
+}
+
+#[tokio::test]
+async fn the_battery_example_runs() {
+    let manifest = code_blocks("json")
+        .into_iter()
+        .find(|c| c.contains("\"battery\": true") && c.contains("\"id\""))
+        .expect("a widget.json with battery");
+    let code = code_blocks("js")
+        .into_iter()
+        .find(|c| c.contains("battery.devices()"))
+        .expect("an example with battery");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("widget.json"), manifest).unwrap();
+    std::fs::write(dir.path().join("widget.js"), code).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let show = async |devices: Vec<Device>| {
+        let ctx = context(dir.path(), FakeHttp::new(200, ""), data.path(), None, None);
+        let battery = Some(devices);
+        sandbox::run(RunContext { battery, ..ctx }).await.unwrap()
+    };
+    let device = |name: &str, kind, level| Device {
+        name: name.into(),
+        kind,
+        level,
+    };
+
+    assert!(show(Vec::new()).await.hide.is_some());
+    let list = vec![
+        device("Buds", Kind::Headset, 80),
+        device("Mouse", Kind::Mouse, 15),
+    ];
+    let out = show(list).await;
+    assert!(matches!(&out.frames[0].blocks[1], Block::Text { value, .. } if value == "15%"));
+    assert_eq!(
+        out.frames[0].tooltip.as_deref(),
+        Some("Buds: 80%\nMouse: 15%")
+    );
 }
