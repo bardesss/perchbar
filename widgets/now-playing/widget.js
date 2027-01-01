@@ -5,8 +5,13 @@ const COMMANDS = { previous: "previous", toggle: "playPause", next: "next" };
 
 const unit = (n) => Math.min(1, Math.max(0, n));
 
+// A player that has stopped without a song has nothing to show.
+const isEmpty = (s) => s.status === "stopped" && !s.title;
+
 function choose(sessions, anyPlayer) {
-  if (anyPlayer) return sessions.find((s) => s.status === "playing") ?? sessions[0];
+  if (anyPlayer) {
+    return sessions.find((s) => s.status === "playing") ?? sessions.find((s) => !isEmpty(s));
+  }
   return sessions.find((s) => s.app.toLowerCase().includes("spotify"));
 }
 
@@ -54,7 +59,7 @@ export default async function update({ settings, media, action }) {
     console.warn(`The player did not take "${action}"`);
   }
 
-  if (!player || (player.status === "stopped" && !player.title)) {
+  if (!player || isEmpty(player)) {
     return {
       blocks: [{ type: "icon", name: "music", color: "muted" }],
       tooltip: anyPlayer ? "Nothing is playing" : "Spotify is not playing",

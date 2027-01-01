@@ -1092,7 +1092,11 @@ async fn now_playing_any_player_takes_the_one_that_plays() {
     let w = Installed::new();
     let any = json!({"player": "Any player"});
     let first = |status| song("first", "First.Player", status);
+    let mut empty = first(Status::Stopped);
+    empty.title.clear();
     for (list, shown) in [
+        // A stopped player without a song does not hide the next one.
+        (vec![empty, spotify(Status::Paused)], "spotify"),
         (
             vec![first(Status::Paused), spotify(Status::Playing)],
             "spotify",
