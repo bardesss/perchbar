@@ -116,8 +116,7 @@ fn install_one(widgets_dir: &Path, t: &Template, target: &Path) -> io::Result<()
 
 /// Installed widgets by manifest id. Folders that fail to load, and folders
 /// whose name starts with '.', are skipped. Of two with the same id, the one
-/// named like the id wins: approvals are kept by id, and that is where
-/// Perchbar puts its own.
+/// named like the id wins: that is where Perchbar puts its own.
 pub fn load_widgets(dir: &Path) -> Loaded {
     let mut widgets = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -145,21 +144,37 @@ pub fn load_widgets(dir: &Path) -> Loaded {
     widgets
 }
 
+/// Whether `dir` is the folder that 0.5.0 and older used for `id`. Of two with
+/// the same id they took the first one.
+pub fn was_used_by_0_5_0(id: &str, dir: &Path) -> bool {
+    let Some(Ok(entries)) = dir.parent().map(std::fs::read_dir) else {
+        return true;
+    };
+    let first = entries
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .find(|p| manifest::load(p).is_ok_and(|m| m.id == id));
+    first.is_none_or(|first| first == dir)
+}
+
 /// Records the bundled templates' own permissions as approved: for the
-/// templates just `copied`, and for those in `widgets` that have no approval
-/// (the file was lost) and still hold the files of Perchbar. Any other folder
+/// templates just `copied`, and for those in `widgets` whose approval is not
+/// enough (a file was lost) and that still hold the files of Perchbar. Any other folder
 /// with such an id is someone's own widget and waits for review.
 pub fn approve_bundled(approvals: &mut Approvals, widgets: &Loaded, copied: &[&str]) {
     for t in BUNDLED {
         let Some((_, dir)) = widgets.get(t.id) else {
             continue;
         };
-        let lost = approvals.get(t.id, dir).is_none() && holds_template(dir, t);
-        if !copied.contains(&t.id) && !lost {
+        let Some(asked) = t.manifest().map(|m| m.permissions) else {
             continue;
-        }
-        if let Some(m) = t.manifest() {
-            approvals.set(t.id, dir, m.permissions);
+        };
+        let enough = approvals
+            .get(t.id, dir)
+            .is_some_and(|a| approvals::added(&asked, &a) == Permissions::default());
+        if copied.contains(&t.id) || (!enough && holds_template(dir, t)) {
+            approvals.set(t.id, dir, asked);
         }
     }
 }
@@ -191,9 +206,11 @@ fn bundled(id: &str) -> Option<&'static Template> {
     BUNDLED.iter().find(|t| t.id == id)
 }
 
-/// Whether `dir` is where Perchbar keeps its own widget `id`.
-pub fn is_bundled(data_dir: &Path, id: &str, dir: &Path) -> bool {
-    bundled(id).is_some() && dir == data_dir.join(paths::WIDGETS_DIR).join(id)
+/// The name of the widget of Perchbar that belongs in `dir`, if that is where
+/// Perchbar keeps its own widget `id`. Someone may have changed what is there.
+pub fn bundled_place(data_dir: &Path, id: &str, dir: &Path) -> Option<String> {
+    let t = bundled(id).filter(|_| dir == data_dir.join(paths::WIDGETS_DIR).join(id))?;
+    Some(t.manifest()?.name)
 }
 
 /// What the widgets folder has under `id` once the user's own widget with
@@ -201,8 +218,8 @@ pub fn is_bundled(data_dir: &Path, id: &str, dir: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AfterRemove {
     pub name: String,
-    /// The one of Perchbar. Else it is another folder, or the folder of the
-    /// own widget itself.
+    /// The one of Perchbar, unchanged. Else it is another folder, or the
+    /// folder of the own widget itself.
     pub bundled: bool,
 }
 
@@ -212,7 +229,7 @@ pub fn after_remove(data_dir: &Path, id: &str) -> Option<AfterRemove> {
     if let Some((m, dir)) = installed(&widgets_dir, id) {
         return Some(AfterRemove {
             name: m.name.clone(),
-            bundled: is_bundled(data_dir, id, &dir),
+            bundled: bundled(id).is_some_and(|t| holds_template(&dir, t)),
         });
     }
     // A broken folder in its place is not replaced.
@@ -918,7 +935,7 @@ mod tests {
             user_folder(&widgets_dir, "copy", "mine", &hosts);
             if old {
                 // As 0.5.0 leaves it: nothing tells which folder was allowed.
-                std::fs::remove_file(dir.path().join(paths::APPROVED_FOLDERS_FILE)).unwrap();
+                forget_folders(dir.path());
             }
             let list = dir.path().join(paths::LOCAL_FILE);
             spoil(&list, damaged);
@@ -944,7 +961,7 @@ mod tests {
 
     #[test]
     fn without_the_approved_folders_another_folder_waits_for_allow() {
-        for damaged in [true, false] {
+        for how in ["damaged", "unreadable", "removed", "damaged, full disk"] {
             let dir = tempfile::tempdir().unwrap();
             boot(dir.path());
             let (_, allowed) = with_own_widget(dir.path(), "mine");
@@ -960,10 +977,19 @@ mod tests {
             let review = Some(approvals::REVIEW_REASON.to_string());
             assert_eq!(blocked(&boot(dir.path())), review);
 
-            spoil(&dir.path().join(paths::APPROVED_FOLDERS_FILE), damaged);
+            let file = dir.path().join(paths::APPROVED_FOLDERS_FILE);
+            if how == "removed" {
+                std::fs::remove_file(&file).unwrap();
+            } else {
+                spoil(&file, how != "unreadable");
+            }
+            if how == "damaged, full disk" {
+                // Nothing can be saved: a folder is in the way.
+                std::fs::create_dir(dir.path().join("approved-folders.json.tmp")).unwrap();
+            }
             for _ in 0..2 {
                 let boot = boot(dir.path());
-                assert_eq!(blocked(&boot), review, "damaged: {damaged}");
+                assert_eq!(blocked(&boot), review, "{how}");
                 assert!(boot.widgets["copied"].approved.network.is_empty());
                 // Here it is known which folder it was.
                 assert_eq!(boot.widgets["mine"].approved, allowed);
@@ -971,6 +997,47 @@ mod tests {
                     assert_eq!(boot.widgets[id].blocked, None, "{id}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_start_that_can_read_nothing_keeps_the_approved_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        boot(dir.path());
+        with_own_widget(dir.path(), "mine");
+        let folders = dir.path().join(paths::APPROVED_FOLDERS_FILE);
+        let before = std::fs::read_to_string(&folders).unwrap();
+        for name in [paths::APPROVALS_FILE, paths::LOCAL_FILE] {
+            spoil(&dir.path().join(name), false);
+        }
+        boot(dir.path());
+        assert_eq!(std::fs::read_to_string(&folders).unwrap(), before);
+    }
+
+    #[test]
+    fn now_playing_runs_when_only_websites_were_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        boot(dir.path());
+        forget_folders(dir.path());
+        for _ in 0..2 {
+            let entry = &boot(dir.path()).widgets["now-playing"];
+            assert_eq!(entry.blocked, None);
+            assert!(entry.approved.media);
+        }
+    }
+
+    #[test]
+    fn of_two_folders_the_one_0_5_0_used_keeps_its_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let widgets_dir = dir.path().join("widgets");
+        // 0.5.0 used the first one; now the one named like the id goes first.
+        user_folder(&widgets_dir, "alpha", "mine", &["a.example.com"]);
+        user_folder(&widgets_dir, "mine", "mine", &["a.example.com"]);
+        approved_by_0_5_0(dir.path(), "mine", &["a.example.com"]);
+        for _ in 0..2 {
+            let entry = &boot(dir.path()).widgets["mine"];
+            assert_eq!(entry.dir, widgets_dir.join("mine"));
+            assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
         }
     }
 
@@ -1001,6 +1068,16 @@ mod tests {
     }
 
     /// What 0.5.0 writes when it approves `id`, next to what was there.
+    /// Makes the data folder one that only 0.5.0 or older used.
+    fn forget_folders(data_dir: &Path) {
+        for entry in std::fs::read_dir(data_dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("approved-folders") {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+    }
+
     fn approved_by_0_5_0(data_dir: &Path, id: &str, hosts: &[&str]) {
         let path = data_dir.join(paths::APPROVALS_FILE);
         let mut all: serde_json::Value = std::fs::read_to_string(&path)
@@ -1046,9 +1123,8 @@ mod tests {
     fn approvals_of_0_5_0_stay_after_an_update() {
         let dir = tempfile::tempdir().unwrap();
         let (_, allowed) = with_own_widget(dir.path(), "mine");
-        for name in [paths::APPROVALS_FILE, paths::APPROVED_FOLDERS_FILE] {
-            std::fs::remove_file(dir.path().join(name)).unwrap();
-        }
+        std::fs::remove_file(dir.path().join(paths::APPROVALS_FILE)).unwrap();
+        forget_folders(dir.path());
         approved_by_0_5_0(dir.path(), "mine", &["mine.example.com"]);
         user_folder(
             &dir.path().join("widgets"),

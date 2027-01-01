@@ -49,17 +49,16 @@ export function reviewIntro(name: string, firstReview: boolean): string | undefi
 export function replaceNotice(id: string, r: ReplacedView): string {
   const one = r.instances === 1;
   const what = r.secrets ? "settings and saved keys" : "settings";
-  const count = `${r.instances} ${one ? "widget" : "widgets"}`;
+  const count = `${r.instances} ${one ? "copy" : "copies"}`;
   if (r.bundled !== null) {
     const head = `This takes the place of ${r.bundled} of Perchbar.`;
-    const back = "Remove widget on its page brings that one back.";
-    if (r.instances === 0) return `${head} ${back}`;
-    return `${head} ${count} on your taskbar ${one ? "keeps its" : "keep their"} ${what}. ${back}`;
+    if (r.instances === 0) return `${head} Remove widget on its page brings that one back.`;
+    return `${head} ${count} ${one ? "keeps its" : "keep their"} ${what}. Remove widget on its page removes ${one ? "it" : "them"} and brings the one of Perchbar back.`;
   }
   if (r.folder === null) {
-    return `Perchbar still has ${count} from an earlier ${id} on your taskbar. This folder takes ${one ? "it" : "them"} over, and ${one ? "it keeps its" : "they keep their"} ${what}.`;
+    return `Perchbar still has ${count} of an earlier ${id}. This folder takes ${one ? "it" : "them"} over, and ${one ? "it keeps its" : "they keep their"} ${what}.`;
   }
   const head = `This replaces ${id}, whose folder is missing (${r.folder}).`;
   if (r.instances === 0) return head;
-  return `${head} Its ${count} on your taskbar ${one ? "keeps its" : "keep their"} ${what}.`;
+  return `${head} Its ${count} ${one ? "keeps its" : "keep their"} ${what}.`;
 }

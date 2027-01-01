@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::manifest::{Manifest, Permissions};
 use crate::paths::{APPROVALS_FILE, APPROVED_FOLDERS_FILE};
 use crate::scheduler::WidgetEntry;
-use crate::setup::Loaded;
+use crate::setup::{self, Loaded};
 
 /// Why a widget whose permissions grew does not run.
 pub const REVIEW_REASON: &str = "Waiting for permission review";
@@ -110,12 +110,28 @@ pub struct Approvals {
     /// counts for nothing: Perchbar 0.5.0 removed that widget. One that is
     /// only in `websites` was approved by 0.5.0 or older.
     given: BTreeMap<String, Given>,
-    /// There was a file with folders, but it is damaged or cannot be read. So
-    /// an approval without a folder need not be one of 0.5.0 or older.
+    /// There was a file with folders, but it is damaged, gone or cannot be
+    /// read. So an approval without a folder need not be one of 0.5.0 or
+    /// older.
     folders_lost: bool,
     /// Files that could not be read: they are never overwritten.
     websites_unreadable: bool,
     given_unreadable: bool,
+}
+
+/// A file that says that this data folder has had an `approved-folders.json`.
+/// Without it, one that is gone looks like an update from 0.5.0, and then an
+/// approval would go to the folder that has the id now.
+const FOLDERS_MARK: &str = "approved-folders.known";
+
+fn mark_folders_known(data_dir: &Path) {
+    let path = data_dir.join(FOLDERS_MARK);
+    if path.exists() {
+        return;
+    }
+    if let Err(e) = std::fs::write(&path, "") {
+        log::warn!("cannot write {}: {e}", path.display());
+    }
 }
 
 /// The file with `T`, and whether it could not be read.
@@ -139,10 +155,13 @@ impl Approvals {
     pub fn load(data_dir: &Path) -> Approvals {
         let (websites, websites_unreadable) = load_or_default(&data_dir.join(APPROVALS_FILE));
         let given_path = data_dir.join(APPROVED_FOLDERS_FILE);
-        let was_there = given_path.exists();
+        if given_path.exists() {
+            mark_folders_known(data_dir);
+        }
+        // This moves a damaged one aside.
         let (given, given_unreadable) = load_or_default(&given_path);
-        // A damaged one is moved aside.
-        let folders_lost = given_unreadable || (was_there && !given_path.exists());
+        let marked = data_dir.join(FOLDERS_MARK).exists();
+        let folders_lost = given_unreadable || (marked && !given_path.exists());
         Approvals {
             data_dir: data_dir.to_path_buf(),
             websites,
@@ -172,10 +191,13 @@ impl Approvals {
         let given_path = data_dir.join(APPROVED_FOLDERS_FILE);
         let websites_changed = self.websites != prev.websites;
         let given_changed = self.given != prev.given;
-        if websites_changed && self.websites_unreadable {
+        if !websites_changed && !given_changed {
+            return Ok(());
+        }
+        if self.websites_unreadable {
             return Err(unreadable_error(&websites_path));
         }
-        if given_changed && self.given_unreadable {
+        if self.given_unreadable {
             return Err(unreadable_error(&given_path));
         }
         if websites_changed {
@@ -190,6 +212,7 @@ impl Approvals {
                 }
                 return Err(e);
             }
+            mark_folders_known(data_dir);
         }
         Ok(())
     }
@@ -233,14 +256,19 @@ impl Approvals {
     /// widgets, or when the file with folders was lost, nobody knows which one it was: then it counts for none until
     /// a local widget turns out to have that id.
     pub fn settle(&mut self, local: Option<&LocalFolders>, installed: &Loaded) {
-        self.given.retain(|id, _| self.websites.contains_key(id));
+        if !self.websites_unreadable {
+            self.given.retain(|id, _| self.websites.contains_key(id));
+        }
         for id in self.websites.keys() {
             let known = self.given.get(id);
             if known.is_some_and(|g| g.folder.is_some()) {
                 continue;
             }
             let own = local.and_then(|l| l.get(id));
-            let other = || installed.get(id).map(|(_, dir)| dir);
+            let other = || {
+                let (_, dir) = installed.get(id)?;
+                setup::was_used_by_0_5_0(id, dir).then_some(dir)
+            };
             let dir = match (own, known, local) {
                 (Some(own), _, _) => Some(own),
                 (None, None, Some(_)) if !self.folders_lost => other(),

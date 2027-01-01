@@ -164,6 +164,12 @@ impl Saver {
         cv.notify_all();
     }
 
+    /// Whether the last write failed and nothing newer is on its way.
+    fn failed(&self) -> bool {
+        let s = self.state.0.lock().unwrap_or_else(|p| p.into_inner());
+        s.failed && s.latest.is_none() && !s.writing
+    }
+
     /// Waits up to `timeout` for queued snapshots to reach the disk. Returns
     /// whether the file has the newest one.
     fn flush(&self, timeout: Duration) -> bool {
@@ -1084,10 +1090,23 @@ impl SchedulerHandle {
         }
     }
 
-    /// Waits up to `timeout` for pending `instances.json` writes. Returns
-    /// whether everything reached the disk.
+    /// Waits up to `timeout` for pending `instances.json` writes, and tries
+    /// once more when the last one failed. Returns whether everything reached
+    /// the disk.
     pub fn flush_saves(&self, timeout: Duration) -> bool {
-        self.shared.saver.flush(timeout)
+        let saver = &self.shared.saver;
+        if saver.flush(timeout) {
+            return true;
+        }
+        if !saver.failed() {
+            return false;
+        }
+        {
+            // Under the state lock, like every other snapshot.
+            let inner = self.shared.lock();
+            saver.submit(inner.data.clone());
+        }
+        saver.flush(timeout)
     }
 
     /// Stops all instance loops. A run already executing finishes on its own
@@ -1103,7 +1122,7 @@ impl SchedulerHandle {
         }
         self.shared.follow_media();
         if !self.flush_saves(SHUTDOWN_SAVE_WAIT) {
-            log::warn!("instances.json was not saved within {SHUTDOWN_SAVE_WAIT:?}");
+            log::warn!("instances.json was not saved");
         }
     }
 }
@@ -1504,6 +1523,32 @@ mod tests {
         assert_eq!(last.slots.len(), 1);
         handle.shutdown();
         rt.shutdown_background();
+    }
+
+    #[test]
+    fn a_flush_tells_whether_the_last_write_worked() {
+        for thread in [true, false] {
+            let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let b = broken.clone();
+            let writer: Writer = Arc::new(move |_: &Path, _: &Instances| {
+                if b.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::other("disk full"));
+                }
+                Ok(())
+            });
+            let saver = Saver::start_with(PathBuf::from("x"), writer, |job| {
+                if !thread {
+                    return Err(std::io::Error::other("no threads"));
+                }
+                std::thread::Builder::new().spawn(job).map(|_| ())
+            });
+            assert!(saver.flush(Duration::from_secs(5)));
+            saver.submit(data(vec![inst(1, true)]));
+            assert!(!saver.flush(Duration::from_secs(5)));
+            broken.store(false, Ordering::SeqCst);
+            saver.submit(data(vec![inst(1, true)]));
+            assert!(saver.flush(Duration::from_secs(5)));
+        }
     }
 
     #[test]

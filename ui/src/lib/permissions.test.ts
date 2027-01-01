@@ -48,10 +48,10 @@ test("a first review has no 'more than you allowed' intro", () => {
 
 test("replacing a missing widget says what carries over", () => {
   expect(replaceNotice("my-clock", { folder: "C:/old", bundled: null, instances: 2, secrets: true })).toBe(
-    "This replaces my-clock, whose folder is missing (C:/old). Its 2 widgets on your taskbar keep their settings and saved keys.",
+    "This replaces my-clock, whose folder is missing (C:/old). Its 2 copies keep their settings and saved keys.",
   );
   expect(replaceNotice("my-clock", { folder: "C:/old", bundled: null, instances: 1, secrets: false })).toBe(
-    "This replaces my-clock, whose folder is missing (C:/old). Its 1 widget on your taskbar keeps its settings.",
+    "This replaces my-clock, whose folder is missing (C:/old). Its 1 copy keeps its settings.",
   );
   expect(replaceNotice("my-clock", { folder: "C:/old", bundled: null, instances: 0, secrets: false })).toBe(
     "This replaces my-clock, whose folder is missing (C:/old).",
@@ -60,10 +60,10 @@ test("replacing a missing widget says what carries over", () => {
 
 test("taking over widgets left from an earlier install says so", () => {
   expect(replaceNotice("my-clock", { folder: null, bundled: null, instances: 2, secrets: true })).toBe(
-    "Perchbar still has 2 widgets from an earlier my-clock on your taskbar. This folder takes them over, and they keep their settings and saved keys.",
+    "Perchbar still has 2 copies of an earlier my-clock. This folder takes them over, and they keep their settings and saved keys.",
   );
   expect(replaceNotice("my-clock", { folder: null, bundled: null, instances: 1, secrets: false })).toBe(
-    "Perchbar still has 1 widget from an earlier my-clock on your taskbar. This folder takes it over, and it keeps its settings.",
+    "Perchbar still has 1 copy of an earlier my-clock. This folder takes it over, and it keeps its settings.",
   );
 });
 
@@ -73,9 +73,9 @@ test("taking the place of a widget of Perchbar says so, and how to get it back",
     "This takes the place of World Clock of Perchbar. Remove widget on its page brings that one back.",
   );
   expect(replaceNotice("world-clock", { ...over, instances: 1 })).toBe(
-    "This takes the place of World Clock of Perchbar. 1 widget on your taskbar keeps its settings. Remove widget on its page brings that one back.",
+    "This takes the place of World Clock of Perchbar. 1 copy keeps its settings. Remove widget on its page removes it and brings the one of Perchbar back.",
   );
   expect(replaceNotice("world-clock", { ...over, instances: 2, secrets: true })).toMatch(
-    /2 widgets on your taskbar keep their settings and saved keys\./,
+    /2 copies keep their settings and saved keys\./,
   );
 });

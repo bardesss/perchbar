@@ -178,7 +178,7 @@ pub struct ReplacedView {
     pub folder: Option<String>,
     /// The name of the widget of Perchbar whose place it takes, if it does.
     pub bundled: Option<String>,
-    /// How many of its instances are on the taskbar.
+    /// How many instances it takes over, hidden ones too.
     pub instances: usize,
     /// Whether any of them has a saved secret.
     pub secrets: bool,
@@ -405,6 +405,11 @@ impl AppState {
         on_place: OnPlace,
         update_view: AskUpdate,
     ) -> AppState {
+        let installed: setup::Loaded = sched
+            .widgets()
+            .into_iter()
+            .map(|(id, e)| (id, (e.manifest, e.dir)))
+            .collect();
         AppState {
             sched,
             secrets,
@@ -422,8 +427,11 @@ impl AppState {
                         (LocalFolders::new(), true)
                     }
                 };
+                let mut approvals = Approvals::load(&data_dir);
+                // As at the start, also when that could not be saved.
+                approvals.settle((!local_unreadable).then_some(&local), &installed);
                 Registry {
-                    approvals: Approvals::load(&data_dir),
+                    approvals,
                     local,
                     local_unreadable,
                 }
@@ -452,7 +460,7 @@ impl AppState {
         };
         if let Some(name) = unreadable {
             return Err(CommandError::new(format!(
-                "Perchbar could not read {} at startup, so it does not change it. Fix or remove that file and restart Perchbar.",
+                "Perchbar could not read {} at startup, so it does not change it. Restart Perchbar first. If this message stays, close Perchbar, fix or remove that file and start Perchbar.",
                 self.data_dir.join(name).display()
             )));
         }
@@ -1004,9 +1012,8 @@ impl AppState {
         let widgets = self.sched.widgets();
         let bundled = widgets
             .get(&m.id)
-            .filter(|e| setup::is_bundled(&self.data_dir, &m.id, &e.dir))
             .filter(|e| !same_dir(&e.dir, &folder))
-            .map(|e| e.manifest.name.clone());
+            .and_then(|e| setup::bundled_place(&self.data_dir, &m.id, &e.dir));
         if widgets.contains_key(&m.id) && bundled.is_none() {
             let message = match reg.kind(&widgets, &m.id) {
                 LocalKind::Registered(_) => format!(
@@ -1055,7 +1062,8 @@ impl AppState {
     /// its permissions. `shown` is what the user reviewed: if the folder
     /// now asks for anything more, nothing is installed. Pointing a missing
     /// local widget, or instances left from a widget that is not loaded, at
-    /// this folder needs `replace`.
+    /// this folder needs `replace`, and so does taking the place of a widget
+    /// of Perchbar.
     /// Returns the id.
     pub fn install_local(
         &self,
@@ -1180,19 +1188,22 @@ impl AppState {
             })?;
         // The taskbar goes first: when Perchbar stops halfway, no other widget
         // gets the places and settings of this one.
-        let before = self.edit(|data| {
+        let known = self.sched.widgets().into_keys().collect();
+        let (before, after) = self.edit(|data| {
             let before = data.clone();
             data.instances.retain(|i| i.widget != id);
-            Ok(before)
+            // What the edit makes of it, to see later whether it changed.
+            data.normalize(&known);
+            Ok((before, data.clone()))
         })?;
-        let after = self.sched.snapshot();
         let removed: Vec<Instance> = before
             .instances
             .iter()
             .filter(|i| i.widget == id)
             .cloned()
             .collect();
-        let saved = if removed.is_empty() || self.sched.flush_saves(SAVE_WAIT) {
+        // Also when there are none: an earlier save may have failed.
+        let saved = if self.sched.flush_saves(SAVE_WAIT) {
             self.save_registry(&next, &reg)
         } else {
             Err(CommandError::new(
@@ -1201,6 +1212,11 @@ impl AppState {
         };
         if let Err(e) = saved {
             self.put_back(before, after, removed)?;
+            if !self.sched.flush_saves(SAVE_WAIT) {
+                return Err(CommandError::new(
+                    "Cannot save your taskbar, so the widget is not removed. Free up disk space before you close Perchbar, or it may forget this widget and its settings.",
+                ));
+            }
             return Err(e);
         }
         *reg = next;
@@ -3009,6 +3025,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_remove_waits_for_an_earlier_save_that_failed() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        let sched = &rig.state.sched;
+        assert!(sched.flush_saves(SAVE_WAIT));
+        let blocked = rig.dir.path().join("instances.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        // The last copy goes, but the file still has it.
+        let inst = sched.snapshot().instances[0].id.clone();
+        rig.state.remove_instance(&inst).unwrap();
+        assert!(!sched.flush_saves(SAVE_WAIT));
+        assert!(rig.state.remove_widget("bitcoin-price").is_err());
+        assert!(local_on_disk(&rig).contains_key("bitcoin-price"));
+        // Once it can be saved, it is: nobody has to change something first.
+        std::fs::remove_dir(&blocked).unwrap();
+        rig.state.remove_widget("bitcoin-price").unwrap();
+        let saved = crate::instances::load(&rig.dir.path().join("instances.json"));
+        assert!(saved.instances.iter().all(|i| i.widget != "bitcoin-price"));
+    }
+
+    #[tokio::test]
+    async fn a_reload_keeps_the_approval_when_the_folders_cannot_be_read() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        let path = rig.dir.path().join("approved-folders.json");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        let blocked = || rig.state.sched.widgets()["bitcoin-price"].blocked.clone();
+        assert_eq!(blocked(), None);
+        rig.state.reload_widget("bitcoin-price").unwrap();
+        assert_eq!(blocked(), None);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_widget_in_the_place_of_perchbar_is_not_called_perchbars() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        let place = rig.dir.path().join("widgets").join("bitcoin-price");
+        std::fs::create_dir_all(&place).unwrap();
+        write_manifest(&place, "bitcoin-price", &[]);
+        std::fs::write(place.join("widget.js"), "").unwrap();
+        let after = serde_json::json!({"name": "Mine", "bundled": false});
+        assert_eq!(after_remove(&rig, "bitcoin-price"), after);
+        let view = rig.state.get_state().unwrap();
+        let own = view.widgets.iter().find(|w| w.id == "bitcoin-price");
+        assert_eq!(own.unwrap().bundled, None);
+        // It can still be replaced, like an edited one of Perchbar.
+        rig.state.remove_widget("bitcoin-price").unwrap();
+        let dir = local_folder(&rig, "bitcoin-price", &[]);
+        let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
+        assert_eq!(report.errors, Vec::<String>::new());
+        assert_eq!(
+            report.replaces.unwrap().bundled.as_deref(),
+            Some("Bitcoin Price")
+        );
+    }
+
+    #[tokio::test]
     async fn remove_widget_save_failure_changes_nothing() {
         let rig = Rig::start();
         let dir = local_folder(&rig, "mine", &[]);
@@ -3073,6 +3149,11 @@ mod tests {
             let path = rig.dir.path().join(name);
             let named = format!("could not read {} at startup", path.display());
             assert!(e.message.contains(&named), "{}", e.message);
+            assert!(
+                e.message.contains("Restart Perchbar first"),
+                "{}",
+                e.message
+            );
             assert!(rig.dir.path().join(name).join("keep").is_file());
             assert!(!rig.dir.path().join("local.json").exists());
         }
