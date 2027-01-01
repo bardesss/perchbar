@@ -72,6 +72,7 @@ fn fake_runner(seen: Seen) -> Runner {
                 }],
                 rotate: None,
                 key: None,
+                hide: None,
             })
         })
     })

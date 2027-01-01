@@ -275,6 +275,9 @@ struct Inner {
     states: HashMap<String, SlotState>,
     /// See `StripModel::ran_at`.
     ran_at: HashMap<String, Instant>,
+    /// Why instances hide, as of the last model. The strip has nothing of
+    /// them, but the settings window shows it.
+    hiding: HashMap<String, String>,
     model: StripModel,
     tasks: HashMap<String, Running>,
     /// Per-instance run guards. They outlive the loop task, so a run that is
@@ -372,9 +375,10 @@ impl Shared {
         }
     }
 
-    /// Runs `f` on the state, then rebuilds the slots. If they or the times
-    /// moving bars count from changed, bumps the generation and publishes. The
-    /// state lock is released before the callback runs; the publish lock is taken before that release, so
+    /// Runs `f` on the state, then rebuilds the slots. If they, the times
+    /// moving bars count from or the reasons to hide changed, bumps the
+    /// generation and publishes. The state lock is released before the
+    /// callback runs; the publish lock is taken before that release, so
     /// callbacks still arrive in generation order.
     fn update<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let mut inner = self.lock();
@@ -383,7 +387,13 @@ impl Shared {
         let Inner { ran_at, states, .. } = &mut *inner;
         ran_at
             .retain(|id, _| matches!(states.get(id), Some(SlotState::Ok(_) | SlotState::Stale(_))));
-        if slots != inner.model.slots || inner.ran_at != inner.model.ran_at {
+        let reason = |(id, state): (&String, &SlotState)| {
+            state.hiding().map(|why| (id.clone(), why.to_string()))
+        };
+        let hiding = inner.states.iter().filter_map(reason).collect();
+        let other_reason = inner.hiding != hiding;
+        inner.hiding = hiding;
+        if slots != inner.model.slots || inner.ran_at != inner.model.ran_at || other_reason {
             inner.model.slots = slots;
             inner.model.ran_at = inner.ran_at.clone();
             inner.model.generation += 1;
@@ -405,9 +415,13 @@ impl Shared {
         let find = |id: &str| inner.data.instances.iter().find(|i| i.id == id);
         let state_of = |id: &str| inner.states.get(id).cloned().unwrap_or(SlotState::Loading);
         let dir_of = |inst: &instances::Instance| inner.widgets[&inst.widget].dir.clone();
+        let on_strip = |inst: &&instances::Instance| {
+            let hiding = inner.states.get(&inst.id).and_then(SlotState::hiding);
+            inner.is_visible(inst) && hiding.is_none()
+        };
         let mut slots = Vec::new();
         for id in &inner.data.order {
-            if let Some(inst) = find(id).filter(|i| inner.is_visible(i)) {
+            if let Some(inst) = find(id).filter(on_strip) {
                 slots.push(Slot {
                     id: id.clone(),
                     kind: SlotKind::Single {
@@ -421,7 +435,7 @@ impl Shared {
                 let members: Vec<Member> = group
                     .members
                     .iter()
-                    .filter_map(|m| find(m).filter(|i| inner.is_visible(i)))
+                    .filter_map(|m| find(m).filter(on_strip))
                     .map(|inst| Member {
                         instance_id: inst.id.clone(),
                         widget_dir: dir_of(inst),
@@ -602,6 +616,7 @@ impl Scheduler {
                 data: instances,
                 states: HashMap::new(),
                 ran_at: HashMap::new(),
+                hiding: HashMap::new(),
                 model: StripModel::default(),
                 tasks: HashMap::new(),
                 guards: HashMap::new(),
@@ -1190,6 +1205,7 @@ mod tests {
             }],
             rotate: None,
             key: None,
+            hide: None,
         }
     }
 
@@ -2735,6 +2751,131 @@ mod tests {
         drop(taken);
         advance(5).await;
         assert_eq!(*titles.lock().unwrap(), ["new"], "one run, with the last");
+    }
+
+    fn hide(why: &str) -> Output {
+        crate::display::parse(json!({ "hide": why })).unwrap()
+    }
+
+    /// A widget that may see what is playing, and hides when nothing is.
+    fn player_rig(data: Instances) -> Rig {
+        let widgets = HashMap::from([
+            ("w".to_string(), media_entry()),
+            ("plain".to_string(), entry("plain")),
+        ]);
+        let run = |ctx: RunContext| -> RunFuture {
+            let result = match ctx.media {
+                Some(m) if m.sessions.is_empty() => hide("Nothing is playing"),
+                Some(m) => out(&m.sessions[0].title),
+                None => out("plain"),
+            };
+            Box::pin(async move { Ok(result) })
+        };
+        Rig::start_full(widgets, data, Arc::new(run))
+    }
+
+    fn plain(n: u32) -> Instance {
+        Instance {
+            widget: "plain".into(),
+            ..inst(n, false)
+        }
+    }
+
+    /// The instances on the strip, a group as its members.
+    fn shown(m: &StripModel) -> Vec<Vec<String>> {
+        let ids = |slot: &Slot| match &slot.kind {
+            SlotKind::Single { instance_id, .. } => vec![instance_id.clone()],
+            SlotKind::Group { members, .. } => {
+                members.iter().map(|m| m.instance_id.clone()).collect()
+            }
+        };
+        m.slots.iter().map(ids).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hiding_widget_leaves_the_strip_and_comes_back_by_itself() {
+        let rig = player_rig(data(vec![inst(1, false), plain(2)]));
+        let play = |list| {
+            *rig.media.list.lock().unwrap() = list;
+            rig.handle.media_changed();
+        };
+        advance(3).await;
+        assert_eq!(shown(&rig.last()), [[id(2)]]);
+        // It is not switched off, and its status is there for the settings.
+        assert!(!rig.handle.snapshot().instances[0].hidden);
+        assert_eq!(
+            rig.handle.statuses()[&id(1)],
+            SlotState::Ok(hide("Nothing is playing"))
+        );
+        play(vec![session("p", "song")]);
+        advance(1).await;
+        assert_eq!(shown(&rig.last()), [[id(1)], [id(2)]]);
+        assert_eq!(single_state(&rig.last(), 0), SlotState::Ok(out("song")));
+        play(vec![]);
+        advance(1).await;
+        assert_eq!(shown(&rig.last()), [[id(2)]]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_group_skips_a_hiding_widget_and_hides_with_its_last_one() {
+        let group = |members: [Instance; 2]| Instances {
+            groups: vec![Group {
+                id: "grp-00000001".into(),
+                members: members.iter().map(|i| i.id.clone()).collect(),
+                interval: 8,
+            }],
+            order: vec!["grp-00000001".into()],
+            instances: members.into(),
+        };
+        let mixed = player_rig(group([inst(1, false), plain(2)]));
+        let all = player_rig(group([inst(1, false), inst(2, false)]));
+        advance(3).await;
+        assert_eq!(shown(&mixed.last()), [[id(2)]]);
+        assert!(all.last().slots.is_empty());
+        for rig in [&mixed, &all] {
+            *rig.media.list.lock().unwrap() = vec![session("p", "song")];
+            rig.handle.media_changed();
+            advance(1).await;
+            assert_eq!(shown(&rig.last()), [[id(1), id(2)]]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hiding_widget_stays_hidden_when_a_run_fails() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let rig = Rig::start(data(vec![inst(1, false)]), move |_| {
+            match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(hide("No meetings")),
+                1 => Err(RunError::Timeout),
+                _ => Ok(out("back")),
+            }
+        });
+        advance(3).await;
+        assert!(rig.last().slots.is_empty());
+        advance(60).await;
+        let state = rig.handle.statuses()[&id(1)].clone();
+        assert_eq!(state, SlotState::Stale(hide("No meetings")));
+        assert!(rig.last().slots.is_empty());
+        advance(121).await;
+        assert_eq!(single_state(&rig.last(), 0), SlotState::Ok(out("back")));
+    }
+
+    /// The settings window reads the state again only after a publish.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_reason_to_hide_is_published_and_the_same_one_is_not() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let rig = Rig::start(data(vec![inst(1, false)]), move |_| {
+            match calls.fetch_add(1, Ordering::SeqCst) {
+                0 | 1 => Ok(hide("No meetings today")),
+                _ => Ok(hide("No meetings tomorrow")),
+            }
+        });
+        advance(3).await;
+        let count = rig.count();
+        advance(60).await;
+        assert_eq!(rig.count(), count);
+        advance(60).await;
+        assert_eq!(rig.count(), count + 1);
     }
 
     /// The runs of instance 1, which take `secs` and fail when `fails` says so

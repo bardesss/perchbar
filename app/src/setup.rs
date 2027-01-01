@@ -1,22 +1,26 @@
 //! First-run setup: the bundled widget templates and the default instances.
 
 use std::collections::{HashMap, HashSet};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::approvals::{self, Approvals, LocalFolders};
+use crate::commands::same_dir;
 use crate::instances::{self, Instances};
 use crate::manifest::{self, Manifest, Permissions};
 use crate::paths;
 use crate::scheduler::WidgetEntry;
 use crate::secrets::{self, SecretStore};
+use crate::shipped::{self, Shipped};
 
 /// A widget folder compiled into the binary.
 pub struct Template {
     pub id: &'static str,
     /// (file name, contents)
     pub files: &'static [(&'static str, &'static str)],
+    /// What every version had, the last one as in `files`.
+    pub shipped: &'static [Shipped],
 }
 
 impl Template {
@@ -30,15 +34,40 @@ impl Template {
             .inspect_err(|e| log::warn!("the {} template does not parse: {e}", self.id))
             .ok()
     }
+
+    /// The file `name` in `dir`, if some version installed it like that.
+    /// Every file counts on its own, so a renewal that stopped halfway still
+    /// has the files of Perchbar.
+    fn untouched(&self, dir: &Path, name: &'static str) -> Option<String> {
+        let text = manifest::read_text(dir, name).ok()?;
+        let sum = shipped::checksum(&text);
+        let known = self.shipped.iter().any(|s| s.file(name) == Some(&sum));
+        known.then_some(text)
+    }
+
+    /// The permissions that every version asked for.
+    fn always_asked(&self) -> Permissions {
+        let all = self.shipped.iter().map(Shipped::permissions);
+        all.reduce(|a, b| Permissions {
+            network: a
+                .network
+                .into_iter()
+                .filter(|h| b.network.contains(h))
+                .collect(),
+            media: a.media && b.media,
+        })
+        .unwrap_or_default()
+    }
 }
 
 /// Widgets by id, with the folder each is in.
 pub type Loaded = HashMap<String, (Arc<Manifest>, PathBuf)>;
 
 macro_rules! template {
-    ($id:literal) => {
+    ($id:literal, $shipped:expr) => {
         Template {
             id: $id,
+            shipped: $shipped,
             files: &[
                 (
                     "widget.json",
@@ -59,11 +88,11 @@ macro_rules! template {
 
 /// The templates shipped with Perchbar, from the repo's `widgets/` folder.
 pub const BUNDLED: &[Template] = &[
-    template!("bitcoin-price"),
-    template!("world-clock"),
-    template!("current-weather"),
-    template!("rotating-prices"),
-    template!("now-playing"),
+    template!("bitcoin-price", shipped::BITCOIN_PRICE),
+    template!("world-clock", shipped::WORLD_CLOCK),
+    template!("current-weather", shipped::CURRENT_WEATHER),
+    template!("rotating-prices", shipped::ROTATING_PRICES),
+    template!("now-playing", shipped::NOW_PLAYING),
 ];
 
 /// Widgets a first run starts with, in strip order.
@@ -114,6 +143,86 @@ fn install_one(widgets_dir: &Path, t: &Template, target: &Path) -> io::Result<()
     std::fs::rename(&partial, target)
 }
 
+/// Gives each bundled widget in `widgets_dir/<id>` that nobody changed the
+/// files of this version. One whose id is in `local` is the user's own. A
+/// widget that cannot be renewed is logged and stays as it was.
+fn renew_bundled(widgets_dir: &Path, local: &LocalFolders) {
+    for t in BUNDLED.iter().filter(|t| !local.contains_key(t.id)) {
+        renew(widgets_dir, t);
+    }
+}
+
+fn renew(widgets_dir: &Path, t: &Template) {
+    match renew_one(widgets_dir, t) {
+        Ok(true) => log::info!("renewed the widget {}", t.id),
+        Ok(false) => {}
+        Err(e) => log::warn!("cannot renew the widget {}: {e}", t.id),
+    }
+}
+
+/// Replaces the files of an earlier version, one by one, and returns whether
+/// there were any. Other files stay, and so does a README that someone
+/// changed or removed: the widget does not use it. When widget.json or
+/// widget.js cannot be replaced, the one before it is put back. When that
+/// fails too, or Perchbar stops halfway, the next start does the rest.
+fn renew_one(widgets_dir: &Path, t: &Template) -> io::Result<bool> {
+    let dir = widgets_dir.join(t.id);
+    // A link leads to a folder that is not of Perchbar.
+    let linked = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink());
+    if linked || !holds_template(&dir, t) {
+        return Ok(false);
+    }
+    let old: Vec<(&str, &str, String)> = t
+        .files
+        .iter()
+        .filter_map(|(name, new)| Some((*name, *new, t.untouched(&dir, name)?)))
+        .filter(|(_, new, old)| shipped::checksum(new) != shipped::checksum(old))
+        .collect();
+    let partial = widgets_dir.join(format!(".{}.partial", t.id));
+    if partial.is_dir() {
+        std::fs::remove_dir_all(&partial)?;
+    }
+    if old.is_empty() {
+        return Ok(false);
+    }
+    std::fs::create_dir(&partial)?;
+    let write = |name: &str, text: &str| {
+        let mut file = std::fs::File::create(partial.join(name))?;
+        file.write_all(text.as_bytes())?;
+        // On the disk before it takes the place of the old one.
+        file.sync_all()
+    };
+    let replaced = old
+        .iter()
+        .try_for_each(|(name, new, old)| {
+            write(name, new)?;
+            write(&format!("{name}.old"), old)
+        })
+        .and_then(|()| {
+            for (i, (name, ..)) in old.iter().enumerate() {
+                let Err(e) = std::fs::rename(partial.join(name), dir.join(name)) else {
+                    continue;
+                };
+                if *name == "README.md" {
+                    log::warn!("cannot renew {name} of {}: {e}", t.id);
+                    continue;
+                }
+                for (name, ..) in &old[..i] {
+                    let back = partial.join(format!("{name}.old"));
+                    if let Err(e) = std::fs::rename(back, dir.join(name)) {
+                        log::warn!("cannot put back {name} of {}: {e}", t.id);
+                    }
+                }
+                return Err(e);
+            }
+            Ok(())
+        });
+    if let Err(e) = std::fs::remove_dir_all(&partial) {
+        log::warn!("cannot remove {}: {e}", partial.display());
+    }
+    replaced.map(|()| true)
+}
+
 /// Installed widgets by manifest id. Folders that fail to load, and folders
 /// whose name starts with '.', are skipped. Of two with the same id, the one
 /// named like the id wins: that is where Perchbar puts its own.
@@ -159,46 +268,49 @@ pub fn was_used_by_0_5_0(id: &str, dir: &Path) -> bool {
 }
 
 /// Records the bundled templates' own permissions as approved: for the
-/// templates just `copied`, and for those in `widgets` whose approval is not
-/// enough (a file was lost) and that still hold the files of Perchbar. Any other folder
-/// with such an id is someone's own widget and waits for review.
+/// templates just `copied`, and for those in `widgets` whose approval was lost
+/// and that still hold the files of Perchbar. The second only get what every
+/// version of them asked for: when a new version asks for more, that waits
+/// for review. Any other folder with such an id is someone's own widget and
+/// waits too.
 pub fn approve_bundled(approvals: &mut Approvals, widgets: &Loaded, copied: &[&str]) {
     for t in BUNDLED {
         let Some((_, dir)) = widgets.get(t.id) else {
             continue;
         };
-        let Some(asked) = t.manifest().map(|m| m.permissions) else {
-            continue;
-        };
-        let enough = approvals
-            .get(t.id, dir)
-            .is_some_and(|a| approvals::added(&asked, &a) == Permissions::default());
-        if copied.contains(&t.id) || (!enough && holds_template(dir, t)) {
-            approvals.set(t.id, dir, asked);
+        if copied.contains(&t.id) {
+            if let Some(m) = t.manifest() {
+                approvals.set(t.id, dir, m.permissions);
+            }
+        } else {
+            approve_lost(approvals, dir, t);
         }
     }
 }
 
+fn approve_lost(approvals: &mut Approvals, dir: &Path, t: &Template) {
+    let approved = approvals.get(t.id, dir);
+    let lost = approvals::added(
+        &t.always_asked(),
+        approved.as_ref().unwrap_or(&Permissions::default()),
+    );
+    let enough = approved.is_some() && lost == Permissions::default();
+    if enough || !holds_template(dir, t) {
+        return;
+    }
+    let mut all = approved.unwrap_or_default();
+    all.network.extend(lost.network);
+    all.media |= lost.media;
+    approvals.set(t.id, dir, all);
+}
+
 /// Whether `dir` has the widget.json and widget.js of the template, as this
-/// or an earlier version installed them. Releases so far differ only in
-/// `$schema`, which does nothing; when a template changes, its older files
-/// belong here too. Other files in the folder are not used by it.
+/// or an earlier version installed them. Other files in the folder are not
+/// used by it.
 fn holds_template(dir: &Path, t: &Template) -> bool {
-    let json = |text: &str| {
-        let mut json: serde_json::Value = serde_json::from_str(text).ok()?;
-        json.as_object_mut()?.remove("$schema");
-        Some(json)
-    };
-    let Ok(theirs) = std::fs::read_to_string(dir.join("widget.json")) else {
-        return false;
-    };
-    let Ok(script) = manifest::read_script(dir) else {
-        return false;
-    };
-    let lines = |text: &str| text.replace("\r\n", "\n");
-    json(&theirs).is_some()
-        && json(&theirs) == json(t.file("widget.json"))
-        && lines(&script) == lines(t.file("widget.js"))
+    ["widget.json", "widget.js"]
+        .iter()
+        .all(|name| t.untouched(dir, name).is_some())
 }
 
 /// The widget that comes with Perchbar under this id.
@@ -257,18 +369,23 @@ fn installed(widgets_dir: &Path, id: &str) -> Option<(Arc<Manifest>, PathBuf)> {
 }
 
 /// What the widgets folder has under `id` once the user's own widget with
-/// that id is gone: the one of Perchbar, installed and approved as on a
-/// start, or another folder. An error when the one of Perchbar cannot be
-/// copied.
+/// that id is gone: the one of Perchbar, installed, renewed and approved as on
+/// a start, or another folder. An error when the one of Perchbar cannot be
+/// copied. `own` is the folder of the own widget, which is left alone.
 pub fn bring_back(
     data_dir: &Path,
     id: &str,
+    own: Option<&Path>,
     approvals: &mut Approvals,
 ) -> io::Result<Option<(Arc<Manifest>, PathBuf)>> {
     let widgets_dir = data_dir.join(paths::WIDGETS_DIR);
+    let target = widgets_dir.join(id);
+    let is_own = own.is_some_and(|own| same_dir(own, &target));
+    if let Some(t) = bundled(id).filter(|_| !is_own) {
+        renew(&widgets_dir, t);
+    }
     let mut found = installed(&widgets_dir, id);
     let mut copied = None;
-    let target = widgets_dir.join(id);
     if let Some(t) = bundled(id).filter(|_| found.is_none() && !target.exists()) {
         std::fs::create_dir_all(&widgets_dir)?;
         install_one(&widgets_dir, t, &target)?;
@@ -375,7 +492,7 @@ pub struct Boot {
 }
 
 /// Prepares a start over `data_dir`: installs missing templates (approving
-/// their permissions), loads the installed and local widgets, loads the
+/// their permissions), renews the ones that nobody changed, loads the installed and local widgets, loads the
 /// instances (seeding a first run) and moves any secret out of
 /// `instances.json`. Problems are logged; a start always gets a `Boot`.
 pub fn boot(data_dir: &Path) -> Boot {
@@ -399,6 +516,7 @@ pub fn boot(data_dir: &Path) -> Boot {
         })
         .ok();
     let copied = local.as_ref().map_or_else(Vec::new, |local| {
+        renew_bundled(&widgets_dir, local);
         install_bundled(&widgets_dir, local).unwrap_or_else(|e| {
             log::warn!("cannot install bundled templates: {e}");
             Vec::new()
@@ -1227,6 +1345,348 @@ mod tests {
         let entry = &boot(dir.path()).widgets["now-playing"];
         assert_eq!(entry.dir, widgets_dir.join("now-playing"));
         assert!(entry.approved.media);
+    }
+
+    /// The files of Now Playing in 0.6.0.
+    const NOW_PLAYING_0_6_0: [(&str, &str); 3] = [
+        (
+            "widget.json",
+            include_str!("../tests/fixtures/now-playing-0.6.0/widget.json"),
+        ),
+        (
+            "widget.js",
+            include_str!("../tests/fixtures/now-playing-0.6.0/widget.js"),
+        ),
+        (
+            "README.md",
+            include_str!("../tests/fixtures/now-playing-0.6.0/README.md"),
+        ),
+    ];
+
+    /// A data folder that has been started once, with the Now Playing of
+    /// 0.6.0. Returns the folder of that widget too.
+    fn with_now_playing_0_6_0() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        boot(dir.path());
+        let place = dir.path().join("widgets").join("now-playing");
+        for (name, text) in NOW_PLAYING_0_6_0 {
+            std::fs::write(place.join(name), text).unwrap();
+        }
+        (dir, place)
+    }
+
+    fn files_in(dir: &Path) -> std::collections::BTreeMap<String, String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let text = std::fs::read_to_string(e.path()).unwrap();
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, text.replace("\r\n", "\n"))
+            })
+            .collect()
+    }
+
+    /// Whether `dir` has the file `name` as this version has it.
+    fn is_new(dir: &Path, name: &str) -> bool {
+        let new = bundled("now-playing").unwrap().file(name);
+        files_in(dir)[name] == new.replace("\r\n", "\n")
+    }
+
+    const ALL_FILES: [&str; 3] = ["widget.json", "widget.js", "README.md"];
+
+    #[test]
+    fn an_unchanged_widget_of_an_earlier_release_is_renewed() {
+        for crlf in [false, true] {
+            let (dir, place) = with_now_playing_0_6_0();
+            for (name, text) in NOW_PLAYING_0_6_0 {
+                let text = text.replace("\r\n", "\n");
+                let text = if crlf {
+                    text.replace('\n', "\r\n")
+                } else {
+                    text
+                };
+                std::fs::write(place.join(name), text).unwrap();
+            }
+            std::fs::write(place.join("notes.txt"), "mine").unwrap();
+            // A copy on the taskbar with settings, a width and a group.
+            let path = dir.path().join(paths::INSTANCES_FILE);
+            let mut data = instances::load(&path);
+            let m = manifest::load(&place).unwrap();
+            let id = data.new_instance(&m);
+            let inst = data.instances.iter_mut().find(|i| i.id == id).unwrap();
+            inst.settings.insert("cover".into(), json!(false));
+            inst.max_width = Some(200);
+            let members = vec![id.clone(), data.instances[0].id.clone()];
+            data.order.retain(|o| !members.contains(o));
+            data.order.push("grp-0000000a".into());
+            data.groups.push(instances::Group {
+                id: "grp-0000000a".into(),
+                members,
+                interval: 7,
+            });
+            instances::save(&path, &data).unwrap();
+            let before = std::fs::read_to_string(&path).unwrap();
+            let approved = Approvals::load(dir.path());
+
+            for _ in 0..2 {
+                let boot = boot(dir.path());
+                for name in ALL_FILES {
+                    assert!(is_new(&place, name), "{name}");
+                }
+                assert_eq!(files_in(&place)["notes.txt"], "mine");
+                let entry = &boot.widgets["now-playing"];
+                assert!(entry.manifest.settings.iter().any(|s| s.key == "hide"));
+                // Nothing to allow again.
+                assert_eq!(entry.blocked, None);
+                assert!(entry.approved.media);
+                assert!(Approvals::load(dir.path()) == approved);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+                assert_eq!(boot.data.instances.len(), 3);
+                assert_eq!(boot.data.groups, data.groups);
+            }
+            // Nothing is left of the renewal.
+            let hidden = std::fs::read_dir(dir.path().join("widgets"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with('.'));
+            assert_eq!(hidden.count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_changed_widget_of_an_earlier_release_stays() {
+        for changed in ["widget.json", "widget.js"] {
+            let (dir, place) = with_now_playing_0_6_0();
+            let text = std::fs::read_to_string(place.join(changed)).unwrap();
+            std::fs::write(place.join(changed), text + "\n").unwrap();
+            let before = files_in(&place);
+            boot(dir.path());
+            assert_eq!(files_in(&place), before, "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_changed_readme_stays_but_the_widget_is_renewed() {
+        let (dir, place) = with_now_playing_0_6_0();
+        std::fs::write(place.join("README.md"), "my notes").unwrap();
+        boot(dir.path());
+        assert!(is_new(&place, "widget.json") && is_new(&place, "widget.js"));
+        assert_eq!(files_in(&place)["README.md"], "my notes");
+        // One that someone removed does not come back.
+        let (dir, place) = with_now_playing_0_6_0();
+        std::fs::remove_file(place.join("README.md")).unwrap();
+        boot(dir.path());
+        assert!(is_new(&place, "widget.json") && is_new(&place, "widget.js"));
+        assert!(!place.join("README.md").exists());
+    }
+
+    #[test]
+    fn a_renewal_that_stopped_halfway_is_finished() {
+        for done in ALL_FILES {
+            let (dir, place) = with_now_playing_0_6_0();
+            let t = bundled("now-playing").unwrap();
+            std::fs::write(place.join(done), t.file(done)).unwrap();
+            let partial = dir.path().join("widgets").join(".now-playing.partial");
+            std::fs::create_dir(&partial).unwrap();
+            std::fs::write(partial.join("widget.js"), "half").unwrap();
+            let boot = boot(dir.path());
+            for name in ALL_FILES {
+                assert!(is_new(&place, name), "{name} after {done:?}");
+            }
+            assert_eq!(boot.widgets["now-playing"].blocked, None);
+            assert!(!partial.exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_renewal_that_fails_leaves_the_old_widget() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for name in ["widget.json", "widget.js"] {
+            let (dir, place) = with_now_playing_0_6_0();
+            let before = files_in(&place);
+            // Others may read it, but not replace it.
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(place.join(name))
+                .unwrap();
+            let entry = &boot(dir.path()).widgets["now-playing"];
+            assert_eq!(entry.blocked, None);
+            assert_eq!(files_in(&place), before, "{name}");
+            drop(lock);
+            boot(dir.path());
+            assert!(is_new(&place, "widget.json") && is_new(&place, "widget.js"));
+        }
+        // The widget does not use the README, so that one does not count.
+        let (dir, place) = with_now_playing_0_6_0();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(place.join("README.md"))
+            .unwrap();
+        boot(dir.path());
+        assert!(is_new(&place, "widget.json") && is_new(&place, "widget.js"));
+        assert!(!is_new(&place, "README.md"));
+        drop(lock);
+        boot(dir.path());
+        assert!(is_new(&place, "README.md"));
+        // Nowhere to write: a file is in the way of the new files.
+        let (dir, place) = with_now_playing_0_6_0();
+        let before = files_in(&place);
+        std::fs::write(dir.path().join("widgets").join(".now-playing.partial"), "").unwrap();
+        assert_eq!(boot(dir.path()).widgets["now-playing"].blocked, None);
+        assert_eq!(files_in(&place), before);
+    }
+
+    #[test]
+    fn their_own_widget_with_the_id_is_never_renewed() {
+        // Loaded from a folder outside the widgets folder, and from the
+        // folder of Perchbar itself.
+        let (dir, place) = with_now_playing_0_6_0();
+        let outside = dir.path().join("mine");
+        std::fs::create_dir(&outside).unwrap();
+        for (name, text) in NOW_PLAYING_0_6_0 {
+            std::fs::write(outside.join(name), text).unwrap();
+        }
+        let before = files_in(&place);
+        for own in [&outside, &place] {
+            let local = LocalFolders::from([("now-playing".to_string(), own.clone())]);
+            approvals::save_local(&dir.path().join(paths::LOCAL_FILE), &local).unwrap();
+            boot(dir.path());
+            assert_eq!(files_in(&outside), before);
+            assert_eq!(files_in(&place), before);
+        }
+        // Nobody knows whose it is without the list.
+        spoil(&dir.path().join(paths::LOCAL_FILE), true);
+        boot(dir.path());
+        assert_eq!(files_in(&place), before);
+
+        // Another folder in the widgets folder.
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("widgets").join("copy");
+        std::fs::create_dir_all(&other).unwrap();
+        for (name, text) in NOW_PLAYING_0_6_0 {
+            std::fs::write(other.join(name), text).unwrap();
+        }
+        boot(dir.path());
+        assert_eq!(files_in(&other), before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_the_place_of_a_widget_is_not_followed() {
+        let (dir, place) = with_now_playing_0_6_0();
+        let theirs = dir.path().join("repo");
+        std::fs::rename(&place, &theirs).unwrap();
+        let before = files_in(&theirs);
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&place, &theirs])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(boot(dir.path()).widgets.contains_key("now-playing"));
+        assert_eq!(files_in(&theirs), before);
+    }
+
+    #[test]
+    fn the_widget_that_comes_back_after_a_remove_is_renewed() {
+        let (dir, place) = with_now_playing_0_6_0();
+        let after = after_remove(dir.path(), "now-playing").unwrap();
+        assert!(after.bundled);
+        let mut approvals = Approvals::load(dir.path());
+        approvals.remove("now-playing");
+        // Not when it was this folder that they loaded as their own.
+        let before = files_in(&place);
+        let own = Some(place.as_path());
+        bring_back(dir.path(), "now-playing", own, &mut approvals.clone()).unwrap();
+        assert_eq!(files_in(&place), before);
+        let elsewhere = dir.path().join("mine");
+        let own = Some(elsewhere.as_path());
+        let (m, found) = bring_back(dir.path(), "now-playing", own, &mut approvals)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found, place);
+        assert!(m.settings.iter().any(|s| s.key == "hide"));
+        assert!(is_new(&place, "widget.js"));
+        assert!(approvals.get("now-playing", &place).unwrap().media);
+    }
+
+    #[test]
+    fn an_old_widget_is_approved_again_after_a_lost_file() {
+        // Also when it cannot be renewed.
+        for stuck in [false, true] {
+            let (dir, place) = with_now_playing_0_6_0();
+            if stuck {
+                let partial = dir.path().join("widgets").join(".now-playing.partial");
+                std::fs::write(partial, "").unwrap();
+            }
+            std::fs::write(dir.path().join(paths::APPROVALS_FILE), "{ broken").unwrap();
+            let entry = &boot(dir.path()).widgets["now-playing"];
+            assert_eq!(entry.blocked, None);
+            assert_eq!(is_new(&place, "widget.js"), !stuck);
+        }
+    }
+
+    /// A widget of Perchbar that wanted one website, and wants more now.
+    fn that_asks_for_more() -> Template {
+        fn json(hosts: &[&str]) -> &'static str {
+            let json = json!({"id": "w", "name": "W", "formatVersion": 1,
+                "permissions": {"network": hosts, "media": hosts.len() > 1}});
+            json.to_string().leak()
+        }
+        let sum = |text: &str| -> &'static str { shipped::checksum(text).leak() };
+        let record = |since, network: &'static [&'static str]| Shipped {
+            since,
+            network,
+            media: network.len() > 1,
+            json: sum(json(network)),
+            script: sum(""),
+            readme: sum(""),
+        };
+        let new: &[&str] = &["a.example.com", "b.example.com"];
+        Template {
+            id: "w",
+            files: vec![("widget.json", json(new)), ("widget.js", "")].leak(),
+            shipped: vec![record("1.0.0", &["a.example.com"]), record("1.1.0", new)].leak(),
+        }
+    }
+
+    #[test]
+    fn a_renewed_widget_that_asks_for_more_waits_for_allow() {
+        let t = that_asks_for_more();
+        for lost in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let place = user_folder(dir.path(), "w", "w", &["a.example.com"]);
+            let old = json!({"id": "w", "name": "W", "formatVersion": 1,
+                "permissions": {"network": ["a.example.com"], "media": false}});
+            std::fs::write(place.join("widget.json"), old.to_string()).unwrap();
+            let first = Permissions {
+                network: vec!["a.example.com".into()],
+                media: false,
+            };
+            let mut approvals = Approvals::default();
+            if !lost {
+                approvals.set("w", &place, first.clone());
+            }
+            assert!(renew_one(dir.path(), &t).unwrap());
+            // Also at later starts, when it has the new files already.
+            for _ in 0..2 {
+                approve_lost(&mut approvals, &place, &t);
+                assert_eq!(approvals.get("w", &place), Some(first.clone()));
+                let entry = &entries(load_widgets(dir.path()), &approvals)["w"];
+                assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+                assert_eq!(entry.approved, first);
+                assert!(!renew_one(dir.path(), &t).unwrap());
+            }
+            // What the user allows stays.
+            let all = t.manifest().unwrap().permissions;
+            approvals.set("w", &place, all.clone());
+            approve_lost(&mut approvals, &place, &t);
+            assert_eq!(approvals.get("w", &place), Some(all));
+        }
     }
 
     #[test]

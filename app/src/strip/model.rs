@@ -25,6 +25,17 @@ pub enum SlotState {
     },
 }
 
+impl SlotState {
+    /// Why the widget keeps itself off the taskbar, if it does. Such a state
+    /// is in no slot.
+    pub fn hiding(&self) -> Option<&str> {
+        match self {
+            SlotState::Ok(out) | SlotState::Stale(out) => out.hide.as_deref(),
+            SlotState::Loading | SlotState::Error { .. } => None,
+        }
+    }
+}
+
 /// A group member. `widget_dir` lets the renderer resolve custom icon files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Member {
@@ -58,7 +69,8 @@ pub struct Slot {
 pub struct StripModel {
     /// Left to right.
     pub slots: Vec<Slot>,
-    /// Bumped each time `slots` or `ran_at` changes.
+    /// Bumped each time `slots`, `ran_at` or the reason of a hiding widget
+    /// changes.
     pub generation: u64,
     /// When the last good run ended, for instances whose output has a moving
     /// bar.

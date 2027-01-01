@@ -60,10 +60,9 @@ export default async function update({ settings, media, action }) {
   }
 
   if (!player || isEmpty(player)) {
-    return {
-      blocks: [{ type: "icon", name: "music", color: "muted" }],
-      tooltip: anyPlayer ? "Nothing is playing" : "Spotify is not playing",
-    };
+    const tooltip = anyPlayer ? "Nothing is playing" : "Spotify is not playing";
+    if (settings.hide) return { hide: tooltip };
+    return { blocks: [{ type: "icon", name: "music", color: "muted" }], tooltip };
   }
 
   const { title, artist, album, appName } = player;

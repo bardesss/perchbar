@@ -91,7 +91,10 @@ export interface ReplacedView {
 }
 
 export interface StatusView {
-  /** `loading`, `ok`, `stale`, `error`, `hidden` or `blocked`. */
+  /**
+   * `loading`, `ok`, `stale`, `error`, `hidden`, `blocked` or `hiding`: the
+   * widget is on, and took itself off the taskbar for now. `message` is why.
+   */
   state: string;
   text: string | null;
   message: string | null;

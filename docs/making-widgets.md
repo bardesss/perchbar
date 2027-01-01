@@ -225,6 +225,18 @@ These need Perchbar 0.6.0 or newer:
 }
 ```
 
+#### Nothing to show
+
+A widget that has nothing to show can leave the taskbar for a while. It then returns only `hide`, with the reason. This needs Perchbar 0.7.0 or newer:
+
+```json
+{ "hide": "Nothing is playing" }
+```
+
+The widget takes no space on the taskbar, and a group skips it. It keeps running as always, and comes back as soon as it returns `blocks` or `frames` again. Until its first run is done, after Perchbar starts or a setting changes, it shows for a moment like any other widget. When a run fails, it stays hidden until the next run that works. The settings window shows the reason, so make it a short text of at most 120 characters that says why the widget is gone. `hide` without a reason, or next to other fields, is an error.
+
+Some people will look for a widget that is gone, so make hiding a setting that is off by default.
+
 #### Buttons
 
 A `text`, `icon` or `image` block becomes a button when you give it an `action`. This needs Perchbar 0.6.0 or newer:
@@ -401,7 +413,7 @@ Perchbar itself never writes a title, artist or album to its log file. When your
 | 64 KB of storage | `storage.set` fails and keeps the old value |
 | 16 frames, 8 blocks per frame | The run fails: `bad output` |
 | 128 KB of returned data | The run fails: `output too large` |
-| 120 characters per text or `label`, 500 per tooltip | The text is cut off |
+| 120 characters per text, `label` or `hide`, 500 per tooltip | The text is cut off |
 | 64 characters per `action` | The run fails: `bad output` |
 | 5 clicks waiting for their run | More clicks are dropped |
 | 60 values in a `spark` | The last 60 are used |

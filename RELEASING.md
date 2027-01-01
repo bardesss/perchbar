@@ -13,6 +13,8 @@
 
 The workflow fails if the tag does not match the version in both files.
 
+Perchbar replaces a widget from `widgets/` on the PCs of people who did not change it. It knows those by the checksums in `app/src/shipped.rs`. When you change a widget, a test fails and prints the record to add there. Leave the other records as they are: without the one of a released version, people who still have that version keep the old widget.
+
 A release has these files:
 
 - `Perchbar-<version>-x64-setup.exe` and `Perchbar-<version>-arm64-setup.exe`

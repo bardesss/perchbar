@@ -1,0 +1,52 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "now-playing",
+  "name": "Now Playing",
+  "description": "The song in Spotify or another player, with its cover and buttons.",
+  "author": "Perchbar",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 60,
+  "settings": [
+    {
+      "key": "player",
+      "label": "Player",
+      "kind": "select",
+      "options": ["Spotify", "Any player"],
+      "default": "Spotify"
+    },
+    {
+      "key": "cover",
+      "label": "Show cover",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "song",
+      "label": "Show song",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "controls",
+      "label": "Show controls",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "progress",
+      "label": "Show progress (with the song)",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "key": "scroll",
+      "label": "Scroll long names (uses more CPU)",
+      "kind": "toggle",
+      "default": false
+    }
+  ],
+  "permissions": {
+    "media": true
+  }
+}

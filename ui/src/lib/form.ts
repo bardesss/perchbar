@@ -272,6 +272,7 @@ export function statusLine(inst: Pick<InstanceView, "hidden" | "status">): strin
   if (inst.hidden) return "Not on the taskbar";
   const { state, text, message } = inst.status;
   if ((state === "error" || state === "blocked") && message) return message;
+  if (state === "hiding") return `Hidden: ${message}`;
   if (text) return text;
   return state === "loading" ? "Loading" : "";
 }

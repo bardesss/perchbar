@@ -2307,6 +2307,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "resvg",
+ "ring",
  "roxmltree",
  "rquickjs",
  "rustls",
