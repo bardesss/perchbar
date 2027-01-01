@@ -43,12 +43,19 @@ export function reviewIntro(name: string, firstReview: boolean): string | undefi
 
 /**
  * What installing over a missing widget carries over: a local widget whose
- * folder is missing, or widgets left from one that is not loaded.
+ * folder is missing, widgets left from one that is not loaded, or those of a
+ * widget of Perchbar.
  */
 export function replaceNotice(id: string, r: ReplacedView): string {
   const one = r.instances === 1;
   const what = r.secrets ? "settings and saved keys" : "settings";
   const count = `${r.instances} ${one ? "widget" : "widgets"}`;
+  if (r.bundled !== null) {
+    const head = `This takes the place of ${r.bundled} of Perchbar.`;
+    const back = "Remove widget on its page brings that one back.";
+    if (r.instances === 0) return `${head} ${back}`;
+    return `${head} ${count} on your taskbar ${one ? "keeps its" : "keep their"} ${what}. ${back}`;
+  }
   if (r.folder === null) {
     return `Perchbar still has ${count} from an earlier ${id} on your taskbar. This folder takes ${one ? "it" : "them"} over, and ${one ? "it keeps its" : "they keep their"} ${what}.`;
   }

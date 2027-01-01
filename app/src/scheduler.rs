@@ -74,6 +74,8 @@ struct SaverState {
     /// The newest snapshot not yet written.
     latest: Option<Instances>,
     writing: bool,
+    /// The last write failed, so the file is behind.
+    failed: bool,
     closed: bool,
 }
 
@@ -120,11 +122,13 @@ impl Saver {
                     if let Some(snapshot) = s.latest.take() {
                         s.writing = true;
                         drop(s);
-                        if let Err(e) = writer(&path, &snapshot) {
+                        let written = writer(&path, &snapshot);
+                        if let Err(e) = &written {
                             log::warn!("cannot save instances: {e}");
                         }
                         s = lock.lock().unwrap_or_else(|p| p.into_inner());
                         s.writing = false;
+                        s.failed = written.is_err();
                         cv.notify_all();
                     } else if s.closed {
                         return;
@@ -147,19 +151,21 @@ impl Saver {
     /// Queues a snapshot. Never blocks on the disk, except in the fallback
     /// mode where there is no saver thread.
     fn submit(&self, snapshot: Instances) {
+        let (lock, cv) = &*self.state;
         if let Some((path, writer)) = &self.fallback {
-            if let Err(e) = writer(path, &snapshot) {
+            let written = writer(path, &snapshot);
+            if let Err(e) = &written {
                 log::warn!("cannot save instances: {e}");
             }
+            lock.lock().unwrap_or_else(|p| p.into_inner()).failed = written.is_err();
             return;
         }
-        let (lock, cv) = &*self.state;
         lock.lock().unwrap_or_else(|p| p.into_inner()).latest = Some(snapshot);
         cv.notify_all();
     }
 
     /// Waits up to `timeout` for queued snapshots to reach the disk. Returns
-    /// whether everything was written.
+    /// whether the file has the newest one.
     fn flush(&self, timeout: Duration) -> bool {
         let (lock, cv) = &*self.state;
         let deadline = std::time::Instant::now() + timeout;
@@ -174,7 +180,7 @@ impl Saver {
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
-        true
+        !s.failed
     }
 }
 

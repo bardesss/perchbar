@@ -14,6 +14,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Changed
 
+- **Load from folder...** lets your own widget take the place of a widget of Perchbar with the same `id`. It asks first, and the places and settings on your taskbar stay. **Remove widget** brings the one of Perchbar back.
 - The settings window shows every widget in one of two lists: **On your taskbar** or **Available widgets**. The switch moves a widget between them and its settings stay. A widget that you switch on goes to the end of the taskbar.
 - The settings of Perchbar itself are on their own page, behind **Settings** at the bottom left. A dot there means that there is a new version.
 - **Load from folder...** is always at the bottom of the lists and opens the folder picker right away.
@@ -23,7 +24,8 @@ What changed for people who use Perchbar, newest version first. The format follo
 ### Fixed
 
 - Your own widget from **Load from folder...** stays when a new version of Perchbar brings a widget with the same `id`. Before, the one of Perchbar took its place on the taskbar without a word. The settings window now tells you that there are two, and how to use the other one.
-- A widget folder that you copy by hand into the `widgets` folder no longer gets the websites of a widget of Perchbar with the same `id` by itself. It waits for **Allow**, unless you allowed that `id` before.
+- A widget folder that you copy by hand into the `widgets` folder waits for **Allow** before it can use the network, also when you allowed another folder with the same `id` before. What you allowed in an older version stays.
+- The question before **Remove widget** names the widget that you get in its place, if there is one. When Perchbar cannot save your taskbar, it does not remove the widget.
 - When the list of the widgets that you loaded from a folder (`local.json`) is damaged, it stays where it is, and the settings window tells you where the file is and how to get your widgets back. Before, Perchbar forgot those widgets.
 - A widget works with a website whose root certificate Windows has not downloaded yet. Before, it failed with "UnknownIssuer" in the log until another program had opened a website with the same root.
 - A click between the characters of "+N" opens the list too. All of a widget now reacts to the mouse as well, not only its text and icons.

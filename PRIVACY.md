@@ -56,7 +56,7 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 - your widgets, their settings and their order, and the settings of Perchbar itself
 - what each widget remembers, such as the last prices
 - when Perchbar last looked for a new version, what it found and the release notes of that version, the version it is installing, when a download last failed, how often automatic downloads of a version failed, why the last installation failed, and when it tried to install a version automatically, in `update.json`
-- what you approved for each widget, in `approvals.json` and, for what is playing, `media-approvals.json`, and the location of widget folders you added yourself
+- what you approved for each widget, in `approvals.json`, for which folder and whether it may see what is playing, in `approved-folders.json`, and the location of widget folders you added yourself
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
 - a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
 

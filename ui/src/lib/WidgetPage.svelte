@@ -121,7 +121,7 @@
   {#if widget?.local || missing}
     <div class="actions">
       <ConfirmRemove
-        question={removeQuestion(name, bundled)}
+        question={removeQuestion(name, widget?.afterRemove ?? missing?.afterRemove)}
         label="Remove widget"
         {busy}
         onconfirm={remove}

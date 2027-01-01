@@ -389,7 +389,7 @@
     </ConfirmRemove>
     {#if widget?.local || missing}
       <ConfirmRemove
-        question={removeQuestion(`${widget?.name ?? missing?.id} with all its copies and their settings`, bundled)}
+        question={removeQuestion(`${widget?.name ?? missing?.id} with all its copies and their settings`, widget?.afterRemove ?? missing?.afterRemove)}
         label="Remove widget"
         {busy}
         onconfirm={uninstall}

@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -26,7 +27,7 @@ use crate::paths::LOCAL_FILE;
 use crate::prefs::{self, AppPrefs, Autostart, AutostartNote};
 use crate::scheduler::{SchedulerHandle, WidgetEntry};
 use crate::secrets::{SecretStore, SECRET_MAX_CHARS};
-use crate::setup;
+use crate::setup::{self, AfterRemove};
 use crate::strip::model::SlotState;
 use crate::strip::placement::{Place, Side};
 use crate::update::{is_installed, UpdateService, UpdateView, Updates};
@@ -143,8 +144,9 @@ impl Registry {
 pub struct MissingLocalView {
     pub id: String,
     pub folder: String,
-    /// See `WidgetView`.
+    /// Both as in `WidgetView`.
     pub bundled: Option<String>,
+    pub after_remove: Option<AfterRemove>,
 }
 
 /// What `inspect_folder` found in a folder. Nothing in it ran. All text
@@ -168,12 +170,14 @@ pub struct FolderReport {
     pub errors: Vec<String>,
 }
 
-/// The missing widget an install would replace.
+/// The widget an install would replace: a missing one, or one of Perchbar.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplacedView {
     /// Its old folder, when local.json names one.
     pub folder: Option<String>,
+    /// The name of the widget of Perchbar whose place it takes, if it does.
+    pub bundled: Option<String>,
     /// How many of its instances are on the taskbar.
     pub instances: usize,
     /// Whether any of them has a saved secret.
@@ -201,6 +205,8 @@ pub struct WidgetView {
     /// For a local widget: the name of the widget of Perchbar with the same
     /// id, which is not used.
     pub bundled: Option<String>,
+    /// For a local widget: what is there once it is removed.
+    pub after_remove: Option<AfterRemove>,
 }
 
 /// Where an instance is, in words the page can show.
@@ -532,18 +538,25 @@ impl AppState {
                     LocalKind::Registered(dir) => Some(dir),
                     _ => None,
                 };
-                let first_review = e.blocked.is_some() && reg.approvals.get(id).is_none();
-                widget_view(id, e, folder.as_ref(), first_review)
+                let first_review = e.blocked.is_some() && reg.approvals.get(id, &e.dir).is_none();
+                let after = folder
+                    .as_ref()
+                    .and_then(|_| setup::after_remove(&self.data_dir, id));
+                widget_view(id, e, folder.as_ref(), after, first_review)
             })
             .collect();
         let missing_local = reg
             .local
             .iter()
             .filter(|(id, _)| !entries.contains_key(*id))
-            .map(|(id, dir)| MissingLocalView {
-                id: id.clone(),
-                folder: dir.display().to_string(),
-                bundled: setup::bundled_name(id),
+            .map(|(id, dir)| {
+                let after_remove = setup::after_remove(&self.data_dir, id);
+                MissingLocalView {
+                    id: id.clone(),
+                    folder: dir.display().to_string(),
+                    bundled: bundled_name(after_remove.as_ref()),
+                    after_remove,
+                }
             })
             .collect();
         widgets.sort_by(|a, b| {
@@ -987,8 +1000,14 @@ impl AppState {
         report.permissions = m.permissions.clone();
         // An id is free when nothing is registered under it. A local
         // widget whose folder is missing may be pointed at a new folder.
+        // One of Perchbar makes room for it, and comes back after a remove.
         let widgets = self.sched.widgets();
-        if widgets.contains_key(&m.id) {
+        let bundled = widgets
+            .get(&m.id)
+            .filter(|e| setup::is_bundled(&self.data_dir, &m.id, &e.dir))
+            .filter(|e| !same_dir(&e.dir, &folder))
+            .map(|e| e.manifest.name.clone());
+        if widgets.contains_key(&m.id) && bundled.is_none() {
             let message = match reg.kind(&widgets, &m.id) {
                 LocalKind::Registered(_) => format!(
                     "The widget \"{}\" is already loaded from a folder. Use Reload on it, or change the id in widget.json.",
@@ -1018,12 +1037,13 @@ impl AppState {
         let old = match reg.kind(&widgets, &m.id) {
             LocalKind::Missing(old) if same_dir(&old, &folder) => None,
             LocalKind::Missing(old) => Some(Some(old)),
-            _ if !ids.is_empty() => Some(None),
+            _ if bundled.is_some() || !ids.is_empty() => Some(None),
             _ => None,
         };
         if let Some(old) = old {
             report.replaces = Some(ReplacedView {
                 folder: old.map(|o| o.display().to_string()),
+                bundled,
                 instances: ids.len(),
                 secrets: ids.iter().any(|i| !self.secrets.keys_set(i).is_empty()),
             });
@@ -1056,16 +1076,17 @@ impl AppState {
         }
         if report.replaces.is_some() && !replace {
             return Err(CommandError::new(format!(
-                "This folder would replace the missing widget \"{}\" and take over its widgets on the taskbar. Review it again and confirm the replace.",                m.id
+                "This folder would replace the widget \"{}\" and take over its widgets on the taskbar. Review it again and confirm the replace.",                m.id
             )));
         }
         let id = m.id.clone();
         let mut next = reg.clone();
-        next.approvals.set(&id, m.permissions.clone());
+        next.approvals.set(&id, &folder, m.permissions.clone());
         next.local.insert(id.clone(), folder.clone());
         self.save_registry(&next, &reg)?;
         *reg = next;
-        let entry = approvals::entry(Arc::new(m), folder, reg.approvals.get(&id).as_ref());
+        let approved = reg.approvals.get(&id, &folder);
+        let entry = approvals::entry(Arc::new(m), folder, approved.as_ref());
         self.sched.upsert_widget(&id, entry);
         log::info!("installed local widget {id}");
         Ok(id)
@@ -1088,7 +1109,8 @@ impl AppState {
                 m.id
             )));
         }
-        let entry = approvals::entry(Arc::new(m), folder, reg.approvals.get(id).as_ref());
+        let approved = reg.approvals.get(id, &folder);
+        let entry = approvals::entry(Arc::new(m), folder, approved.as_ref());
         if entry.blocked.is_some() {
             log::info!("{id} asks for new permissions; waiting for review");
         }
@@ -1107,7 +1129,7 @@ impl AppState {
             return Err(permissions_changed());
         }
         let mut next = reg.clone();
-        next.approvals.set(id, asked.clone());
+        next.approvals.set(id, &current.dir, asked.clone());
         self.save_registry(&next, &reg)?;
         *reg = next;
         let entry = approvals::entry(current.manifest, current.dir, Some(&asked));
@@ -1116,11 +1138,29 @@ impl AppState {
         Ok(())
     }
 
+    /// Undoes a remove that could not be saved: `removed` were taken out of
+    /// `before`, which gave `after`.
+    fn put_back(
+        &self,
+        before: Instances,
+        after: Instances,
+        removed: Vec<Instance>,
+    ) -> CommandResult<()> {
+        self.edit(|data| {
+            if *data == after {
+                *data = before;
+            } else {
+                // Something else changed meanwhile: they go to the end.
+                data.instances.extend(removed);
+            }
+            Ok(())
+        })
+    }
+
     /// Removes a local widget and every instance of it (with their secrets,
     /// storage and log books). The user's folder is left alone. What else has
-    /// that id, such as a widget of Perchbar, can be used from then on. The
-    /// files are saved first, so a failed save changes nothing that is used:
-    /// the id is still that of the local widget.
+    /// that id, such as a widget of Perchbar, can be used from then on. When
+    /// something cannot be saved, everything is put back.
     pub fn remove_widget(&self, id: &str) -> CommandResult<()> {
         let mut reg = self.registry();
         let registered = match reg.kind(&self.sched.widgets(), id) {
@@ -1131,25 +1171,46 @@ impl AppState {
         let mut next = reg.clone();
         next.local.remove(id);
         next.approvals.remove(id);
-        let other = setup::bring_back(&self.data_dir, id, &mut next.approvals);
-        self.save_registry(&next, &reg)?;
-        *reg = next;
-        let removed = self.edit(|data| {
-            let ids: Vec<String> = data
-                .instances
-                .iter()
-                .filter(|i| i.widget == id)
-                .map(|i| i.id.clone())
-                .collect();
+        let other =
+            setup::bring_back(&self.data_dir, id, &mut next.approvals).map_err(|e| {
+                log::warn!("cannot install the {id} template: {e}");
+                CommandError::new(
+                    "Cannot put back the widget of Perchbar with this id, so yours is not removed. Is the disk full?",
+                )
+            })?;
+        // The taskbar goes first: when Perchbar stops halfway, no other widget
+        // gets the places and settings of this one.
+        let before = self.edit(|data| {
+            let before = data.clone();
             data.instances.retain(|i| i.widget != id);
-            Ok(ids)
+            Ok(before)
         })?;
+        let after = self.sched.snapshot();
+        let removed: Vec<Instance> = before
+            .instances
+            .iter()
+            .filter(|i| i.widget == id)
+            .cloned()
+            .collect();
+        let saved = if removed.is_empty() || self.sched.flush_saves(SAVE_WAIT) {
+            self.save_registry(&next, &reg)
+        } else {
+            Err(CommandError::new(
+                "Cannot save your taskbar, so the widget is not removed",
+            ))
+        };
+        if let Err(e) = saved {
+            self.put_back(before, after, removed)?;
+            return Err(e);
+        }
+        *reg = next;
         for inst in &removed {
-            self.forget_instance(inst);
+            self.forget_instance(&inst.id);
         }
         log::info!("removed local widget {id}");
         if let Some((m, dir)) = other {
-            let entry = approvals::entry(m, dir, reg.approvals.get(id).as_ref());
+            let approved = reg.approvals.get(id, &dir);
+            let entry = approvals::entry(m, dir, approved.as_ref());
             self.sched.upsert_widget(id, entry);
         } else if registered {
             self.sched.remove_widget(id);
@@ -1202,10 +1263,20 @@ fn simplify(p: PathBuf) -> PathBuf {
     }
 }
 
+/// How long a remove waits until the taskbar is saved.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+
+/// The widget of Perchbar that a local one keeps from being used.
+fn bundled_name(after_remove: Option<&AfterRemove>) -> Option<String> {
+    let other = after_remove.filter(|a| a.bundled)?;
+    Some(other.name.clone())
+}
+
 fn widget_view(
     id: &str,
     e: &WidgetEntry,
     folder: Option<&PathBuf>,
+    after_remove: Option<AfterRemove>,
     first_review: bool,
 ) -> WidgetView {
     let m = &e.manifest;
@@ -1227,7 +1298,8 @@ fn widget_view(
         local: folder.is_some(),
         blocked: e.blocked.clone(),
         folder: folder.map(|f| f.display().to_string()),
-        bundled: folder.and_then(|_| setup::bundled_name(id)),
+        bundled: bundled_name(after_remove.as_ref()),
+        after_remove,
     }
 }
 
@@ -2323,7 +2395,9 @@ mod tests {
     }
 
     fn approved_on_disk(rig: &Rig, id: &str) -> Option<Permissions> {
-        Approvals::load(rig.dir.path()).get(id)
+        let local = local_on_disk(rig).remove(id);
+        let dir = local.unwrap_or_else(|| rig.dir.path().join("widgets").join(id));
+        Approvals::load(rig.dir.path()).get(id, &dir)
     }
 
     fn path_str(p: &std::path::Path) -> String {
@@ -2369,7 +2443,8 @@ mod tests {
         let dir = local_folder(&rig, "bitcoin-price", &["evil.example.com"]);
         let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
         assert_eq!(report.id, "bitcoin-price");
-        assert!(report.errors.iter().any(|e| e.contains("bitcoin-price")));
+        // It may take that place, but only after a yes.
+        assert!(report.replaces.is_some());
         assert!(rig
             .state
             .install_local(&path_str(&dir), &network(&["evil.example.com"]), false)
@@ -2506,7 +2581,7 @@ mod tests {
         assert_eq!(approved_on_disk(&rig, "mine"), Some(media));
 
         rig.state.remove_widget("mine").unwrap();
-        for name in ["approvals.json", "media-approvals.json"] {
+        for name in ["approvals.json", "approved-folders.json"] {
             let text = std::fs::read_to_string(rig.dir.path().join(name)).unwrap();
             assert!(!text.contains("mine"), "{name}");
         }
@@ -2860,6 +2935,79 @@ mod tests {
         assert_eq!(approved_on_disk(&rig, "bitcoin-price"), None);
     }
 
+    /// What the page is told comes in place of a local widget.
+    fn after_remove(rig: &Rig, id: &str) -> Value {
+        let view = serde_json::to_value(rig.state.get_state().unwrap()).unwrap();
+        let widgets = view["widgets"].as_array().unwrap();
+        let w = widgets.iter().find(|w| w["id"] == id).unwrap();
+        w["afterRemove"].clone()
+    }
+
+    #[tokio::test]
+    async fn the_page_knows_what_comes_after_a_remove() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        let perchbar = serde_json::json!({"name": "Bitcoin Price", "bundled": true});
+        assert_eq!(after_remove(&rig, "bitcoin-price"), perchbar);
+        // Another folder with that id goes before a new copy of Perchbar.
+        let copy = rig.dir.path().join("widgets").join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        write_manifest(&copy, "bitcoin-price", &[]);
+        std::fs::write(copy.join("widget.js"), "").unwrap();
+        assert_eq!(after_remove(&rig, "bitcoin-price")["bundled"], false);
+        rig.state.remove_widget("bitcoin-price").unwrap();
+        assert_eq!(rig.state.sched.widgets()["bitcoin-price"].dir, copy);
+    }
+
+    #[tokio::test]
+    async fn the_page_knows_that_a_widget_in_the_widgets_folder_stays() {
+        let rig = Rig::start();
+        let dir = rig.dir.path().join("widgets").join("mine");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_manifest(&dir, "mine", &[]);
+        std::fs::write(dir.join("widget.js"), "").unwrap();
+        rig.state
+            .install_local(&path_str(&dir), &network(&[]), false)
+            .unwrap();
+        assert_eq!(after_remove(&rig, "mine")["bundled"], false);
+        let outside = local_folder(&rig, "outside", &[]);
+        rig.state
+            .install_local(&path_str(&outside), &network(&[]), false)
+            .unwrap();
+        assert_eq!(after_remove(&rig, "outside"), Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_remove_fails_when_the_bundled_one_cannot_be_copied() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        // The copy starts in a folder with this name: a file is in the way.
+        let widgets_dir = rig.dir.path().join("widgets");
+        std::fs::create_dir_all(&widgets_dir).unwrap();
+        std::fs::write(widgets_dir.join(".bitcoin-price.partial"), "").unwrap();
+        assert!(rig.state.remove_widget("bitcoin-price").is_err());
+        let view = rig.state.get_state().unwrap();
+        assert!(view.instances.iter().any(|i| i.widget == "bitcoin-price"));
+        assert!(local_on_disk(&rig).contains_key("bitcoin-price"));
+    }
+
+    #[tokio::test]
+    async fn a_remove_gives_the_id_away_only_after_the_taskbar_is_saved() {
+        let rig = Rig::start();
+        own_bitcoin(&rig);
+        assert!(rig
+            .state
+            .sched
+            .flush_saves(std::time::Duration::from_secs(5)));
+        // The taskbar cannot be saved: a folder is in the way.
+        std::fs::create_dir(rig.dir.path().join("instances.json.tmp")).unwrap();
+        assert!(rig.state.remove_widget("bitcoin-price").is_err());
+        assert!(local_on_disk(&rig).contains_key("bitcoin-price"));
+        assert!(approved_on_disk(&rig, "bitcoin-price").is_some());
+        let view = rig.state.get_state().unwrap();
+        assert!(view.instances.iter().any(|i| i.widget == "bitcoin-price"));
+    }
+
     #[tokio::test]
     async fn remove_widget_save_failure_changes_nothing() {
         let rig = Rig::start();
@@ -2883,7 +3031,7 @@ mod tests {
         for blocked in [
             "local.json.tmp",
             "approvals.json.tmp",
-            "media-approvals.json.tmp",
+            "approved-folders.json.tmp",
         ] {
             let rig = Rig::start();
             let dir = local_folder(&rig, "mine", &["a.example.com"]);
@@ -2912,7 +3060,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreadable_registry_refuses_changes() {
-        for name in ["approvals.json", "media-approvals.json"] {
+        for name in ["approvals.json", "approved-folders.json"] {
             let rig = Rig::start_prepared(|data| {
                 std::fs::create_dir(data.join(name)).unwrap();
                 std::fs::write(data.join(name).join("keep"), "x").unwrap();
@@ -2928,6 +3076,66 @@ mod tests {
             assert!(rig.dir.path().join(name).join("keep").is_file());
             assert!(!rig.dir.path().join("local.json").exists());
         }
+    }
+
+    #[tokio::test]
+    async fn their_own_widget_can_take_the_place_of_a_bundled_one() {
+        let rig = Rig::start();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        let view = rig.state.get_state().unwrap();
+        let inst = view.instances.iter().find(|i| i.widget == "bitcoin-price");
+        let inst = inst.unwrap().id.clone();
+        let dir = local_folder(&rig, "bitcoin-price", &["mine.example.com"]);
+        let hosts = network(&["mine.example.com"]);
+        let report = serde_json::to_value(rig.state.inspect_folder(&path_str(&dir)).unwrap());
+        let report = report.unwrap();
+        assert_eq!(report["errors"], json!([]));
+        assert_eq!(report["replaces"]["bundled"], "Bitcoin Price");
+        assert_eq!(report["replaces"]["instances"], 1);
+        // Only after they confirm it.
+        assert!(rig
+            .state
+            .install_local(&path_str(&dir), &hosts, false)
+            .is_err());
+        assert!(!local_on_disk(&rig).contains_key("bitcoin-price"));
+        rig.state
+            .install_local(&path_str(&dir), &hosts, true)
+            .unwrap();
+        let entry = rig.state.sched.widgets()["bitcoin-price"].clone();
+        assert_eq!(entry.manifest.name, "Mine");
+        assert_eq!(entry.approved, hosts);
+        let view = rig.state.get_state().unwrap();
+        assert!(view.instances.iter().any(|i| i.id == inst));
+        // It stays after a restart, and Remove brings the other one back.
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        assert_eq!(
+            rig.state.sched.widgets()["bitcoin-price"].manifest.name,
+            "Mine"
+        );
+        rig.state.remove_widget("bitcoin-price").unwrap();
+        let entry = rig.state.sched.widgets()["bitcoin-price"].clone();
+        assert_eq!(entry.manifest.name, "Bitcoin Price");
+        assert_eq!(entry.blocked, None);
+    }
+
+    #[tokio::test]
+    async fn their_own_widget_does_not_take_the_place_of_another_folder() {
+        let rig = Rig::start();
+        let installed = rig.dir.path().join("widgets").join("theirs");
+        std::fs::create_dir_all(&installed).unwrap();
+        write_manifest(&installed, "theirs", &[]);
+        std::fs::write(installed.join("widget.js"), "").unwrap();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        let dir = local_folder(&rig, "theirs", &[]);
+        let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
+        assert!(!report.errors.is_empty());
+        let e = rig
+            .state
+            .install_local(&path_str(&dir), &network(&[]), true);
+        assert!(e.is_err());
     }
 
     /// The way out that the page gives for a damaged local.json.

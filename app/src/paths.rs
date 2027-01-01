@@ -71,13 +71,14 @@ pub fn log_file() -> PathBuf {
 
 /// File name of the approved permissions per widget, in the data folder.
 pub const APPROVALS_FILE: &str = "approvals.json";
-/// File name of the widgets that may see what is playing, in the data folder.
-pub const MEDIA_APPROVALS_FILE: &str = "media-approvals.json";
+/// File name of the folders those approvals are for, and which of them may see
+/// what is playing, in the data folder.
+pub const APPROVED_FOLDERS_FILE: &str = "approved-folders.json";
 /// File name of the local widget folders, in the data folder.
 pub const LOCAL_FILE: &str = "local.json";
 
 /// `{ "<widget-id>": { "network": [..] } }`: what the user approved, except
-/// for [`MEDIA_APPROVALS_FILE`].
+/// for [`APPROVED_FOLDERS_FILE`].
 pub fn approvals_file() -> PathBuf {
     data_dir().join(APPROVALS_FILE)
 }
