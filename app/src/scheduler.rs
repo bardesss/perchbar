@@ -2364,9 +2364,12 @@ mod tests {
         });
         // The first run waits for its start jitter, so this lands before it.
         rig.secrets.set(&id(1), "apiKey", "sk-12345").unwrap();
+        // Left from another widget: this one has no setting for it.
+        rig.secrets.set(&id(1), "otherKey", "sk-67890").unwrap();
         advance(3).await;
         let settings = got.lock().unwrap().clone().expect("a run");
         assert_eq!(settings["apiKey"], json!("sk-12345"));
+        assert!(!settings.contains_key("otherKey"));
         assert_eq!(settings["city"], json!("Oslo"));
         // Nothing secret went into the instance data.
         assert!(!rig.handle.snapshot().instances[0]

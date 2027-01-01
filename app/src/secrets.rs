@@ -278,16 +278,14 @@ impl SecretStore {
     }
 
     /// Deletes all of the instance's secrets.
-    pub fn remove_instance(&self, instance_id: &str) {
+    pub fn remove_instance(&self, instance_id: &str) -> io::Result<()> {
         if !valid_id(instance_id) {
-            return;
+            return Err(bad_id());
         }
         let _g = self.guard();
-        let path = self.file(instance_id);
-        if let Err(e) = std::fs::remove_file(&path) {
-            if e.kind() != io::ErrorKind::NotFound {
-                log::warn!("cannot remove {}: {e}", path.display());
-            }
+        match std::fs::remove_file(self.file(instance_id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 
@@ -488,7 +486,7 @@ mod tests {
         // Other instances are separate.
         assert!(s.load("inst-00000002").values.is_empty());
 
-        s.remove_instance(ID);
+        s.remove_instance(ID).unwrap();
         assert!(!s.file(ID).exists());
         assert!(s.keys_set(ID).is_empty());
     }

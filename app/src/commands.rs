@@ -180,8 +180,9 @@ pub struct ReplacedView {
     pub bundled: Option<String>,
     /// How many instances it takes over, hidden ones too.
     pub instances: usize,
-    /// Whether any of them has a saved secret that the new widget gets: one
-    /// that it has a setting for.
+    /// Whether any of them has a saved secret. In the place of a widget of
+    /// Perchbar these are deleted; else the new widget gets those that it has
+    /// a setting for.
     pub secrets: bool,
 }
 
@@ -672,7 +673,9 @@ impl AppState {
 
     /// Deletes a removed instance's secrets, storage file and log book.
     fn forget_instance(&self, id: &str) {
-        self.secrets.remove_instance(id);
+        if let Err(e) = self.secrets.remove_instance(id) {
+            log::warn!("cannot remove the secrets of {id}: {e}");
+        }
         self.logbook.remove(id);
         // A run still in flight saves its storage (and may log) when it
         // ends, so the rest waits until no run of the instance is going.
@@ -1053,12 +1056,7 @@ impl AppState {
                 folder: old.map(|o| o.display().to_string()),
                 bundled,
                 instances: ids.len(),
-                secrets: ids.iter().any(|i| {
-                    let set = self.secrets.keys_set(i);
-                    m.settings
-                        .iter()
-                        .any(|f| f.kind == SettingKind::Secret && set.contains(&f.key))
-                }),
+                secrets: ids.iter().any(|i| !self.secrets.keys_set(i).is_empty()),
             });
         }
         (report, Some((folder, m)))
@@ -1069,7 +1067,8 @@ impl AppState {
     /// now asks for anything more, nothing is installed. Pointing a missing
     /// local widget, or instances left from a widget that is not loaded, at
     /// this folder needs `replace`, and so does taking the place of a widget
-    /// of Perchbar.
+    /// of Perchbar. The saved secrets of that one are deleted: they were not
+    /// entered for this widget.
     /// Returns the id.
     pub fn install_local(
         &self,
@@ -1094,6 +1093,20 @@ impl AppState {
             )));
         }
         let id = m.id.clone();
+        if report.replaces.is_some_and(|r| r.bundled.is_some()) {
+            // Before anything is saved: a key that is lost when that fails is
+            // better than one that the new widget gets.
+            for inst in self.sched.snapshot().instances {
+                if inst.widget == id {
+                    self.secrets.remove_instance(&inst.id).map_err(|e| {
+                        log::warn!("cannot remove the secrets of {}: {e}", inst.id);
+                        CommandError::new(
+                            "Cannot delete the saved API keys of the widget of Perchbar, so it is not replaced",
+                        )
+                    })?;
+                }
+            }
+        }
         let mut next = reg.clone();
         next.approvals.set(&id, &folder, m.permissions.clone());
         next.local.insert(id.clone(), folder.clone());
@@ -3209,16 +3222,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn their_own_widget_gets_the_saved_keys_it_has_a_setting_for() {
-        type Seen = Arc<Mutex<Map<String, Value>>>;
+    async fn their_own_widget_never_gets_the_keys_of_perchbars() {
+        type Seen = Arc<Mutex<Vec<(String, bool)>>>;
         let start = |dir: tempfile::TempDir, seen: &Seen| {
             let seen = seen.clone();
             let boot = setup::boot(dir.path());
             Rig::start_in(dir, boot.widgets, boot.data, |_| {
                 Arc::new(move |ctx| {
-                    if ctx.manifest.id == "rotating-prices" {
-                        *seen.lock().unwrap() = ctx.settings.clone();
-                    }
+                    let has_key = ctx.settings.contains_key("finnhubKey");
+                    let run = (ctx.manifest.name.clone(), has_key);
+                    seen.lock().unwrap().push(run);
                     Box::pin(async { Ok::<_, RunError>(out("x")) })
                 })
             })
@@ -3226,44 +3239,64 @@ mod tests {
         let wait = || tokio::time::sleep(Duration::from_secs(5));
         let seen = Seen::default();
         let rig = start(tempfile::tempdir().unwrap(), &seen);
-        let inst = rig.state.add_instance("rotating-prices").unwrap();
-        for key in ["finnhubKey", "sparceroKey"] {
-            rig.state.set_secret(&inst, key, "made-up-key").unwrap();
+        let shown = rig.state.add_instance("rotating-prices").unwrap();
+        let hidden = rig.state.add_instance("rotating-prices").unwrap();
+        for inst in [&shown, &hidden] {
+            let key = "made-up-key";
+            rig.state.set_secret(inst, "finnhubKey", key).unwrap();
         }
-        // One without a setting for a key gets none, and the page says none.
-        let dir = local_folder(&rig, "rotating-prices", &["mine.example.com"]);
-        let hosts = network(&["mine.example.com"]);
-        let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
-        assert!(!report.replaces.unwrap().secrets);
+        rig.state.sched.set_hidden(&hidden, true);
+        let dir = local_folder(&rig, "rotating-prices", &[]);
         let json = json!({
             "id": "rotating-prices", "name": "Mine", "formatVersion": 1,
-            "permissions": {"network": ["mine.example.com"]},
             "settings": [{"key": "finnhubKey", "label": "Key", "kind": "secret"}]
         });
         std::fs::write(dir.join("widget.json"), json.to_string()).unwrap();
         let report = rig.state.inspect_folder(&path_str(&dir)).unwrap();
         assert!(report.replaces.unwrap().secrets);
-        assert_eq!(report.permissions, hosts);
         // Only after they confirm it.
-        let install = |replace| rig.state.install_local(&path_str(&dir), &hosts, replace);
-        assert!(install(false).is_err());
-        wait().await;
-        assert!(seen.lock().unwrap().contains_key("sparceroKey"));
-        install(true).unwrap();
-        wait().await;
-        let only_its_own = || {
-            let mut got = seen.lock().unwrap();
-            assert_eq!(got["finnhubKey"], "made-up-key");
-            assert!(!got.contains_key("sparceroKey"));
-            got.clear();
+        let keys = |rig: &Rig, inst: &str| rig.state.secrets.keys_set(inst).len();
+        let install = |replace| {
+            let none = network(&[]);
+            rig.state.install_local(&path_str(&dir), &none, replace)
         };
-        only_its_own();
-        let rig = start(rig.dir, &seen);
+        assert!(install(false).is_err());
+        assert_eq!((keys(&rig, &shown), keys(&rig, &hidden)), (1, 1));
+        install(true).unwrap();
+        assert_eq!((keys(&rig, &shown), keys(&rig, &hidden)), (0, 0));
         wait().await;
-        only_its_own();
-        // Remove deletes the copies with their keys.
-        rig.state.remove_widget("rotating-prices").unwrap();
-        assert!(rig.state.secrets.keys_set(&inst).is_empty());
+        let rig = start(rig.dir, &seen);
+        rig.state.sched.set_hidden(&hidden, false);
+        wait().await;
+        let runs = seen.lock().unwrap().clone();
+        assert!(runs.contains(&("Mine".to_string(), false)), "{runs:?}");
+        assert!(!runs.contains(&("Mine".to_string(), true)), "{runs:?}");
+        let view = rig.state.get_state().unwrap();
+        assert!(view.instances.iter().any(|i| i.id == shown));
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_be_deleted_stops_the_replace() {
+        let rig = Rig::start();
+        let boot = setup::boot(rig.dir.path());
+        let rig = rig.restart(boot);
+        let inst = rig.state.add_instance("rotating-prices").unwrap();
+        rig.state
+            .set_secret(&inst, "finnhubKey", "made-up-key")
+            .unwrap();
+        // A folder in the place of the file cannot be deleted as a file.
+        let secrets = rig.dir.path().join("secrets");
+        let file = std::fs::read_dir(&secrets).unwrap().next().unwrap();
+        let file = file.unwrap().path();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let dir = local_folder(&rig, "rotating-prices", &[]);
+        let none = network(&[]);
+        let replaced = rig.state.install_local(&path_str(&dir), &none, true);
+        assert!(replaced.unwrap_err().message.contains("API keys"));
+        assert!(!local_on_disk(&rig).contains_key("rotating-prices"));
+        let entry = rig.state.sched.widgets()["rotating-prices"].clone();
+        assert_eq!(entry.manifest.name, "Rotating Prices");
     }
 
     #[tokio::test]
