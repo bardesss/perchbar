@@ -95,7 +95,9 @@ fn install_one(widgets_dir: &Path, t: &Template, target: &Path) -> io::Result<()
 }
 
 /// Installed widgets by manifest id. Folders that fail to load, and folders
-/// whose name starts with '.', are skipped.
+/// whose name starts with '.', are skipped. Of two with the same id, the one
+/// named like the id wins: approvals are kept by id, and that is where
+/// Perchbar puts its own.
 pub fn load_widgets(dir: &Path) -> HashMap<String, (Arc<Manifest>, PathBuf)> {
     let mut widgets = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -109,11 +111,13 @@ pub fn load_widgets(dir: &Path) -> HashMap<String, (Arc<Manifest>, PathBuf)> {
             continue;
         }
         match manifest::load(&path) {
-            Ok(m) if widgets.contains_key(&m.id) => {
+            Ok(m) if widgets.contains_key(&m.id) && entry.file_name() != *m.id => {
                 log::warn!("skipping {}: duplicate widget id {}", path.display(), m.id);
             }
             Ok(m) => {
-                widgets.insert(m.id.clone(), (Arc::new(m), path));
+                if let Some((m, other)) = widgets.insert(m.id.clone(), (Arc::new(m), path)) {
+                    log::warn!("skipping {}: duplicate widget id {}", other.display(), m.id);
+                }
             }
             Err(e) => log::warn!("skipping widget {}: {e}", path.display()),
         }
@@ -323,6 +327,8 @@ pub fn boot(data_dir: &Path) -> Boot {
     drop_unasked_media(&mut approvals, &widgets);
     if let Err(e) = approvals.save(data_dir, &saved) {
         log::warn!("cannot save the approvals: {e}");
+        // Kept in local.json, so that the next start drops its approval again.
+        local_to_save = None;
     }
     if let Some(Err(e)) = local_to_save.map(|l| approvals::save_local(&local_path, &l)) {
         log::warn!("cannot save {}: {e}", local_path.display());
@@ -826,6 +832,45 @@ mod tests {
                 assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
                 assert!(entry.approved.network.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn a_second_folder_with_the_same_id_never_replaces_the_bundled_one() {
+        let dir = tempfile::tempdir().unwrap();
+        boot(dir.path());
+        let widgets_dir = dir.path().join("widgets");
+        // One name before and one after it in the alphabet.
+        for name in ["a-copy", "z-copy"] {
+            user_folder(&widgets_dir, name, "now-playing", &[]);
+        }
+        let entry = &boot(dir.path()).widgets["now-playing"];
+        assert_eq!(entry.dir, widgets_dir.join("now-playing"));
+        assert!(entry.approved.media);
+    }
+
+    #[test]
+    fn a_shadowed_widget_is_dropped_again_after_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosts = ["mine.example.com"];
+        let mine = user_folder(dir.path(), "mine", "now-playing", &hosts);
+        let local = LocalFolders::from([("now-playing".to_string(), mine)]);
+        approvals::save_local(&dir.path().join(paths::LOCAL_FILE), &local).unwrap();
+        let mut approved = Approvals::default();
+        let network = vec![hosts[0].into()];
+        let media = false;
+        approved.set("now-playing", Permissions { network, media });
+        approved.save(dir.path(), &Approvals::default()).unwrap();
+        user_folder(&dir.path().join("widgets"), "copy", "now-playing", &hosts);
+
+        // The approvals cannot be written at the first start.
+        let blocker = dir.path().join(format!("{}.tmp", paths::APPROVALS_FILE));
+        std::fs::create_dir(&blocker).unwrap();
+        boot(dir.path());
+        std::fs::remove_dir(&blocker).unwrap();
+        for _ in 0..2 {
+            let entry = &boot(dir.path()).widgets["now-playing"];
+            assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
         }
     }
 
