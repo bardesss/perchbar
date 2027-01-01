@@ -110,6 +110,9 @@ pub struct Approvals {
     /// counts for nothing: Perchbar 0.5.0 removed that widget. One that is
     /// only in `websites` was approved by 0.5.0 or older.
     given: BTreeMap<String, Given>,
+    /// There was a file with folders, but it is damaged or cannot be read. So
+    /// an approval without a folder need not be one of 0.5.0 or older.
+    folders_lost: bool,
     /// Files that could not be read: they are never overwritten.
     websites_unreadable: bool,
     given_unreadable: bool,
@@ -135,11 +138,16 @@ impl Approvals {
     /// be read (or moved aside) gives none and is never saved over.
     pub fn load(data_dir: &Path) -> Approvals {
         let (websites, websites_unreadable) = load_or_default(&data_dir.join(APPROVALS_FILE));
-        let (given, given_unreadable) = load_or_default(&data_dir.join(APPROVED_FOLDERS_FILE));
+        let given_path = data_dir.join(APPROVED_FOLDERS_FILE);
+        let was_there = given_path.exists();
+        let (given, given_unreadable) = load_or_default(&given_path);
+        // A damaged one is moved aside.
+        let folders_lost = given_unreadable || (was_there && !given_path.exists());
         Approvals {
             data_dir: data_dir.to_path_buf(),
             websites,
             given,
+            folders_lost,
             websites_unreadable,
             given_unreadable,
         }
@@ -207,6 +215,7 @@ impl Approvals {
     pub fn get(&self, id: &str, dir: &Path) -> Option<Permissions> {
         let network = self.websites.get(id)?.network.clone();
         match self.given.get(id) {
+            None if self.folders_lost => None,
             None => Some(Permissions {
                 network,
                 media: false,
@@ -220,8 +229,8 @@ impl Approvals {
 
     /// Writes down the folder of every approval of 0.5.0 or older: for a
     /// local widget the one in `local`, also while it is missing, and else
-    /// the one in `installed`. Without a folder, or without the list of local
-    /// widgets, nobody knows which one it was: then it counts for none until
+    /// the one in `installed`. Without a folder, without the list of local
+    /// widgets, or when the file with folders was lost, nobody knows which one it was: then it counts for none until
     /// a local widget turns out to have that id.
     pub fn settle(&mut self, local: Option<&LocalFolders>, installed: &Loaded) {
         self.given.retain(|id, _| self.websites.contains_key(id));
@@ -234,7 +243,7 @@ impl Approvals {
             let other = || installed.get(id).map(|(_, dir)| dir);
             let dir = match (own, known, local) {
                 (Some(own), _, _) => Some(own),
-                (None, None, Some(_)) => other(),
+                (None, None, Some(_)) if !self.folders_lost => other(),
                 _ => None,
             };
             let given = Given {
@@ -548,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_media_file_only_takes_media_away() {
+    fn a_broken_file_with_folders_takes_the_approval_away() {
         let asks: Arc<Manifest> = Arc::new(
             serde_json::from_value(serde_json::json!({
                 "id": "x", "name": "X", "formatVersion": 1,
@@ -563,8 +572,8 @@ mod tests {
             a.save(dir.path(), &Approvals::default()).unwrap();
             dir
         };
-        let waits_for_media = |a: &Approvals| {
-            assert_eq!(a.get("x", Path::new("x")), Some(perms(&["a.com"])));
+        let waits_for_allow = |a: &Approvals| {
+            assert_eq!(a.get("x", Path::new("x")), None);
             let e = entry(
                 asks.clone(),
                 PathBuf::from("x"),
@@ -572,13 +581,13 @@ mod tests {
             );
             assert_eq!(e.blocked.as_deref(), Some(REVIEW_REASON));
             let added = added(&asks.permissions, &e.approved);
-            assert_eq!(added, with_media(&[]));
+            assert_eq!(added, with_media(&["a.com"]));
         };
 
         let dir = approved();
         std::fs::write(dir.path().join(APPROVED_FOLDERS_FILE), "{ broken").unwrap();
         let a = Approvals::load(dir.path());
-        waits_for_media(&a);
+        waits_for_allow(&a);
         assert_eq!(a.unreadable(), None);
         assert!(moved_aside(&dir, APPROVED_FOLDERS_FILE));
 
@@ -588,7 +597,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("keep"), "x").unwrap();
         let before = Approvals::load(dir.path());
-        waits_for_media(&before);
+        waits_for_allow(&before);
         assert_eq!(before.unreadable(), Some(APPROVED_FOLDERS_FILE));
         let mut a = before.clone();
         a.set("y", Path::new("y"), with_media(&[]));

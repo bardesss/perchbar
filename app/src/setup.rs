@@ -943,6 +943,38 @@ mod tests {
     }
 
     #[test]
+    fn without_the_approved_folders_another_folder_waits_for_allow() {
+        for damaged in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            boot(dir.path());
+            let (_, allowed) = with_own_widget(dir.path(), "mine");
+            // The user allowed a folder that is gone; this one only has its id.
+            let widgets_dir = dir.path().join("widgets");
+            user_folder(&widgets_dir, "copy", "copied", &["copy.example.com"]);
+            let before = Approvals::load(dir.path());
+            let mut approved = before.clone();
+            approved.set("copied", &widgets_dir.join("gone"), allowed.clone());
+            approved.save(dir.path(), &before).unwrap();
+            approved_by_0_5_0(dir.path(), "copied", &["copy.example.com"]);
+            let blocked = |boot: &Boot| boot.widgets["copied"].blocked.clone();
+            let review = Some(approvals::REVIEW_REASON.to_string());
+            assert_eq!(blocked(&boot(dir.path())), review);
+
+            spoil(&dir.path().join(paths::APPROVED_FOLDERS_FILE), damaged);
+            for _ in 0..2 {
+                let boot = boot(dir.path());
+                assert_eq!(blocked(&boot), review, "damaged: {damaged}");
+                assert!(boot.widgets["copied"].approved.network.is_empty());
+                // Here it is known which folder it was.
+                assert_eq!(boot.widgets["mine"].approved, allowed);
+                for id in ["bitcoin-price", "now-playing"] {
+                    assert_eq!(boot.widgets[id].blocked, None, "{id}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_start_without_the_local_list_changes_no_approval() {
         for damaged in [true, false] {
             let dir = tempfile::tempdir().unwrap();
