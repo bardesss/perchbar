@@ -196,6 +196,20 @@ async function openNews(ids: string[] = ["a", "b"]) {
   return { user, saved };
 }
 
+test("a widget that hides itself says why and keeps its page and switch", async () => {
+  const view = withWidgets(["a"]);
+  view.instances[0].status = { state: "hiding", text: null, message: "Nothing is playing" };
+  await mount(() => view);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Clock Hidden: Nothing is playing" }));
+  const page = within(screen.getByRole("article", { name: "Clock" }));
+  const line = page.getByText("Hidden: Nothing is playing");
+  expect(line.classList.contains("error")).toBe(false);
+  for (const box of screen.getAllByRole<HTMLInputElement>("switch", { name: /taskbar/ })) {
+    expect(box.checked).toBe(true);
+  }
+});
+
 test("What's new opens in place of the widget and closes for one", async () => {
   await mount(() => withWidgets(["a", "b"]));
   const user = userEvent.setup();

@@ -235,6 +235,12 @@ describe("row text", () => {
     expect(statusLine(inst("a", "w", { state: "loading" }))).toBe("Loading");
     expect(statusLine(inst("a", "w", { state: "ok" }))).toBe("");
   });
+
+  test("status line: why a widget that is on hides itself", () => {
+    const hiding = { state: "hiding", message: "Nothing is playing" };
+    expect(statusLine(inst("a", "w", hiding))).toBe("Hidden: Nothing is playing");
+    expect(statusLine(inst("a", "w", hiding, true))).toBe("Not on the taskbar");
+  });
 });
 
 test("moveItem moves down and up", () => {
