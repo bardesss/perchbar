@@ -22,6 +22,8 @@ pub struct Entry {
     pub name: Option<String>,
     /// Such as `Input.Mouse`.
     pub category: Option<String>,
+    /// Of Bluetooth LE, not of classic Bluetooth.
+    pub le: bool,
     pub connected: bool,
     pub level: Option<u8>,
 }
@@ -52,10 +54,13 @@ pub fn devices(entries: &[Entry]) -> Vec<Device> {
     let mut devices: Vec<Device> = found
         .values()
         .filter_map(|entries| {
-            // An entry that is not connected itself has an old level, also
-            // when another entry of the device is connected. Of two levels
-            // the lowest counts, so a warning does not come too late.
-            let now = entries.iter().filter(|e| e.connected);
+            // With classic Bluetooth only the entry of the device itself says
+            // that it is connected, and the level is in another one. A radio
+            // that is not connected has an old level, also when the other
+            // one is connected. Of two levels the lowest counts, so a warning
+            // does not come too late.
+            let on = |le| entries.iter().any(|e| e.le == le && e.connected);
+            let now = entries.iter().filter(|e| on(e.le));
             let level = now.filter_map(|e| e.level).filter(|l| *l <= 100).min()?;
             let name = entries.iter().filter_map(|e| e.name.as_deref());
             let name = name.map(str::trim).find(|n| !n.is_empty());
@@ -88,6 +93,7 @@ mod tests {
             container: vec![container],
             name: (!name.is_empty()).then(|| name.into()),
             category: None,
+            le: false,
             connected,
             level,
         }
@@ -128,19 +134,45 @@ mod tests {
         assert_eq!(shown(&entries), [("Headset".to_string(), 70)]);
     }
 
+    /// Measured with classic earbuds: only the entry of the device itself
+    /// says that it is connected, the one for calls has the level.
     #[test]
-    fn the_old_level_of_the_other_radio_does_not_count() {
+    fn a_level_counts_when_the_device_itself_is_connected() {
         let entries = [
-            entry(1, "Headset", false, Some(10)),
-            entry(1, "", true, Some(80)),
+            entry(1, "Headset", true, None),
+            entry(1, "", false, Some(80)),
         ];
         assert_eq!(shown(&entries), [("Headset".to_string(), 80)]);
-        // Connected, but only an old level.
+        // Not when it is another device that is connected.
         let entries = [
-            entry(1, "Headset", false, Some(10)),
-            entry(1, "", true, None),
+            entry(1, "Headset", false, None),
+            entry(1, "", false, Some(80)),
+            entry(2, "Speaker", true, None),
         ];
         assert!(shown(&entries).is_empty());
+    }
+
+    #[test]
+    fn the_old_level_of_the_other_radio_does_not_count() {
+        let le = |connected, level| Entry {
+            le: true,
+            ..entry(1, "Headset", connected, level)
+        };
+        let classic = |connected, level| {
+            [
+                entry(1, "Headset", connected, None),
+                entry(1, "", false, level),
+            ]
+        };
+        let [device, calls] = classic(true, Some(80));
+        let both = [le(false, Some(10)), device, calls];
+        assert_eq!(shown(&both), [("Headset".to_string(), 80)]);
+        let [device, calls] = classic(false, Some(10));
+        let both = [le(true, Some(80)), device, calls];
+        assert_eq!(shown(&both), [("Headset".to_string(), 80)]);
+        // Connected, but only an old level.
+        let [device, calls] = classic(true, None);
+        assert!(shown(&[le(false, Some(10)), device, calls]).is_empty());
     }
 
     #[test]

@@ -25,7 +25,8 @@ use super::levels::Entry;
 use super::worker::{System, Times, Watch, Worker};
 
 /// Classic Bluetooth and Bluetooth LE.
-const BUSES: [&str; 2] = ["BTHENUM", "BTHLE"];
+const BUSES: [&str; 2] = ["BTHENUM", LE];
+const LE: &str = "BTHLE";
 
 const fn key(fmtid: u128, pid: u32) -> DEVPROPKEY {
     DEVPROPKEY {
@@ -70,7 +71,7 @@ impl System for Windows {
         let mut entries = Vec::new();
         for bus in BUSES {
             let ids = device_ids(bus).map_err(|e| format!("error {} of {bus}", e.0))?;
-            entries.extend(ids.iter().filter_map(|id| entry(id)));
+            entries.extend(ids.iter().filter_map(|id| entry(id, bus == LE)));
         }
         Ok(entries)
     }
@@ -126,7 +127,7 @@ fn is_missing(e: CONFIGRET) -> bool {
 }
 
 /// None for one that has gone in the meantime.
-fn entry(id: &[u16]) -> Option<Entry> {
+fn entry(id: &[u16], le: bool) -> Option<Entry> {
     let mut node = 0;
     // SAFETY: `id` ends with a 0.
     let found =
@@ -142,6 +143,7 @@ fn entry(id: &[u16]) -> Option<Entry> {
         container: property(node, &CONTAINER)?,
         name: is_device.then(|| text(node, &NAME)).flatten(),
         category: text(node, &CATEGORY),
+        le,
         connected: byte(&CONNECTED).is_some_and(|b| b != 0),
         level: byte(&LEVEL),
     })

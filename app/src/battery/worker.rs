@@ -249,6 +249,7 @@ mod tests {
                 container: vec![i as u8],
                 name: Some(name.to_string()),
                 category: Some("Input.Mouse".into()),
+                le: true,
                 connected: true,
                 level: Some(*level),
             };
