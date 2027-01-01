@@ -479,7 +479,7 @@ When someone installs the widget, Perchbar says: "This widget can see how busy t
 
 Each of them is `null` when Windows does not tell it. `network` is also `null` without a connection.
 
-With this permission `refresh` can go down to 2. If the widget also contacts websites it stays at 10 or more, because they would be asked as often. A widget with this permission does not run while its group shows another widget, while it is behind "+N", and while the taskbar is hidden, the PC is locked or the screen is off. After that it runs again at once. A full-screen app in front of the taskbar does not stop it, and neither does [`hide`](#nothing-to-show) while the taskbar is there. Its first run always comes, and **Refresh now** and a click on a button always work.
+With this permission `refresh` can go down to 2. If the widget also contacts websites it stays at 10 or more, because they would be asked as often. A widget with this permission does not run while its group shows another widget, while it is behind "+N", and while the taskbar is hidden or behind a full-screen app, the PC is locked or the screen is off. After that it runs again at once. Perchbar looks for a full-screen app every 5 seconds, so this can start and end that much later. A full-screen app on another screen does not stop the widget, and neither does [`hide`](#nothing-to-show) while the taskbar is there. Its first run always comes, and **Refresh now** and a click on a button always work.
 
 ```js
 export default async function update({ load }) {

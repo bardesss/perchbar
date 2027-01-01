@@ -9,13 +9,14 @@
 
 use serde::{Deserialize, Serialize};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    FindWindowExW, FindWindowW, GetAncestor, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, WindowFromPoint, GA_ROOT,
 };
 
 use crate::strip::layout::is_vertical;
@@ -63,6 +64,8 @@ pub struct TaskbarInfo {
     pub dpi: u32,
     /// Auto-hide has slid the taskbar off screen.
     pub hidden: bool,
+    /// A full-screen app is in front of it, see [`covers`].
+    pub covered: bool,
 }
 
 impl TaskbarInfo {
@@ -263,6 +266,16 @@ pub fn is_hidden(taskbar: &RECT, monitor: &RECT) -> bool {
     w.min(h) < HIDDEN_THRESHOLD_PX
 }
 
+/// True when a window in front of the taskbar fills its whole screen, so the
+/// taskbar is not there to see. A maximized window leaves the taskbar free, and
+/// the small windows of the taskbar itself and of other apps cover only a part.
+pub fn covers(window: &RECT, monitor: &RECT) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
+
 /// True when two readings share the taskbar row: same direction, extent along
 /// it, tray edge and DPI. Auto-hide only moves the taskbar across its row, so
 /// the app button edge measured for one still holds for the other.
@@ -372,7 +385,9 @@ pub fn read(taskbar: HWND, buttons: Option<&Buttons>) -> Option<TaskbarInfo> {
     let mut tb = RECT::default();
     // SAFETY: valid out pointer; the window may vanish, which gives an error.
     unsafe { GetWindowRect(taskbar, &mut tb) }.ok()?;
-    let hidden = monitor_rect(taskbar).is_some_and(|m| is_hidden(&tb, &m));
+    let monitor = monitor_rect(taskbar);
+    let hidden = monitor.is_some_and(|m| is_hidden(&tb, &m));
+    let covered = monitor.is_some_and(|m| !hidden && is_covered(taskbar, &tb, &m));
     let vertical = is_vertical(&tb);
     let tb = along(&tb, vertical);
     let tray_left = tray_hwnd(taskbar)
@@ -393,11 +408,32 @@ pub fn read(taskbar: HWND, buttons: Option<&Buttons>) -> Option<TaskbarInfo> {
         start_left: None,
         dpi,
         hidden,
+        covered,
     };
     if let Some(b) = buttons {
         info.set_buttons(b);
     }
     Some(info)
+}
+
+/// The top-level window that someone sees in the middle of the taskbar.
+fn in_front(taskbar: &RECT) -> Option<HWND> {
+    let middle = POINT {
+        x: (taskbar.left + taskbar.right) / 2,
+        y: (taskbar.top + taskbar.bottom) / 2,
+    };
+    // SAFETY: plain window lookups; they do not ask the owner of the window.
+    let root = unsafe { GetAncestor(WindowFromPoint(middle), GA_ROOT) };
+    (!root.is_invalid()).then_some(root)
+}
+
+/// Whether a full-screen app is in front of the taskbar at `rect`.
+fn is_covered(taskbar: HWND, rect: &RECT, monitor: &RECT) -> bool {
+    in_front(rect).is_some_and(|front| {
+        let mut r = RECT::default();
+        // SAFETY: valid out pointer; a vanished window gives an error.
+        front != taskbar && unsafe { GetWindowRect(front, &mut r) }.is_ok() && covers(&r, monitor)
+    })
 }
 
 fn monitor_rect(taskbar: HWND) -> Option<RECT> {
@@ -432,6 +468,7 @@ mod tests {
             start_left: None,
             dpi,
             hidden,
+            covered: false,
         }
     }
 
@@ -475,6 +512,30 @@ mod tests {
     fn placed(i: &TaskbarInfo, blocks: &[RECT], place: Place) -> (i32, i32, i32) {
         let l = limits(i, blocks, place, 200);
         (l.left, l.right, compute(i, &l, 200).unwrap().0)
+    }
+
+    #[test]
+    fn only_a_window_over_the_whole_screen_covers_the_taskbar() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // The second screen, left of the main one.
+        for dx in [0, -2880] {
+            let at = |l, t, r, b| rect(l + dx, t, r + dx, b);
+            let screen = at(0, 0, 2880, 1800);
+            // Full screen, also with a border outside the screen or over two screens.
+            assert!(covers(&screen, &screen));
+            assert!(covers(&at(-8, -8, 2888, 1808), &screen));
+            assert!(covers(&at(0, 0, 5760, 1800), &screen));
+            // Maximized, a part of the screen, and an app on the other screen.
+            assert!(!covers(&at(-8, -8, 2888, 1760), &screen));
+            assert!(!covers(&at(0, 1700, 2880, 1800), &screen));
+            assert!(!covers(&at(0, 0, 1440, 1800), &screen));
+            assert!(!covers(&at(2880, 0, 5760, 1800), &screen));
+        }
     }
 
     #[test]
@@ -533,6 +594,7 @@ mod tests {
             start_left: Some(along(&rect(2808, 707, 2880, 757), vertical).left),
             dpi: 144,
             hidden: false,
+            covered: false,
         }
     }
 
