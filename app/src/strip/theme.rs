@@ -82,27 +82,28 @@ pub fn of_windows(dark: bool) -> Palette {
     palette(dark, accent_for(dark, accent_color(), shades.as_ref()))
 }
 
-/// The shades Windows makes of the accent color, from the lightest to the
-/// darkest. The accent color itself is in the middle.
+/// The shades Windows makes of the accent color for apps, from the lightest to
+/// the darkest. That accent color itself is in the middle.
 type Shades = [[u8; 4]; 7];
 
 /// The contrast WCAG asks for between parts of a control.
 const MIN_CONTRAST: f32 = 3.0;
 
 /// The accent color to draw with: one that stands out from the rest of a bar,
-/// which is closer to it than the taskbar behind it. `chosen` is the accent
-/// color itself, and stays if Windows gives no shades.
-fn accent_for(dark: bool, chosen: [u8; 4], shades: Option<&Shades>) -> [u8; 4] {
-    let Some([light3, light2, _, _, dark1, dark2, dark3]) = shades else {
-        return chosen;
+/// which is closer to it than the taskbar behind it. `of_frames` is the color
+/// Windows gives to the frames of windows, for when there are no shades. With an
+/// automatic accent color it can be another one than apps get.
+fn accent_for(dark: bool, of_frames: [u8; 4], shades: Option<&Shades>) -> [u8; 4] {
+    let Some([light3, light2, _, accent, dark1, dark2, dark3]) = shades else {
+        return of_frames;
     };
     let options = if dark {
         // `light2` is what Windows 11 fills its own controls with.
         &[*light2, *light3][..]
     } else {
-        &[chosen, *dark1, *dark2, *dark3][..]
+        &[*accent, *dark1, *dark2, *dark3][..]
     };
-    let bar = over(palette(dark, chosen).bar_track, taskbar(dark));
+    let bar = over(palette(dark, *accent).bar_track, taskbar(dark));
     let mut best = options[0];
     for &c in options {
         if contrast(c, bar) >= MIN_CONTRAST {
@@ -323,9 +324,9 @@ mod tests {
     }
 
     /// The accent color that `palette` gets from Windows with these shades.
-    fn accent(dark: bool, chosen: u32, of_windows: [u32; 7]) -> [u8; 4] {
+    fn accent(dark: bool, of_frames: u32, of_windows: [u32; 7]) -> [u8; 4] {
         let s = shades(false, Some(&stored(of_windows))).expect("shades");
-        accent_for(dark, rgb(chosen), Some(&s))
+        accent_for(dark, rgb(of_frames), Some(&s))
     }
 
     /// The shades of the default blue in Windows 11.
@@ -367,6 +368,14 @@ mod tests {
         assert_eq!(accent(false, 0x0078D4, BLUE), rgb(0x0067C0));
         // The first darker shade is still too light.
         assert_eq!(accent(false, 0xFFE34D, YELLOW), rgb(0x6F5F0C));
+    }
+
+    #[test]
+    fn both_themes_follow_the_accent_color_of_apps() {
+        // The frames of windows can have another color, here a dark red.
+        assert_eq!(accent(true, 0x401010, BLUE), rgb(0x4CC2FF));
+        assert_eq!(accent(false, 0x401010, BLUE), rgb(0x0067C0));
+        assert_eq!(accent(false, 0x401010, GREEN), rgb(0x0F3D20));
     }
 
     #[test]

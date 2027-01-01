@@ -29,7 +29,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 - The settings window stays in order when you change the text size in Windows while it is open. Before, the bottom of the page could fall outside the window.
 - The installer waits until Windows has let go of a Perchbar that was just closed. The uninstaller of 0.5.0 and older does not. If you choose **Uninstall before installing** and see "Insufficient permissions to close Perchbar", wait a moment and try again.
 - Colored buttons that cannot be used yet, such as **Save** beside an empty key, look that way.
-- Bars, rings and other parts of a widget in your Windows accent color are easier to see. With a dark taskbar they use the lighter shade that Windows makes of that color. With a light taskbar they use a darker shade if the color is light, as the default blue is. A color that a widget picks itself stays the same.
+- Bars, rings and other parts of a widget in your Windows accent color are easier to see. With a dark taskbar they use the lighter shade that Windows makes of that color. With a light taskbar they use a darker shade if the color is light, as the default blue is. If Windows gives the frames of windows another accent color than apps, widgets now follow the one of apps. A color that a widget picks itself stays the same.
 
 ## [0.5.0] - 2026-12-31
 
