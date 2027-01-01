@@ -175,10 +175,7 @@ fn run(mut rx: UnboundedReceiver<Msg>, mut listener: Listener) {
                     Some(msg) => listener.handle(msg),
                     None => break,
                 },
-                () = wait => {
-                    listener.changes.done();
-                    (listener.changed)();
-                }
+                () = wait => listener.run_now(),
             }
         }
         listener.stop();
@@ -391,6 +388,23 @@ fn ids(apps: &[String], known: &[Option<String>]) -> Vec<String> {
     let ids = apps.iter().zip(known);
     ids.map(|(app, known)| known.clone().unwrap_or_else(|| free(app)))
         .collect()
+}
+
+/// Which of `players` is `current`, given the app id of each and what it
+/// tells about its song. `before`: which one it was. That one stays when they
+/// tell the same, and when none tells what `current` does.
+fn current_player<A: PartialEq, T: PartialEq>(
+    current: &(A, T),
+    players: &[(A, T)],
+    before: Option<usize>,
+) -> Option<usize> {
+    let pick = |fits: &dyn Fn(&(A, T)) -> bool| {
+        let fits = |i: &usize| players.get(*i).is_some_and(fits);
+        before
+            .filter(fits)
+            .or_else(|| (0..players.len()).find(fits))
+    };
+    pick(&|p| p == current).or_else(|| pick(&|p| p.0 == current.0))
 }
 
 fn cover_id(bytes: &[u8]) -> String {
@@ -623,6 +637,11 @@ impl Listener {
             Msg::Moved(key) => {
                 if let Some(p) = self.player(key) {
                     p.update();
+                    let app = p.app.clone();
+                    if self.players.iter().filter(|p| p.app == app).count() > 1 {
+                        // They can be told apart better now.
+                        self.find_current();
+                    }
                     self.publish(&[]);
                 }
             }
@@ -735,8 +754,6 @@ impl Listener {
             return;
         };
         self.read_at = Instant::now();
-        // An error when there is none, which cannot be told apart.
-        let current = managed.manager.GetCurrentSession().ok();
         let list = managed.manager.GetSessions();
         let list: Vec<Player> = match list {
             Ok(list) => list.into_iter().collect(),
@@ -778,16 +795,32 @@ impl Listener {
             };
             self.players.push(heard);
         }
-        self.current = current.and_then(|c| {
-            let app = c.SourceAppUserModelId().ok().map(|a| a.to_string_lossy());
-            let same = self.players.iter().find(|p| p.player == c);
-            let same = same.or_else(|| self.players.iter().find(|p| Some(&p.app) == app.as_ref()));
-            same.map(|p| p.key)
-        });
+        self.find_current();
         for key in unread {
             self.read_title(key, false);
         }
         self.publish(&[]);
+    }
+
+    /// Finds the player in the list that Windows considers current. It comes
+    /// as another object, so what it tells is compared.
+    fn find_current(&mut self) {
+        // An error when there is none, which cannot be told apart.
+        let current = self.managed.as_ref();
+        let current = current.and_then(|m| m.manager.GetCurrentSession().ok());
+        let before = self.players.iter();
+        let before = before.clone().position(|p| Some(p.key) == self.current);
+        self.current = current.and_then(|c| {
+            let app = c.SourceAppUserModelId().ok()?.to_string_lossy();
+            let told = |p: &Player| {
+                let state = p.GetPlaybackInfo().and_then(|i| i.PlaybackStatus());
+                (state.ok(), Timeline::read(p))
+            };
+            let players = self.players.iter();
+            let players: Vec<_> = players.map(|p| (&p.app, told(&p.player))).collect();
+            let found = current_player(&(&app, told(&c)), &players, before)?;
+            Some(self.players[found].key)
+        });
     }
 
     /// Starts to listen to a player.
@@ -887,9 +920,20 @@ impl Listener {
         self.publish(&[]);
     }
 
-    /// Makes the list from the players and looks at what changed. `titled`:
-    /// the ids whose title event was answered.
+    /// Looks at what changed and passes the list on. `titled`: the ids whose
+    /// title event was answered.
     fn publish(&mut self, titled: &[String]) {
+        let list = self.sessions();
+        self.take_list(&list, titled);
+    }
+
+    fn take_list(&mut self, list: &[Session], titled: &[String]) {
+        self.changes.see(list, titled, Instant::now());
+        self.share(list);
+    }
+
+    /// The players, the current one first.
+    fn sessions(&self) -> Vec<Session> {
         let mut list: Vec<Session> = self.players.iter().map(Heard::session).collect();
         let first = self
             .players
@@ -898,11 +942,29 @@ impl Listener {
         if let Some(first) = first {
             list[..=first].rotate_right(1);
         }
-        self.changes.see(&list, titled, Instant::now());
-        let covers = list.iter().filter_map(|s| s.cover.clone()).collect();
-        *self.shared.list() = list;
-        self.kept.listed(covers);
+        list
+    }
+
+    /// Gives widgets the list, and keeps its covers.
+    fn share(&mut self, list: &[Session]) {
+        let settled = self.changes.settled(list);
+        // Also those of a song that is not shown yet.
+        let covers = settled.iter().chain(list).filter_map(|s| s.cover.clone());
+        self.kept.listed(covers.collect());
+        *self.shared.list() = settled;
         self.covers.keep(&self.kept.ids());
+    }
+
+    /// A run is due.
+    fn run_now(&mut self) {
+        let list = self.sessions();
+        self.run_with(&list);
+    }
+
+    fn run_with(&mut self, list: &[Session]) {
+        self.changes.done();
+        self.share(list);
+        (self.changed)();
     }
 
     /// Passes a command on. `reply` gets nothing when that fails, which
@@ -958,7 +1020,9 @@ async fn read_cover(thumbnail: &IRandomAccessStreamReference) -> Option<Option<V
 
 #[cfg(test)]
 mod tests {
+    use super::super::fake::session;
     use super::*;
+    use std::slice::from_ref;
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -1000,6 +1064,85 @@ mod tests {
             strings(&["a", "a#2"])
         );
         assert_eq!(next_ids(&two, &[("b", 7)]), strings(&["b"]));
+    }
+
+    #[test]
+    fn the_current_one_of_two_players_of_an_app_is_found() {
+        let other = ("b", 9);
+        let find = |now: u8, players: &[(&'static str, u8)], before| {
+            current_player(&("a", now), players, before)
+        };
+        assert_eq!(find(1, &[other, ("a", 1), ("a", 2)], None), Some(1));
+        assert_eq!(find(2, &[other, ("a", 1), ("a", 2)], None), Some(2));
+        assert_eq!(find(2, &[other, ("a", 1), ("a", 2)], Some(1)), Some(2));
+        // They tell the same: it stays as it was, or else the first one.
+        assert_eq!(find(1, &[("a", 1), other, ("a", 1)], Some(2)), Some(2));
+        assert_eq!(find(1, &[("a", 1), other, ("a", 1)], Some(1)), Some(0));
+        assert_eq!(find(1, &[("a", 3), ("a", 1), ("a", 1)], Some(0)), Some(1));
+        // It moved on between two questions.
+        assert_eq!(find(7, &[other, ("a", 1), ("a", 2)], Some(2)), Some(2));
+        assert_eq!(find(7, &[other, ("a", 1), ("a", 2)], None), Some(1));
+        assert_eq!(find(9, &[other, ("a", 1)], Some(0)), Some(1));
+        assert_eq!(find(9, &[other], Some(0)), None);
+    }
+
+    #[test]
+    fn a_run_during_a_song_change_gets_the_song_before() {
+        let covers = Covers::new(Arc::new(|| {}));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ran = runs.clone();
+        let changed = Box::new(move || {
+            ran.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut l = Listener::new(tx.downgrade(), Arc::default(), covers.clone(), changed);
+        let one = Session {
+            cover: Some("cover 1".into()),
+            ..session("a", "one")
+        };
+        covers.put("cover 1", vec![1]);
+        l.take_list(from_ref(&one), &[]);
+        l.run_with(from_ref(&one));
+
+        let bar = Session {
+            duration: 100.0,
+            ..one.clone()
+        };
+        l.take_list(from_ref(&bar), &[]);
+        assert!(l.shared.list()[0].duration == 200.0, "the bar of song one");
+        let two = Session {
+            title: "two".into(),
+            cover: Some("cover 2".into()),
+            ..bar.clone()
+        };
+        let uncovered = Session {
+            cover: None,
+            ..two.clone()
+        };
+        l.take_list(from_ref(&uncovered), &["a".to_string()]);
+        assert!(*l.shared.list() == [one.clone()], "without its cover");
+        assert!(covers.has("cover 1"));
+        covers.put("cover 2", vec![1]);
+        l.take_list(from_ref(&two), &[]);
+        assert!(*l.shared.list() == [two.clone()], "complete");
+        assert!(covers.has("cover 2"));
+
+        // When the cover never comes, the run that is due has what there is.
+        let runs_before = runs.load(Ordering::Relaxed);
+        l.run_with(from_ref(&two));
+        let three = Session {
+            title: "three".into(),
+            cover: None,
+            ..one
+        };
+        l.take_list(from_ref(&three), &["a".to_string()]);
+        assert!(*l.shared.list() == [two]);
+        l.run_with(from_ref(&three));
+        assert!(*l.shared.list() == [three]);
+        assert_eq!(runs.load(Ordering::Relaxed), runs_before + 2);
+        // A player that closes is gone at once.
+        l.take_list(&[], &[]);
+        assert!(l.shared.list().is_empty());
     }
 
     fn texts(title: &str, artist: &str) -> Texts {

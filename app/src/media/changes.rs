@@ -47,6 +47,8 @@ pub struct Changes {
     complete: Option<Instant>,
     /// Players whose new title came before the bar that belongs to it.
     early: HashSet<String>,
+    /// Each player as it was before the change that is going on.
+    settled: HashMap<String, Session>,
 }
 
 impl Changes {
@@ -76,6 +78,13 @@ impl Changes {
         let known = &self.known;
         self.expected
             .retain(|id, e| e.any() && known.iter().any(|s| &s.id == id));
+        self.settled
+            .retain(|id, _| sessions.iter().any(|s| &s.id == id));
+        for new in sessions {
+            if !self.halfway(&new.id) {
+                self.settled.insert(new.id.clone(), new.clone());
+            }
+        }
 
         if changed && self.first.is_none() {
             self.first = Some(now);
@@ -83,6 +92,21 @@ impl Changes {
         if waited && !self.waits() {
             self.complete = Some(now);
         }
+    }
+
+    /// The list for a run that starts now: a player in the middle of a song
+    /// change is as it was before that, so nobody sees a mix of two songs.
+    pub fn settled(&self, sessions: &[Session]) -> Vec<Session> {
+        let settled = |new: &Session| match self.settled.get(&new.id) {
+            Some(old) if self.halfway(&new.id) => old.clone(),
+            _ => new.clone(),
+        };
+        sessions.iter().map(settled).collect()
+    }
+
+    /// Whether a part of another song came, and another part not yet.
+    fn halfway(&self, id: &str) -> bool {
+        self.expected.get(id).is_some_and(Expected::any) || self.early.contains(id)
     }
 
     /// When a run is due, if anything waits for one.
@@ -100,8 +124,11 @@ impl Changes {
         )
     }
 
-    /// The run was asked for.
+    /// The run was asked for. What did not come by now is not waited for.
     pub fn done(&mut self) {
+        let mut settled = std::mem::take(&mut self.settled);
+        settled.retain(|id, _| !self.halfway(id));
+        self.settled = settled;
         self.first = None;
         self.expected.clear();
         self.complete = None;
@@ -478,5 +505,83 @@ mod tests {
         };
         c.see(&[covered], &a(), t + ms(300));
         assert_eq!(c.due(), Some(t + ms(300)));
+    }
+
+    /// What a run at this moment gets, as titles and durations.
+    fn shown(c: &Changes, list: &[Session]) -> Vec<(String, f64)> {
+        let settled = c.settled(list);
+        settled.into_iter().map(|s| (s.title, s.duration)).collect()
+    }
+
+    fn is(title: &str, duration: f64) -> Vec<(String, f64)> {
+        vec![(title.to_string(), duration)]
+    }
+
+    #[test]
+    fn a_run_in_a_song_change_shows_one_song() {
+        let (mut c, one, t) = playing();
+        c.see(from_ref(&one), &[], t);
+        // The bar comes first, then the title, then the cover.
+        let bar = restarted(&one, 180.0, t);
+        c.see(from_ref(&bar), &[], t);
+        assert_eq!(shown(&c, from_ref(&bar)), is("one", 200.0));
+        let titled = renamed(&bar, "two", None);
+        c.see(from_ref(&titled), &a(), t + ms(130));
+        assert_eq!(shown(&c, from_ref(&titled)), is("one", 200.0));
+        let whole = renamed(&bar, "two", Some("cover of two"));
+        c.see(from_ref(&whole), &[], t + ms(140));
+        assert_eq!(shown(&c, from_ref(&whole)), is("two", 180.0));
+    }
+
+    #[test]
+    fn a_title_before_its_bar_waits_for_it() {
+        let (mut c, one, t) = playing();
+        c.see(from_ref(&one), &[], t);
+        let titled = renamed(&one, "two", Some("cover of two"));
+        c.see(from_ref(&titled), &a(), t);
+        assert_eq!(shown(&c, from_ref(&titled)), is("one", 200.0));
+        let whole = restarted(&titled, 180.0, t);
+        c.see(from_ref(&whole), &[], t + ms(50));
+        assert_eq!(shown(&c, from_ref(&whole)), is("two", 180.0));
+    }
+
+    #[test]
+    fn an_old_song_is_never_shown_after_the_wait() {
+        let (mut c, one, t) = playing();
+        c.see(from_ref(&one), &[], t);
+        // No cover, and no title either in time.
+        let bar = restarted(&one, 180.0, t);
+        c.see(from_ref(&bar), &[], t);
+        c.done();
+        assert_eq!(shown(&c, from_ref(&bar)), is("one", 180.0));
+        let titled = renamed(&bar, "two", None);
+        c.see(from_ref(&titled), &a(), t + ms(700));
+        assert_eq!(shown(&c, from_ref(&titled)), is("two", 180.0));
+        c.done();
+        assert_eq!(shown(&c, from_ref(&titled)), is("two", 180.0));
+    }
+
+    #[test]
+    fn only_the_player_that_changes_waits() {
+        let (mut c, one, t) = playing();
+        let other = song("b", "other", t);
+        c.see(&[one.clone(), other.clone()], &[], t);
+        c.done();
+        let bar = restarted(&one, 180.0, t);
+        let paused = Session {
+            status: Status::Paused,
+            ..other
+        };
+        let list = [paused, bar];
+        c.see(&list, &[], t + ms(10));
+        let got = c.settled(&list);
+        assert!(got[0].id == "b" && got[0].status == Status::Paused);
+        assert!(got[1].id == A && got[1].duration == 200.0);
+        // It closes, and comes back as if it were new.
+        c.see(&list[..1], &[], t + ms(20));
+        assert_eq!(c.settled(&list[..1]).len(), 1);
+        let new = renamed(&list[1], "", None);
+        c.see(from_ref(&new), &[], t + ms(30));
+        assert_eq!(shown(&c, from_ref(&new)), is("", 180.0));
     }
 }

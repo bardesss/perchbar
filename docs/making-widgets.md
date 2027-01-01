@@ -322,7 +322,7 @@ A widget can show what plays in Spotify, a browser and most other players, and c
 
 When someone installs the widget, Perchbar says: "This widget can see what is playing on this PC, and control it when you click its buttons." If you add the permission later, the widget stops after **Reload** until they choose **Allow**. Titles can be private, so ask for it only when your widget shows them.
 
-`media.sessions()` gives a list of players, the one that Windows sees as current first. The list is empty when there are none. It stays the same during a run. Each player has:
+`media.sessions()` gives a list of players, the one that Windows sees as current first. Two players of the same app, such as two windows of a browser, can look the same to Perchbar: same state, position, duration and time of the last update. Then the order of those two stays as it was. The list is empty when there are none. It stays the same during a run. Each player has:
 
 | Field | What it is |
 |---|---|
