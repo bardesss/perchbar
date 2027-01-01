@@ -120,6 +120,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, focus: Option<String>) {
     match create(app) {
         Ok(w) => {
             crate::window_icon::keep_sharp(&w);
+            crate::window_size::follow_title_bar(&w);
             center_on_primary(&w);
             let _ = w.show();
             let _ = w.set_focus();

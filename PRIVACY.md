@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed: December 31, 2026
+Last changed: January 1, 2027
 
 Perchbar collects nothing about you. It has no account, no ads, no tracking and no usage statistics, and it sends nothing to its maker.
 
@@ -39,6 +39,10 @@ Perchbar uses the proxy in the settings of Windows for widgets and for updates: 
 If **Automatically detect settings** is on in Windows, as it is on many PCs, Perchbar asks Windows for the proxy and Windows looks on your network for a setup script. Whoever runs the network can offer one, and so send Perchbar through their proxy. Windows runs the script on your PC. It gets the names of the hosts that a widget may contact or that an update needs, but not which page is asked for. The computer that the script comes from sees your IP address.
 
 The connection to the website stays encrypted, so the proxy cannot see which page is asked for, your API keys or the answer. This is different on a PC where the owner of the proxy has installed a certificate to look into encrypted connections, as some companies do. The website sees the IP address of the proxy instead of yours.
+
+### Checking a website
+
+Windows checks the certificate of every website that Perchbar or a widget contacts. To see whether a certificate was withdrawn, Windows can ask the organization that issued it. That organization then sees your IP address and can see which certificate it is about, and so which website. If the root certificate behind it is not on your PC yet, Windows gets that from Microsoft, which sees your IP address and which root certificate it is. Windows remembers the answers for a while, also for other programs.
 
 The settings window uses Microsoft Edge WebView2, which is part of Windows 11. Microsoft may collect diagnostic data about it. See the [Microsoft privacy statement](https://www.microsoft.com/privacy/privacystatement) and the privacy settings in Windows.
 

@@ -217,7 +217,8 @@ pub fn no_connection(e: &(dyn std::error::Error + 'static)) -> bool {
 const NO_SOCKS_CONNECTION: &str = "failed to create underlying connection";
 
 /// Where the clients ask which proxy to use. They ask again for each new
-/// connection, so a change in Windows works without a restart.
+/// connection, and the widgets for each request, so a change in Windows works
+/// without a restart.
 ///
 /// The order is that of Windows: automatic detection, the setup script, the
 /// manual proxy, no proxy.
@@ -303,6 +304,16 @@ impl Known {
     fn list(&self, host: &str) -> Option<&[Option<Url>]> {
         let answer = self.hosts.get(host)?.answer.as_ref()?;
         answer.as_deref().ok()
+    }
+
+    /// The proxy for `url` in `settings`, with the answers there are now. If the
+    /// settings changed while it waited for them, those are for the new ones.
+    fn proxy(&self, settings: &Settings, url: &Url) -> Option<Url> {
+        let host = url.host_str().filter(|_| may_use_proxy(url))?;
+        match self.list(host).filter(|_| settings.has_script()) {
+            Some(list) => self.first(list, Instant::now()),
+            None => settings.manual_proxy(url),
+        }
     }
 
     /// The first proxy in `list` that was not aside at `now`, or else the first.
@@ -401,9 +412,15 @@ impl Proxies {
     /// wait. Takes at most [`ANSWER_LIMIT`]. A later answer is for a next
     /// request; until then the last one counts.
     pub async fn prepare(&self, hosts: impl IntoIterator<Item = &str>) {
-        let Some(settings) = (self.0.read)().filter(Settings::has_script) else {
+        if let Some(settings) = (self.0.read)() {
+            self.ask(&settings, hosts).await;
+        }
+    }
+
+    async fn ask(&self, settings: &Settings, hosts: impl IntoIterator<Item = &str>) {
+        if !settings.has_script() {
             return;
-        };
+        }
         let mut names: Vec<String> = hosts
             .into_iter()
             .filter_map(|host| Url::parse(&format!("https://{host}/")).ok())
@@ -415,9 +432,22 @@ impl Proxies {
         if names.is_empty() {
             return;
         }
-        let inner = self.0.clone();
+        let (inner, settings) = (self.0.clone(), settings.clone());
         let wait = move || inner.ask_for(&settings, &names);
         let _ = tokio::task::spawn_blocking(wait).await;
+    }
+
+    /// [`Proxies::prepare`], and then the proxy for each of `hosts`, in lower
+    /// case. `None` is a direct connection.
+    pub async fn routes(&self, hosts: &[String]) -> Vec<(String, Option<Url>)> {
+        let settings = (self.0.read)().unwrap_or_default();
+        self.ask(&settings, hosts.iter().map(String::as_str)).await;
+        let route = |host: &String| {
+            let url = Url::parse(&format!("https://{host}/")).ok()?;
+            let proxy = self.0.known().proxy(&settings, &url);
+            Some((url.host_str()?.to_string(), proxy))
+        };
+        hosts.iter().filter_map(route).collect()
     }
 
     /// Remembers that the proxy for `url` could not be reached by a request that
@@ -482,9 +512,7 @@ impl Proxies {
                 self.0.ask_for(&settings, &[host.to_string()]);
                 known = self.0.known();
             }
-            if let Some(list) = known.list(host) {
-                return known.first(list, Instant::now());
-            }
+            return known.proxy(&settings, url);
         }
         settings.manual_proxy(url)
     }
@@ -889,15 +917,23 @@ pub(crate) mod testing {
             tokio::spawn(async move {
                 while let Ok((client, _)) = listener.accept().await {
                     let tls = tls.clone();
-                    tokio::spawn(async move {
-                        let mut client = tls.accept(client).await?;
-                        read_head(&mut client).await?;
-                        client.write_all(answer.as_bytes()).await?;
-                        client.shutdown().await
-                    });
+                    tokio::spawn(answer_all(client, tls, answer));
                 }
             });
             site
+        }
+    }
+
+    /// Keeps the connection open, as websites do.
+    async fn answer_all(
+        client: TcpStream,
+        tls: tokio_rustls::TlsAcceptor,
+        answer: &str,
+    ) -> std::io::Result<()> {
+        let mut client = tls.accept(client).await?;
+        loop {
+            read_head(&mut client).await?;
+            client.write_all(answer.as_bytes()).await?;
         }
     }
 
@@ -1195,6 +1231,62 @@ mod tests {
         }
         next.await.unwrap();
         assert_eq!(pick(&proxies, A).as_deref(), Some("http://p:3/"));
+    }
+
+    /// The settings can change while Perchbar waits for the answers.
+    #[tokio::test]
+    async fn all_hosts_of_a_request_wait_once() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let count = AtomicU32::new(0);
+        let read = move || {
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            Some(Settings {
+                script: Some(format!("http://pac.example/{n}")),
+                ..everything()
+            })
+        };
+        let proxies = Proxies::new(read, |_, _, _| {});
+        let started = Instant::now();
+        let hosts = ["A.example.com", "b.example.com"].map(String::from);
+        let routes = proxies.routes(&hosts).await;
+        let waited = started.elapsed().as_millis();
+        assert!((2_900..4_500).contains(&waited), "{waited}");
+        let manual = Url::parse("http://manual:1").ok();
+        // The second host is an exception.
+        let expected = [("a.example.com", manual), ("b.example.com", None)];
+        assert_eq!(
+            routes,
+            expected.map(|(host, proxy)| (host.to_string(), proxy))
+        );
+    }
+
+    /// Without this, a request went direct although both scripts name a proxy.
+    #[tokio::test]
+    async fn a_change_while_waiting_gives_the_answer_for_the_new_settings() {
+        let with = |script: &str| Settings {
+            script: Some(script.into()),
+            ..Default::default()
+        };
+        let settings = Arc::new(Mutex::new(with("http://pac.example/1")));
+        let (proxies, questions) = waiting(&settings);
+        let first = proxies.clone();
+        let first = tokio::task::spawn_blocking(move || pick(&first, A));
+        while questions.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        *settings.lock().unwrap() = with("http://pac.example/2");
+        let second = proxies.clone();
+        let second = tokio::task::spawn_blocking(move || pick(&second, A));
+        while questions.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The first request still waits when its settings are gone, until the
+        // answer for the new ones wakes it.
+        let (_, done) = questions.lock().unwrap().pop().unwrap();
+        done(list(&["http://new:2"]));
+        assert_eq!(second.await.unwrap().as_deref(), Some("http://new:2/"));
+        assert_eq!(first.await.unwrap().as_deref(), Some("http://new:2/"));
     }
 
     #[test]

@@ -6,7 +6,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Added
 
-- Widgets and updates use the proxy that is set in Windows: by hand, with a setup script or with automatic detection. A SOCKS proxy of version 4a or 5 works too.
+- Widgets and updates use the proxy that is set in Windows: by hand, with a setup script or with automatic detection. A SOCKS proxy of version 4a works too.
 - For people who make widgets: bars that move by themselves, text with a fixed width that can slide past, icons for play, pause, next and previous, and a `key` that starts the frames again. See [Making your own widget](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#moving-bars-and-long-text).
 - For people who make widgets: buttons. A click on a text or icon runs the widget with the `action` of that button. See [Buttons](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#buttons).
 - For people who make widgets: a widget can ask to see what is playing on the PC, show the cover, and pause or skip when someone clicks its buttons. See [What is playing](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#what-is-playing).
@@ -21,10 +21,13 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Fixed
 
+- A widget works with a website whose root certificate Windows has not downloaded yet. Before, it failed with "UnknownIssuer" in the log until another program had opened a website with the same root.
 - A click between the characters of "+N" opens the list too. All of a widget now reacts to the mouse as well, not only its text and icons.
 - With a high contrast theme of Windows, the settings window shows which widget or page is selected, and no longer draws double lines between the widgets.
 - With a screen reader or the keyboard, you keep your place in the settings window while Perchbar checks for updates, and after you remove, allow or reload a widget. Messages such as **Saved** are read out, and so is the new place of a widget that you move.
 - The review of a widget folder starts at its title and no longer at **Install**, so pressing Enter right away does not install the widget.
+- The settings window stays in order when you change the text size in Windows while it is open. Before, the bottom of the page could fall outside the window.
+- The installer waits until Windows has let go of a Perchbar that was just closed. The uninstaller of 0.5.0 and older does not. If you choose **Uninstall before installing** and see "Insufficient permissions to close Perchbar", wait a moment and try again.
 - Colored buttons that cannot be used yet, such as **Save** beside an empty key, look that way.
 
 ## [0.5.0] - 2026-12-31
