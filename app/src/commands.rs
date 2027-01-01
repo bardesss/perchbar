@@ -216,7 +216,8 @@ pub struct WidgetView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusView {
-    /// `loading`, `ok`, `stale`, `error`, `hidden` or `blocked`.
+    /// `loading`, `ok`, `stale`, `error`, `hidden`, `blocked` or `hiding`:
+    /// the widget keeps itself off the taskbar, and `message` is why.
     pub state: String,
     /// The first text block of the frame shown on the strip.
     pub text: Option<String>,
@@ -290,6 +291,9 @@ impl StatusView {
 
     /// The status of an instance from its slot state.
     pub fn from_state(state: &SlotState) -> StatusView {
+        if let Some(why) = state.hiding() {
+            return StatusView::plain("hiding", Some(why.to_string()));
+        }
         match state {
             SlotState::Loading => StatusView::plain("loading", None),
             SlotState::Ok(out) => StatusView {
@@ -1707,6 +1711,7 @@ mod tests {
             }],
             rotate: None,
             key: None,
+            hide: None,
         }
     }
 
@@ -3633,6 +3638,15 @@ mod tests {
         let v = StatusView::from_state(&SlotState::Loading);
         assert_eq!(v.state, "loading");
 
+        // The same after a failed run: it is still hidden for that reason.
+        let hide = crate::display::parse(json!({"hide": "Nothing is playing"})).unwrap();
+        for state in [SlotState::Ok(hide.clone()), SlotState::Stale(hide)] {
+            let v = StatusView::from_state(&state);
+            assert_eq!(v.state, "hiding");
+            assert_eq!(v.message.as_deref(), Some("Nothing is playing"));
+            assert_eq!(v.text, None);
+        }
+
         // A text inside a stack is found too.
         let stacked = Output {
             frames: vec![Frame {
@@ -3657,6 +3671,7 @@ mod tests {
             }],
             rotate: None,
             key: None,
+            hide: None,
         };
         let v = StatusView::from_state(&SlotState::Ok(stacked));
         assert_eq!(v.text.as_deref(), Some("50%"));

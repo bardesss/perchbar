@@ -4,6 +4,11 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ## [Unreleased]
 
+### Added
+
+- **Hide when nothing is playing**, a setting of **Now Playing**: the widget leaves the taskbar when there is no song, and comes back when a player starts. A paused song stays. It is off until you turn it on. The settings window says why the widget is hidden.
+- For people who make widgets: a widget that has nothing to show can leave the taskbar for a while. See [Nothing to show](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#nothing-to-show).
+
 ### Fixed
 
 - When your own widget takes the place of a widget of Perchbar, an API key that Perchbar could not store encrypted is now deleted too, and the question before it says so.
