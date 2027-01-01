@@ -55,6 +55,7 @@ impl Template {
                 .filter(|h| b.network.contains(h))
                 .collect(),
             media: a.media && b.media,
+            battery: a.battery && b.battery,
         })
         .unwrap_or_default()
     }
@@ -93,6 +94,7 @@ pub const BUNDLED: &[Template] = &[
     template!("current-weather", shipped::CURRENT_WEATHER),
     template!("rotating-prices", shipped::ROTATING_PRICES),
     template!("now-playing", shipped::NOW_PLAYING),
+    template!("device-battery", shipped::DEVICE_BATTERY),
 ];
 
 /// Widgets a first run starts with, in strip order.
@@ -301,6 +303,7 @@ fn approve_lost(approvals: &mut Approvals, dir: &Path, t: &Template) {
     let mut all = approved.unwrap_or_default();
     all.network.extend(lost.network);
     all.media |= lost.media;
+    all.battery |= lost.battery;
     approvals.set(t.id, dir, all);
 }
 
@@ -436,16 +439,23 @@ pub fn add_local(widgets: &mut Loaded, local: &LocalFolders) {
     }
 }
 
-/// Takes the media approval from every loaded widget that does not ask for
-/// it. Perchbar 0.5.0 does not know that approval, so the user may have
+/// Takes the approval for media and for the battery of devices from every
+/// loaded widget that does not ask for it. An older Perchbar does not know
+/// that approval, so the user may have
 /// removed the widget there and loaded the same folder again without it. A
 /// widget that is not loaded keeps it.
-fn drop_unasked_media(approvals: &mut Approvals, widgets: &Loaded) {
+fn drop_unasked(approvals: &mut Approvals, widgets: &Loaded) {
     for (id, (m, dir)) in widgets {
         if let Some(approved) = approvals.get(id, dir) {
-            if approved.media && !m.permissions.media {
-                let media = false;
-                approvals.set(id, dir, Permissions { media, ..approved });
+            let media = approved.media && m.permissions.media;
+            let battery = approved.battery && m.permissions.battery;
+            if (media, battery) != (approved.media, approved.battery) {
+                let kept = Permissions {
+                    media,
+                    battery,
+                    ..approved
+                };
+                approvals.set(id, dir, kept);
             }
         }
     }
@@ -538,7 +548,7 @@ pub fn boot(data_dir: &Path) -> Boot {
     approve_bundled(&mut approvals, &widgets, &copied);
     if let Some(local) = &local {
         add_local(&mut widgets, local);
-        drop_unasked_media(&mut approvals, &widgets);
+        drop_unasked(&mut approvals, &widgets);
     }
     let to_save = if local.is_some() {
         &approvals
@@ -614,7 +624,8 @@ mod tests {
                 "bitcoin-price",
                 "current-weather",
                 "rotating-prices",
-                "now-playing"
+                "now-playing",
+                "device-battery"
             ]
         );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
@@ -649,7 +660,8 @@ mod tests {
                 "world-clock",
                 "current-weather",
                 "rotating-prices",
-                "now-playing"
+                "now-playing",
+                "device-battery"
             ]
         );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
@@ -679,6 +691,7 @@ mod tests {
             [
                 "bitcoin-price",
                 "current-weather",
+                "device-battery",
                 "now-playing",
                 "rotating-prices",
                 "world-clock"
@@ -698,6 +711,7 @@ mod tests {
             Permissions {
                 network: vec!["evil.example.com".into()],
                 media: true,
+                battery: false,
             },
         );
         approve_bundled(&mut approvals, &load_widgets(dir.path()), &copied);
@@ -739,6 +753,7 @@ mod tests {
         let approved = Permissions {
             network: vec!["a.example.com".into()],
             media: true,
+            battery: false,
         };
         let mut approvals = Approvals::load(dir.path());
         approvals.set("mine", &mine, approved.clone());
@@ -871,6 +886,7 @@ mod tests {
         let only_media = Permissions {
             network: Vec::new(),
             media: true,
+            battery: false,
         };
         let new_pc = tempfile::tempdir().unwrap();
         // The files as 0.5.0 leaves them.
@@ -941,6 +957,7 @@ mod tests {
         let allowed = Permissions {
             network: vec![hosts[0].into()],
             media: false,
+            battery: false,
         };
         let before = Approvals::load(data_dir);
         let mut approved = before.clone();
@@ -1134,6 +1151,57 @@ mod tests {
         }
         boot(dir.path());
         assert_eq!(std::fs::read_to_string(&folders).unwrap(), before);
+    }
+
+    #[test]
+    fn device_battery_is_approved_and_not_on_the_taskbar() {
+        // On a new PC, and next to the widgets of 0.6.0.
+        let (updated, _) = with_now_playing_0_6_0();
+        for dir in [tempfile::tempdir().unwrap(), updated] {
+            let boot = boot(dir.path());
+            let entry = &boot.widgets["device-battery"];
+            assert_eq!(entry.blocked, None);
+            let only_battery = Permissions {
+                battery: true,
+                ..Permissions::default()
+            };
+            assert_eq!(entry.approved, only_battery);
+            let mut instances = boot.data.instances.iter();
+            assert!(instances.all(|i| i.widget != "device-battery"));
+        }
+    }
+
+    #[test]
+    fn device_battery_runs_again_after_0_6_0_dropped_its_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        boot(dir.path());
+        // As 0.6.0 writes the file back: it does not know this field.
+        let path = dir.path().join(paths::APPROVED_FOLDERS_FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut given: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let fields = given["device-battery"].as_object_mut().unwrap();
+        assert_eq!(fields.remove("battery"), Some(json!(true)));
+        std::fs::write(&path, given.to_string()).unwrap();
+        for _ in 0..2 {
+            let entry = &boot(dir.path()).widgets["device-battery"];
+            assert_eq!(entry.blocked, None);
+            assert!(entry.approved.battery);
+        }
+    }
+
+    #[test]
+    fn a_battery_approval_goes_when_the_widget_no_longer_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = user_folder(dir.path(), "w", "w", &[]);
+        let all = Permissions {
+            network: Vec::new(),
+            media: true,
+            battery: true,
+        };
+        let mut approvals = Approvals::default();
+        approvals.set("w", &place, all);
+        drop_unasked(&mut approvals, &load_widgets(dir.path()));
+        assert_eq!(approvals.get("w", &place), Some(Permissions::default()));
     }
 
     #[test]
@@ -1634,7 +1702,7 @@ mod tests {
     fn that_asks_for_more() -> Template {
         fn json(hosts: &[&str]) -> &'static str {
             let json = json!({"id": "w", "name": "W", "formatVersion": 1,
-                "permissions": {"network": hosts, "media": hosts.len() > 1}});
+                "permissions": {"network": hosts, "media": hosts.len() > 1, "battery": hosts.len() > 1}});
             json.to_string().leak()
         }
         let sum = |text: &str| -> &'static str { shipped::checksum(text).leak() };
@@ -1642,6 +1710,7 @@ mod tests {
             since,
             network,
             media: network.len() > 1,
+            battery: network.len() > 1,
             json: sum(json(network)),
             script: sum(""),
             readme: sum(""),
@@ -1661,11 +1730,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let place = user_folder(dir.path(), "w", "w", &["a.example.com"]);
             let old = json!({"id": "w", "name": "W", "formatVersion": 1,
-                "permissions": {"network": ["a.example.com"], "media": false}});
+                "permissions": {"network": ["a.example.com"], "media": false, "battery": false}});
             std::fs::write(place.join("widget.json"), old.to_string()).unwrap();
             let first = Permissions {
                 network: vec!["a.example.com".into()],
                 media: false,
+                battery: false,
             };
             let mut approvals = Approvals::default();
             if !lost {

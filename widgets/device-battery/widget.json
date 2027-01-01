@@ -1,0 +1,46 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "device-battery",
+  "name": "Device Battery",
+  "description": "The battery of your connected Bluetooth headset, mouse, keyboard or controller.",
+  "author": "Perchbar",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 60,
+  "settings": [
+    {
+      "key": "devices",
+      "label": "Devices, by part of the name (empty: all)",
+      "kind": "list",
+      "default": []
+    },
+    {
+      "key": "show",
+      "label": "Show devices",
+      "kind": "select",
+      "options": ["Side by side", "In turn"],
+      "default": "Side by side"
+    },
+    {
+      "key": "names",
+      "label": "Show names",
+      "kind": "toggle",
+      "default": false
+    },
+    {
+      "key": "low",
+      "label": "Warn at this percentage",
+      "kind": "number",
+      "default": 20
+    },
+    {
+      "key": "hide",
+      "label": "Hide when nothing is connected",
+      "kind": "toggle",
+      "default": false
+    }
+  ],
+  "permissions": {
+    "battery": true
+  }
+}

@@ -1814,7 +1814,7 @@ mod tests {
                 widgets,
                 data,
                 Arc::new(NoHttp),
-                Arc::new(crate::media::NoMedia),
+                crate::scheduler::Sources::none(),
                 secrets.clone(),
                 runner(dir.path().to_path_buf()),
                 dir.path().join("instances.json"),
@@ -2524,7 +2524,7 @@ mod tests {
     fn network(hosts: &[&str]) -> Permissions {
         Permissions {
             network: hosts.iter().map(|h| h.to_string()).collect(),
-            media: false,
+            ..Permissions::default()
         }
     }
 

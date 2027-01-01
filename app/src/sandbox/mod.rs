@@ -1,6 +1,7 @@
 //! Runs one widget's `widget.js` in an isolated QuickJS runtime with time and
 //! memory limits and a minimal host API (fetch, storage, log, time, format).
 
+mod battery;
 mod heap;
 mod host;
 mod media;
@@ -22,6 +23,7 @@ use rquickjs::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::battery::Device;
 use crate::display::Output;
 use crate::logbook::LogBook;
 use crate::manifest::{Manifest, Permissions};
@@ -102,6 +104,9 @@ pub struct RunContext {
     pub action: Option<String>,
     /// `None` without the approved permission.
     pub media: Option<MediaRun>,
+    /// The devices when the run started. `None` without the approved
+    /// permission.
+    pub battery: Option<Vec<Device>>,
 }
 
 /// What one run knows about what is playing.
@@ -299,6 +304,7 @@ async fn execute(
     let settings = Value::Object(ctx.settings.clone()).to_string();
     let action = ctx.action.clone();
     let media = ctx.media.clone();
+    let battery = ctx.battery.clone();
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
     let job_refused = refused.clone();
@@ -306,8 +312,8 @@ async fn execute(
     let outcome = js
         .async_with(async move |ctx| {
             let result: rquickjs::Result<Option<String>> = async {
-                // An address can hold a title.
-                let may_log = media.is_none();
+                // An address can hold a title or the name of a device.
+                let may_log = media.is_none() && battery.is_none();
                 install_fetch(
                     &ctx,
                     http,
@@ -320,6 +326,9 @@ async fn execute(
                 host::install(&ctx, storage, instance_id, logbook, redactor.clone())?;
                 if let Some(media) = media {
                     media::install(&ctx, media, action.is_some())?;
+                }
+                if let Some(devices) = battery {
+                    battery::install(&ctx, &devices)?;
                 }
                 let invoke: Function = ctx.eval(PRELUDE)?;
                 let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;
@@ -625,13 +634,14 @@ mod tests {
                 storage_path: self.storage_path(),
                 limits: self.limits,
                 permissions: Permissions {
-                    media: false,
                     network: self.approved.clone().unwrap_or(self.network.clone()),
+                    ..Default::default()
                 },
                 logbook: self.logbook.clone(),
                 redactor: self.redactor.clone(),
                 action: None,
                 media: None,
+                battery: None,
             }
         }
 

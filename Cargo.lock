@@ -2324,6 +2324,7 @@ dependencies = [
  "tokio-rustls",
  "url",
  "windows",
+ "windows-collections",
  "windows-numerics",
 ]
 

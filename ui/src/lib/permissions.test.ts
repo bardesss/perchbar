@@ -3,7 +3,8 @@ import { permissionLines, replaceNotice, reviewIntro } from "./permissions";
 
 const MEDIA = "This widget can see what is playing on this PC, and control it when you click its buttons.";
 const SENDS = "It could send what you play to these websites.";
-const asks = (network: string[], media = false) => ({ network, media });
+const BATTERY = "This widget can see the names and battery levels of your connected Bluetooth devices.";
+const asks = (network: string[], media = false, battery = false) => ({ network, media, battery });
 
 test("empty permissions say so", () =>
   expect(permissionLines(asks([]))).toEqual([{ lead: "No network, file or data access", items: [] }]));
@@ -40,6 +41,33 @@ test("media for a widget with approved websites names them all", () => {
     sends,
   ]);
 });
+
+test("the battery of devices has its own line", () =>
+  expect(permissionLines(asks([], false, true))).toEqual([{ lead: BATTERY, items: [] }]));
+
+test("the battery of devices and websites together get a warning", () => {
+  const sends = "It could send the names and battery levels of your devices to";
+  expect(permissionLines(asks(["a.com"], false, true))).toEqual([
+    { lead: "This widget will contact:", items: ["a.com"] },
+    { lead: BATTERY, items: [] },
+    { lead: `${sends} these websites.`, items: [] },
+  ]);
+  const all = asks(["a.com"], false, true);
+  expect(permissionLines(asks([], false, true), all)).toEqual([
+    { lead: BATTERY, items: [] },
+    { lead: `${sends}:`, items: ["a.com"] },
+  ]);
+  expect(permissionLines(asks(["a.com"]), all)).toEqual([
+    { lead: "This widget will contact:", items: ["a.com"] },
+    { lead: `${sends} these websites.`, items: [] },
+  ]);
+});
+
+test("one warning names both what you play and your devices", () =>
+  expect(permissionLines(asks([], false, true), asks(["a.com"], true, true))).toEqual([
+    { lead: BATTERY, items: [] },
+    { lead: "It could send what you play and the names and battery levels of your devices to:", items: ["a.com"] },
+  ]));
 
 test("a first review has no 'more than you allowed' intro", () => {
   expect(reviewIntro("My Clock", true)).toBeUndefined();

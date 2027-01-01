@@ -2,6 +2,7 @@
 //! modules together; integration tests drive them directly.
 
 pub mod approvals;
+pub mod battery;
 pub mod commands;
 pub mod display;
 pub mod instances;
