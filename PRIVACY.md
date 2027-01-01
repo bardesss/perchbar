@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed: December 31, 2026
+Last changed: January 1, 2027
 
 Perchbar collects nothing about you. It has no account, no ads, no tracking and no usage statistics, and it sends nothing to its maker.
 
@@ -27,6 +27,7 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - **Weather** comes with Perchbar and does nothing until you switch it on and fill in a place. It sends the place you typed to Open-Meteo (`geocoding-api.open-meteo.com`) to find its coordinates, which it remembers. It sends the coordinates, rounded to about a kilometer, to `api.open-meteo.com` about every hour. [Open-Meteo says](https://open-meteo.com/en/terms) its logs can hold IP addresses and coordinates and are deleted after 90 days. To stop this, remove the widget.
 - **World Clock** also comes with Perchbar and contacts no websites.
 - **Rotating Prices** comes with Perchbar and does nothing until you switch it on. About once a minute it asks Coinbase (`api.exchange.coinbase.com`) for the price of each coin in your list, in the currency you picked. If you enter your own API key for [Finnhub](https://finnhub.io), it sends that key and the US stocks in your list to `finnhub.io`. If you enter your own key for [Sparcero](https://sparcero.com), it sends that key and the European stocks in your list to `mapper.sparcero.com`, to look each one up, and to `mifid.sparcero.com` for the prices. With a key, these services can link the requests to your account. To stop this, remove the widget, or only the stocks or the key.
+- **Now Playing** comes with Perchbar and does nothing until you switch it on. It asks Windows what is playing, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
 
 ### With a proxy
 

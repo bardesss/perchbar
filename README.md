@@ -32,7 +32,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 - **Stays out of the way.** Widgets never cover your app buttons. When space runs out, the rest fold into a small "+N" button.
 - **Light.** Native rendering instead of a browser engine. Idle CPU is about zero and memory stays well under 100 MB.
 - **Survives Explorer.** Explorer restarts, taskbar moves, monitor and DPI changes: the strip reattaches by itself.
-- **Safe to try new widgets.** Every widget runs in a sandbox. It can only reach the websites it declares, with time and memory limits, so a broken widget shows an error instead of taking anything down.
+- **Safe to try new widgets.** Every widget runs in a sandbox. It can only reach the websites it declares, and see what is playing only if you approve that. It has time and memory limits, so a broken widget shows an error instead of taking anything down.
 
 ## What you can put on it
 
@@ -43,7 +43,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | Rotating prices | Coins and stocks cycling in one spot, green or red. Coins work right away; US stocks need your own free [Finnhub](https://finnhub.io) key and European stocks your own free [Sparcero](https://sparcero.com) key |
 | Weather | The temperature and conditions now in a place you choose. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
 | Claude limit | How much of your Claude usage window is left *(coming soon)* |
-| Now playing | The track playing in Spotify, your browser or any media app *(coming soon)* |
+| Now playing | The song in Spotify or any other player, with its cover, progress and buttons to pause and skip |
 | Device battery | Battery of your Bluetooth headset, mouse or controller *(coming soon)* |
 
 Run the same widget more than once (a clock for each office), or group several widgets so they take turns in one spot.

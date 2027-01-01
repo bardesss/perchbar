@@ -6,6 +6,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Added
 
+- A **Now Playing** widget, under **Available widgets**: the song in Spotify or any other player, with its cover, its progress and buttons for previous, play or pause, and next. In its settings you choose the player and what it shows.
 - Widgets and updates use the proxy that is set in Windows: by hand, with a setup script or with automatic detection. A SOCKS proxy of version 4a or 5 works too.
 - For people who make widgets: bars that move by themselves, text with a fixed width that can slide past, icons for play, pause, next and previous, and a `key` that starts the frames again. See [Making your own widget](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#moving-bars-and-long-text).
 - For people who make widgets: buttons. A click on a text or icon runs the widget with the `action` of that button. See [Buttons](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#buttons).
