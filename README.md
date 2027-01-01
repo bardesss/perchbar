@@ -24,7 +24,7 @@
   <sub>Drawn by Perchbar's own renderer. These widgets all come with Perchbar; the song and the numbers are made up.</sub>
 </p>
 
-Windows already puts weather and stock prices on your taskbar. Perchbar lets you decide what goes there instead: the Bitcoin price, the time in Tokyo, your Claude usage, the song that is playing, your headphones' battery. Widgets sit next to the clock and look like they shipped with Windows.
+Windows already puts weather and stock prices on your taskbar. Perchbar lets you decide what goes there instead: the Bitcoin price, the time in Tokyo, the song that is playing, your headphones' battery. Widgets sit next to the clock and look like they shipped with Windows.
 
 ## Why Perchbar
 
@@ -42,9 +42,12 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | World clock | The time in any number of cities, taking turns in one spot |
 | Rotating prices | Coins and stocks cycling in one spot, green or red. Coins work right away; US stocks need your own free [Finnhub](https://finnhub.io) key and European stocks your own free [Sparcero](https://sparcero.com) key |
 | Weather | The temperature and conditions now in a place you choose. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
-| Claude limit | How much of your Claude usage window is left *(coming soon)* |
 | Now playing | The song in Spotify or any other player, with its cover, progress and buttons to pause and skip |
 | Device battery | Battery of your Bluetooth headset, mouse or controller *(coming soon)* |
+| Rain soon | When the rain starts or stops in a place you choose *(coming soon)* |
+| Countdown | How many days are left until a date you choose *(coming soon)* |
+| Focus timer | Time to work and time for a break, in turn *(coming soon)* |
+| GitHub | Builds that failed and reviews that wait for you *(coming soon)* |
 
 Run the same widget more than once (a clock for each office), or group several widgets so they take turns in one spot.
 
@@ -92,7 +95,7 @@ When a new version brings a widget with the same `id` as one you loaded from a f
 Perchbar is in early development. The taskbar strip, the sandbox, the settings window and five widgets work today: Bitcoin price, World clock, Rotating prices, Weather and Now playing. Next up:
 
 1. A [catalog](https://github.com/bardesss/perchbar/issues/43) of widgets made by others, which you browse and install from the app. A button to share your own widget comes with it or later.
-2. The widgets marked *coming soon* in the table above: Claude limit and Device battery.
+2. The widgets marked *coming soon* in the table above: Device battery, Rain soon, Countdown, Focus timer and GitHub.
 
 ## Install
 
