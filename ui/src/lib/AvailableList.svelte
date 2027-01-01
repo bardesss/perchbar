@@ -23,8 +23,27 @@
         row.kind === "instance" ? view.instances.find((i) => i.id === row.id)?.widget : row.id;
       const widget = view.widgets.find((w) => w.id === widgetId);
       const missing = !widget && view.missingLocal.some((m) => m.id === widgetId);
+      if (row.kind === "bundled") {
+        // Opens the widget that is used instead, which says why.
+        const copies = view.instances.filter((i) => i.widget === row.id);
+        const copy = copies.find((i) => !i.hidden) ?? copies[0];
+        const target: Page = copy
+          ? { kind: "item", id: copy.id }
+          : { kind: widget ? "widget" : "missing", id: row.id };
+        return {
+          row,
+          target,
+          key: `bundled:${row.id}`,
+          name: widget?.bundled ?? view.missingLocal.find((m) => m.id === row.id)?.bundled ?? row.id,
+          line: "Your own widget with this id is used",
+          attention: false,
+          locked: true,
+          selected: false,
+        };
+      }
       const target: Page = row.kind === "instance" ? { kind: "item", id: row.id } : { kind: row.kind, id: row.id };
       return {
+        key: row.id,
         row,
         target,
         name: row.kind === "instance" ? (labels[row.id] ?? row.id) : (widget?.name ?? row.id),
@@ -49,7 +68,7 @@
     {#each rows as r (`${r.row.kind}:${r.row.id}`)}
       <li>
         <ListRow
-          id={r.row.id}
+          id={r.key}
           name={r.name}
           line={r.line}
           attention={r.attention}

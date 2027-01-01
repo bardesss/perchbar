@@ -21,6 +21,7 @@
     checkField,
     errorsByKey,
     parseMaxWidth,
+    removeQuestion,
     saveErrorMessage,
     settingsPayload,
     statusLine,
@@ -28,6 +29,7 @@
     toWire,
     type FormValue,
   } from "./form";
+  import BundledNote from "./BundledNote.svelte";
   import ConfirmRemove from "./ConfirmRemove.svelte";
   import ListField from "./ListField.svelte";
   import LogView from "./LogView.svelte";
@@ -246,6 +248,7 @@
   }
 
   const status = $derived(statusLine(instance));
+  const bundled = $derived(widget?.bundled ?? missing?.bundled);
 </script>
 
 <article class="editor" aria-labelledby="editor-title" bind:this={page}>
@@ -267,6 +270,8 @@
       {#if widget.folder}<span class="folder">{widget.folder}</span>{/if}
     </p>
   {/if}
+
+  {#if bundled}<BundledNote id={widget?.id ?? missing?.id ?? ""} {bundled} />{/if}
 
   {#if widget?.blocked}
     <section class="card" aria-label="Permission review">
@@ -384,7 +389,7 @@
     </ConfirmRemove>
     {#if widget?.local || missing}
       <ConfirmRemove
-        question={`Remove ${widget?.name ?? missing?.id} with all its copies and their settings? The folder stays.`}
+        question={removeQuestion(`${widget?.name ?? missing?.id} with all its copies and their settings`, bundled)}
         label="Remove widget"
         {busy}
         onconfirm={uninstall}

@@ -969,7 +969,7 @@ mod tests {
     async fn bitcoin_price(client: ReqwestClient) -> Vec<Block> {
         let dir = tempfile::tempdir().unwrap();
         let widgets = dir.path().join("widgets");
-        crate::setup::install_bundled(&widgets).unwrap();
+        crate::setup::install_bundled(&widgets, &Default::default()).unwrap();
         let widget_dir = widgets.join("bitcoin-price");
         let manifest = crate::manifest::load(&widget_dir).unwrap();
         let output = super::super::run(RunContext {

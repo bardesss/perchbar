@@ -47,10 +47,20 @@ test("a widget without copies is available, one that is on is not", () => {
 });
 
 test("a missing widget is listed itself only without copies", () => {
-  const missingLocal = [{ id: "mine", folder: "C:\\mine" }];
+  const missingLocal = [{ id: "mine", folder: "C:\\mine", bundled: null }];
   expect(rows(state({ missingLocal }))).toEqual([{ kind: "missing", id: "mine" }]);
   const hidden = state({ missingLocal, instances: [inst("a", "mine", true)] });
   expect(rows(hidden)).toEqual([{ kind: "instance", id: "a" }]);
+});
+
+test("a widget of Perchbar with the id of an own widget is listed as well", () => {
+  const own = { ...widget("now-playing", "My player"), bundled: "Now Playing" };
+  const bundled = { kind: "bundled", id: "now-playing" };
+  expect(rows(state({ widgets: [own] }))).toEqual([{ kind: "widget", id: "now-playing" }, bundled]);
+  const shown = state({ widgets: [own], instances: [inst("a", "now-playing")] });
+  expect(rows(shown)).toEqual([bundled]);
+  const missingLocal = [{ id: "now-playing", folder: "C:\\mine", bundled: "Now Playing" }];
+  expect(rows(state({ missingLocal, instances: [inst("a", "now-playing")] }))).toEqual([bundled]);
 });
 
 test("available widgets are sorted by name", () => {

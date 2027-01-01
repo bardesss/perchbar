@@ -22,6 +22,8 @@ What changed for people who use Perchbar, newest version first. The format follo
 
 ### Fixed
 
+- Your own widget from **Load from folder...** stays when a new version of Perchbar brings a widget with the same `id`. Before, the one of Perchbar took its place on the taskbar without a word. The settings window now tells you that there are two, and how to use the other one.
+- A widget folder that you copy by hand into the `widgets` folder needs **Allow** before it can use the network, also when its `id` is that of a widget that comes with Perchbar.
 - A widget works with a website whose root certificate Windows has not downloaded yet. Before, it failed with "UnknownIssuer" in the log until another program had opened a website with the same root.
 - A click between the characters of "+N" opens the list too. All of a widget now reacts to the mouse as well, not only its text and icons.
 - With a high contrast theme of Windows, the settings window shows which widget or page is selected, and no longer draws double lines between the widgets.

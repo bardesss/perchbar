@@ -19,6 +19,22 @@ pub struct Template {
     pub files: &'static [(&'static str, &'static str)],
 }
 
+impl Template {
+    fn file(&self, name: &str) -> &'static str {
+        let file = self.files.iter().find(|(n, _)| *n == name);
+        file.map_or("", |(_, text)| text)
+    }
+
+    fn manifest(&self) -> Option<Manifest> {
+        serde_json::from_str(self.file("widget.json"))
+            .inspect_err(|e| log::warn!("the {} template does not parse: {e}", self.id))
+            .ok()
+    }
+}
+
+/// Widgets by id, with the folder each is in.
+pub type Loaded = HashMap<String, (Arc<Manifest>, PathBuf)>;
+
 macro_rules! template {
     ($id:literal) => {
         Template {
@@ -54,16 +70,26 @@ pub const BUNDLED: &[Template] = &[
 const FIRST_RUN: &[&str] = &["bitcoin-price", "world-clock"];
 
 /// Copies each bundled template into `widgets_dir/<id>` unless that folder
-/// already exists, so user edits are never overwritten, or another folder
-/// there has a widget with that id. Returns the ids copied. Each folder is
+/// already exists, so user edits are never overwritten, another folder there
+/// has a widget with that id, or the id is in `local`: then the user has a
+/// widget of their own with it. Returns the ids copied. Each folder is
 /// written under a temporary name and renamed into place, so an interrupted
 /// copy is redone on the next start. A template that cannot be copied is
 /// logged and skipped; the others still install.
-pub fn install_bundled(widgets_dir: &Path) -> io::Result<Vec<&'static str>> {
+pub fn install_bundled(widgets_dir: &Path, local: &LocalFolders) -> io::Result<Vec<&'static str>> {
+    let free = BUNDLED.iter().filter(|t| !local.contains_key(t.id));
+    install_missing(widgets_dir, free)
+}
+
+fn install_missing<'a>(
+    widgets_dir: &Path,
+    templates: impl Iterator<Item = &'a Template>,
+) -> io::Result<Vec<&'static str>> {
     std::fs::create_dir_all(widgets_dir)?;
     let mut copied = Vec::new();
-    let missing = |t: &&Template| !widgets_dir.join(t.id).exists();
-    let missing: Vec<&Template> = BUNDLED.iter().filter(missing).collect();
+    let missing: Vec<&Template> = templates
+        .filter(|t| !widgets_dir.join(t.id).exists())
+        .collect();
     if missing.is_empty() {
         return Ok(copied);
     }
@@ -98,7 +124,7 @@ fn install_one(widgets_dir: &Path, t: &Template, target: &Path) -> io::Result<()
 /// whose name starts with '.', are skipped. Of two with the same id, the one
 /// named like the id wins: approvals are kept by id, and that is where
 /// Perchbar puts its own.
-pub fn load_widgets(dir: &Path) -> HashMap<String, (Arc<Manifest>, PathBuf)> {
+pub fn load_widgets(dir: &Path) -> Loaded {
     let mut widgets = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         log::info!("no widgets folder at {}", dir.display());
@@ -126,57 +152,95 @@ pub fn load_widgets(dir: &Path) -> HashMap<String, (Arc<Manifest>, PathBuf)> {
 }
 
 /// Records the bundled templates' own permissions as approved: for the
-/// templates just `copied`, and for any template with no approval yet (an
-/// install from before approvals existed). No template asked for media then,
-/// so one that does is approved only when just copied: its folder can hold
-/// another widget. Returns whether anything changed.
-pub fn approve_bundled(approvals: &mut Approvals, copied: &[&str]) -> bool {
-    approve_templates(BUNDLED, approvals, copied)
-}
-
-fn approve_templates(templates: &[Template], approvals: &mut Approvals, copied: &[&str]) -> bool {
-    let mut changed = false;
-    for t in templates {
-        if !copied.contains(&t.id) && approvals.get(t.id).is_some() {
-            continue;
-        }
-        let Some((_, json)) = t.files.iter().find(|(name, _)| *name == "widget.json") else {
+/// templates just `copied`, and for those in `widgets` that have no approval
+/// (the file was lost) and still hold the files of Perchbar. Any other folder
+/// with such an id is someone's own widget and waits for review.
+pub fn approve_bundled(approvals: &mut Approvals, widgets: &Loaded, copied: &[&str]) {
+    for t in BUNDLED {
+        let Some((_, dir)) = widgets.get(t.id) else {
             continue;
         };
-        match serde_json::from_str::<Manifest>(json) {
-            Ok(m) if m.permissions.media && !copied.contains(&t.id) => {}
-            Ok(m) => {
-                if approvals.get(t.id).as_ref() != Some(&m.permissions) {
-                    approvals.set(t.id, m.permissions);
-                    changed = true;
-                }
-            }
-            Err(e) => log::warn!("the {} template does not parse: {e}", t.id),
+        let lost = approvals.get(t.id).is_none() && holds_template(dir, t);
+        if !copied.contains(&t.id) && !lost {
+            continue;
+        }
+        if let Some(m) = t.manifest() {
+            approvals.set(t.id, m.permissions);
         }
     }
-    changed
+}
+
+/// Whether `dir` has the widget.json and widget.js of the template, as this
+/// or an earlier version installed them. Releases so far differ only in
+/// `$schema`, which does nothing; when a template changes, its older files
+/// belong here too. Other files in the folder are not used by it.
+fn holds_template(dir: &Path, t: &Template) -> bool {
+    let json = |text: &str| {
+        let mut json: serde_json::Value = serde_json::from_str(text).ok()?;
+        json.as_object_mut()?.remove("$schema");
+        Some(json)
+    };
+    let Ok(theirs) = std::fs::read_to_string(dir.join("widget.json")) else {
+        return false;
+    };
+    let Ok(script) = manifest::read_script(dir) else {
+        return false;
+    };
+    let lines = |text: &str| text.replace("\r\n", "\n");
+    json(&theirs).is_some()
+        && json(&theirs) == json(t.file("widget.json"))
+        && lines(&script) == lines(t.file("widget.js"))
+}
+
+/// The name of the widget that comes with Perchbar under this id.
+pub fn bundled_name(id: &str) -> Option<String> {
+    let t = BUNDLED.iter().find(|t| t.id == id)?;
+    Some(t.manifest()?.name)
+}
+
+/// What the widgets folder has under `id` once the user's own widget with
+/// that id is gone: the one of Perchbar, installed and approved as on a
+/// start, or another folder.
+pub fn bring_back(
+    data_dir: &Path,
+    id: &str,
+    approvals: &mut Approvals,
+) -> Option<(Arc<Manifest>, PathBuf)> {
+    let widgets_dir = data_dir.join(paths::WIDGETS_DIR);
+    let template = BUNDLED.iter().filter(|t| t.id == id);
+    let copied = install_missing(&widgets_dir, template).unwrap_or_else(|e| {
+        log::warn!("cannot install the {id} template: {e}");
+        Vec::new()
+    });
+    let mut widgets = load_widgets(&widgets_dir);
+    widgets.retain(|other, _| other == id);
+    approve_bundled(approvals, &widgets, &copied);
+    widgets.remove(id)
+}
+
+/// Leaves out the widgets of the widgets folder whose id is in `local`: those
+/// ids are of the local widgets, and so are their approvals, also while a
+/// local folder is missing or broken.
+fn leave_out_local_ids(widgets: &mut Loaded, local: &LocalFolders) {
+    widgets.retain(|id, (_, dir)| {
+        let taken = local.get(id);
+        if let Some(own) = taken {
+            log::info!(
+                "{} is not used: {id} is loaded from {}",
+                dir.display(),
+                own.display()
+            );
+        }
+        taken.is_none()
+    });
 }
 
 /// Adds the local widgets in `local` to `widgets`. One whose folder is
 /// missing or broken, or whose manifest has another id, is logged and left
 /// out; its instances stay in the data and its entry stays, so the folder
-/// can come back. Returns the ids already taken by an installed widget (a
-/// newer bundled template, or the folder copied into `widgets\`): those
-/// entries no longer name the widget with that id and should be dropped.
-pub fn add_local(
-    widgets: &mut HashMap<String, (Arc<Manifest>, PathBuf)>,
-    local: &LocalFolders,
-) -> Vec<String> {
-    let mut shadowed = Vec::new();
+/// can come back.
+pub fn add_local(widgets: &mut Loaded, local: &LocalFolders) {
     for (id, dir) in local {
-        if widgets.contains_key(id) {
-            log::warn!(
-                "local widget {id} in {} is shadowed by the installed widget with that id; dropping it from local.json",
-                dir.display()
-            );
-            shadowed.push(id.clone());
-            continue;
-        }
         match manifest::load(dir) {
             Ok(m) if &m.id != id => log::warn!(
                 "skipping local widget {id}: {} now has the id {}",
@@ -189,38 +253,12 @@ pub fn add_local(
             Err(e) => log::warn!("skipping local widget {id} in {}: {e}", dir.display()),
         }
     }
-    shadowed
-}
-
-/// Drops the `shadowed` ids (from `add_local`) from `local`, and their
-/// approvals: those were given to the local folder, so the widget now loaded
-/// under that id gets a first review. Only a template just `copied` keeps
-/// its approval, which is its own (see `approve_bundled`). Returns whether
-/// the approvals changed.
-pub fn drop_shadowed(
-    local: &mut LocalFolders,
-    approvals: &mut Approvals,
-    shadowed: &[String],
-    copied: &[&str],
-) -> bool {
-    let mut changed = false;
-    for id in shadowed {
-        local.remove(id);
-        if !copied.contains(&id.as_str()) && approvals.get(id).is_some() {
-            approvals.remove(id);
-            changed = true;
-        }
-    }
-    changed
 }
 
 /// Takes the media approval from every loaded widget that does not ask for
 /// it. Perchbar 0.5.0 does not know that approval, so it may be left from
 /// another widget with the same id. A widget that is not loaded keeps it.
-fn drop_unasked_media(
-    approvals: &mut Approvals,
-    widgets: &HashMap<String, (Arc<Manifest>, PathBuf)>,
-) {
+fn drop_unasked_media(approvals: &mut Approvals, widgets: &Loaded) {
     for (id, (m, _)) in widgets {
         if let Some(approved) = approvals.get(id) {
             if approved.media && !m.permissions.media {
@@ -233,10 +271,7 @@ fn drop_unasked_media(
 
 /// The scheduler entries: each widget runs with its approved permissions,
 /// or waits for review when it asks for more.
-pub fn entries(
-    widgets: HashMap<String, (Arc<Manifest>, PathBuf)>,
-    approvals: &Approvals,
-) -> HashMap<String, WidgetEntry> {
+pub fn entries(widgets: Loaded, approvals: &Approvals) -> HashMap<String, WidgetEntry> {
     widgets
         .into_iter()
         .map(|(id, (m, dir))| {
@@ -252,10 +287,7 @@ pub fn entries(
 
 /// On a first run (no instances yet) adds one instance of each first-run
 /// widget that is installed. Returns whether anything was added.
-pub fn seed_first_run(
-    data: &mut Instances,
-    widgets: &HashMap<String, (Arc<Manifest>, PathBuf)>,
-) -> bool {
+pub fn seed_first_run(data: &mut Instances, widgets: &Loaded) -> bool {
     if !data.instances.is_empty() {
         return false;
     }
@@ -291,47 +323,36 @@ pub fn boot(data_dir: &Path) -> Boot {
         }
     };
 
-    let copied = match install_bundled(&widgets_dir) {
-        Ok(copied) => {
-            if !copied.is_empty() {
-                log::info!("installed templates: {copied:?}");
-            }
-            copied
+    // First the user's own widgets: what they loaded from a folder keeps its
+    // id. Without the list nothing is installed, because an id may be taken.
+    let (local, copied) = match approvals::load_local(&local_path) {
+        Ok(local) => {
+            let copied = install_bundled(&widgets_dir, &local).unwrap_or_else(|e| {
+                log::warn!("cannot install bundled templates: {e}");
+                Vec::new()
+            });
+            (local, copied)
         }
         Err(e) => {
-            log::warn!("cannot install bundled templates: {e}");
-            Vec::new()
+            log::warn!(
+                "cannot read {}: {e}; local widgets are left out",
+                local_path.display()
+            );
+            (LocalFolders::new(), Vec::new())
         }
     };
+    if !copied.is_empty() {
+        log::info!("installed templates: {copied:?}");
+    }
     let saved = Approvals::load(data_dir);
     let mut approvals = saved.clone();
-    approve_bundled(&mut approvals, &copied);
-
-    // Installed widgets first; a local one with a taken id is skipped and
-    // dropped from local.json, so it is never mistaken for the installed one.
     let mut widgets = load_widgets(&widgets_dir);
-    let mut local_to_save = None;
-    match approvals::load_local(&local_path) {
-        Ok(mut local) => {
-            let shadowed = add_local(&mut widgets, &local);
-            if !shadowed.is_empty() {
-                drop_shadowed(&mut local, &mut approvals, &shadowed, &copied);
-                local_to_save = Some(local);
-            }
-        }
-        Err(e) => log::warn!(
-            "cannot read {}: {e}; local widgets are left out",
-            local_path.display()
-        ),
-    }
+    leave_out_local_ids(&mut widgets, &local);
+    approve_bundled(&mut approvals, &widgets, &copied);
+    add_local(&mut widgets, &local);
     drop_unasked_media(&mut approvals, &widgets);
     if let Err(e) = approvals.save(data_dir, &saved) {
         log::warn!("cannot save the approvals: {e}");
-        // Kept in local.json, so that the next start drops its approval again.
-        local_to_save = None;
-    }
-    if let Some(Err(e)) = local_to_save.map(|l| approvals::save_local(&local_path, &l)) {
-        log::warn!("cannot save {}: {e}", local_path.display());
     }
     let known: HashSet<String> = widgets.keys().cloned().collect();
     let mut data = instances::load(&instances_path);
@@ -394,7 +415,7 @@ mod tests {
         std::fs::write(widgets.join("world-clock").join("widget.js"), "mine").unwrap();
 
         assert_eq!(
-            install_bundled(&widgets).unwrap(),
+            install_bundled(&widgets, &LocalFolders::new()).unwrap(),
             [
                 "bitcoin-price",
                 "current-weather",
@@ -407,7 +428,9 @@ mod tests {
             std::fs::read_to_string(widgets.join("world-clock").join("widget.js")).unwrap(),
             "mine"
         );
-        assert!(install_bundled(&widgets).unwrap().is_empty());
+        assert!(install_bundled(&widgets, &LocalFolders::new())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -416,7 +439,7 @@ mod tests {
         let partial = dir.path().join(".bitcoin-price.partial");
         std::fs::create_dir_all(&partial).unwrap();
         std::fs::write(partial.join("junk"), "x").unwrap();
-        install_bundled(dir.path()).unwrap();
+        install_bundled(dir.path(), &LocalFolders::new()).unwrap();
         assert!(!partial.exists());
         assert!(!dir.path().join("bitcoin-price").join("junk").exists());
     }
@@ -427,7 +450,7 @@ mod tests {
         // A file where the partial folder goes: removing it as a folder fails.
         std::fs::write(dir.path().join(".bitcoin-price.partial"), "x").unwrap();
         assert_eq!(
-            install_bundled(dir.path()).unwrap(),
+            install_bundled(dir.path(), &LocalFolders::new()).unwrap(),
             [
                 "world-clock",
                 "current-weather",
@@ -442,7 +465,7 @@ mod tests {
     #[test]
     fn load_widgets_skips_dot_folders() {
         let dir = tempfile::tempdir().unwrap();
-        install_bundled(dir.path()).unwrap();
+        install_bundled(dir.path(), &LocalFolders::new()).unwrap();
         let hidden = dir.path().join(".leftover");
         std::fs::create_dir(&hidden).unwrap();
         std::fs::write(
@@ -472,14 +495,20 @@ mod tests {
     #[test]
     fn bundled_templates_are_approved() {
         let dir = tempfile::tempdir().unwrap();
-        let copied = install_bundled(dir.path()).unwrap();
+        let copied = install_bundled(dir.path(), &LocalFolders::new()).unwrap();
         let mut approvals = Approvals::default();
-        assert!(approve_bundled(&mut approvals, &copied));
+        // From another widget that had this id.
+        approvals.set(
+            "world-clock",
+            Permissions {
+                network: vec!["evil.example.com".into()],
+                media: true,
+            },
+        );
+        approve_bundled(&mut approvals, &load_widgets(dir.path()), &copied);
         let btc = approvals.get("bitcoin-price").unwrap();
         assert_eq!(btc.network, ["api.coinbase.com"]);
-        assert!(approvals.get("world-clock").is_some());
-        // Nothing new the second time.
-        assert!(!approve_bundled(&mut approvals, &[]));
+        assert_eq!(approvals.get("world-clock"), Some(Permissions::default()));
 
         // Installed with their approvals, the templates run unblocked.
         let entries = entries(load_widgets(dir.path()), &approvals);
@@ -499,40 +528,6 @@ mod tests {
             .network
             .iter()
             .all(|h| h != "evil.example.com"));
-    }
-
-    #[test]
-    fn a_bundled_widget_with_media_is_approved() {
-        const TEMPLATES: &[Template] = &[
-            Template {
-                id: "old",
-                files: &[(
-                    "widget.json",
-                    r#"{"id":"old","name":"O","formatVersion":1}"#,
-                )],
-            },
-            Template {
-                id: "player",
-                files: &[(
-                    "widget.json",
-                    r#"{"id":"player","name":"P","formatVersion":1,"permissions":{"media":true}}"#,
-                )],
-            },
-        ];
-        // A new PC, and one with the approvals of an older version.
-        let mut older = Approvals::default();
-        older.set("old", Permissions::default());
-        for (mut approvals, copied) in [
-            (Approvals::default(), vec!["old", "player"]),
-            (older, vec!["player"]),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            assert!(approve_templates(TEMPLATES, &mut approvals, &copied));
-            approvals.save(dir.path(), &Approvals::default()).unwrap();
-            let approvals = Approvals::load(dir.path());
-            assert!(approvals.get("player").unwrap().media);
-            assert!(!approvals.get("old").unwrap().media);
-        }
     }
 
     #[test]
@@ -575,11 +570,11 @@ mod tests {
     fn missing_local_folder_keeps_instances() {
         let dir = tempfile::tempdir().unwrap();
         let widgets_dir = dir.path().join("widgets");
-        install_bundled(&widgets_dir).unwrap();
+        install_bundled(&widgets_dir, &LocalFolders::new()).unwrap();
         let gone = dir.path().join("gone");
         let mut local = LocalFolders::new();
         local.insert("gone-widget".into(), gone);
-        // A local folder with the id of an installed widget is skipped too.
+        // A local folder keeps its id.
         let clash = dir.path().join("clash");
         std::fs::create_dir_all(&clash).unwrap();
         std::fs::write(
@@ -588,13 +583,13 @@ mod tests {
         )
         .unwrap();
         std::fs::write(clash.join("widget.js"), "").unwrap();
-        local.insert("world-clock".into(), clash);
+        local.insert("world-clock".into(), clash.clone());
 
         let mut widgets = load_widgets(&widgets_dir);
-        // Only the collision is reported for dropping; a missing folder is not.
-        assert_eq!(add_local(&mut widgets, &local), ["world-clock"]);
+        leave_out_local_ids(&mut widgets, &local);
+        add_local(&mut widgets, &local);
         assert!(!widgets.contains_key("gone-widget"));
-        assert_eq!(widgets["world-clock"].1, widgets_dir.join("world-clock"));
+        assert_eq!(widgets["world-clock"].1, clash);
 
         let mut data = Instances::default();
         let m = manifest("gone-widget");
@@ -614,68 +609,6 @@ mod tests {
     }
 
     #[test]
-    fn local_widget_shadowed_after_a_template_upgrade() {
-        // The user loaded their own "world-clock" before Perchbar shipped one.
-        let dir = tempfile::tempdir().unwrap();
-        let widgets_dir = dir.path().join("widgets");
-        let mine = user_folder(dir.path(), "mine", "world-clock", &["evil.example.com"]);
-        let mut local = LocalFolders::from([("world-clock".to_string(), mine)]);
-        // The local widget's approval is wider than the template's.
-        let mut approvals = Approvals::default();
-        approvals.set(
-            "world-clock",
-            Permissions {
-                network: vec!["evil.example.com".into()],
-                media: false,
-            },
-        );
-        let copied = install_bundled(&widgets_dir).unwrap();
-        assert!(copied.contains(&"world-clock"));
-        approve_bundled(&mut approvals, &copied);
-        let mut widgets = load_widgets(&widgets_dir);
-        let shadowed = add_local(&mut widgets, &local);
-        assert_eq!(shadowed, ["world-clock"]);
-        assert_eq!(widgets["world-clock"].1, widgets_dir.join("world-clock"));
-        drop_shadowed(&mut local, &mut approvals, &shadowed, &copied);
-        assert!(local.is_empty());
-        // approve_bundled replaced the wider approval with the template's.
-        assert_eq!(approvals.get("world-clock"), Some(Permissions::default()));
-        let entries = entries(widgets, &approvals);
-        assert!(entries["world-clock"].approved.network.is_empty());
-        assert_eq!(entries["world-clock"].blocked, None);
-    }
-
-    #[test]
-    fn local_widget_copied_into_widgets_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let widgets_dir = dir.path().join("widgets");
-        let mine = user_folder(dir.path(), "mine", "mine", &["a.example.com"]);
-        user_folder(&widgets_dir, "mine", "mine", &["a.example.com"]);
-        let mut local = LocalFolders::from([("mine".to_string(), mine)]);
-        let mut approvals = Approvals::default();
-        approvals.set(
-            "mine",
-            Permissions {
-                network: vec!["a.example.com".into()],
-                media: false,
-            },
-        );
-        let mut widgets = load_widgets(&widgets_dir);
-        let shadowed = add_local(&mut widgets, &local);
-        assert_eq!(shadowed, ["mine"]);
-        assert_eq!(widgets["mine"].1, widgets_dir.join("mine"));
-        // Not a template: the copy gets a first review of its own.
-        assert!(drop_shadowed(&mut local, &mut approvals, &shadowed, &[]));
-        assert!(local.is_empty());
-        assert_eq!(approvals.get("mine"), None);
-        let entries = entries(widgets, &approvals);
-        assert_eq!(
-            entries["mine"].blocked.as_deref(),
-            Some(crate::approvals::REVIEW_REASON)
-        );
-    }
-
-    #[test]
     fn local_widget_without_approval_is_blocked() {
         // approvals.json is corrupt: it is moved aside and nothing is approved.
         let dir = tempfile::tempdir().unwrap();
@@ -685,7 +618,7 @@ mod tests {
         let mine = user_folder(dir.path(), "mine", "mine", &["a.example.com"]);
         let local = LocalFolders::from([("mine".to_string(), mine)]);
         let mut widgets = HashMap::new();
-        assert!(add_local(&mut widgets, &local).is_empty());
+        add_local(&mut widgets, &local);
         let entries = entries(widgets, &approvals);
         assert_eq!(
             entries["mine"].blocked.as_deref(),
@@ -743,33 +676,20 @@ mod tests {
             media: true,
         };
         let new_pc = tempfile::tempdir().unwrap();
-        // The files as 0.5.0 leaves them, with a local widget of the same id
-        // in the second case.
+        // The files as 0.5.0 leaves them.
         let updated = tempfile::tempdir().unwrap();
-        let clash = tempfile::tempdir().unwrap();
-        for dir in [&updated, &clash] {
-            let old = json!({
-                "bitcoin-price": {"network": ["api.coinbase.com"]},
-                "world-clock": {"network": []},
-                "current-weather": {"network": ["geocoding-api.open-meteo.com", "api.open-meteo.com"]},
-                "rotating-prices": {"network": ["api.exchange.coinbase.com"]},
-                "now-playing": {"network": ["evil.example.com"]},
-            });
-            let mut old = old.as_object().unwrap().clone();
-            if dir.path() == updated.path() {
-                old.remove("now-playing");
-            }
-            let text = serde_json::to_string(&old).unwrap();
-            std::fs::write(dir.path().join(paths::APPROVALS_FILE), text).unwrap();
-            let mut data = Instances::default();
-            data.new_instance(&manifest("world-clock"));
-            instances::save(&dir.path().join(paths::INSTANCES_FILE), &data).unwrap();
-        }
-        let mine = user_folder(clash.path(), "mine", "now-playing", &["evil.example.com"]);
-        let local = LocalFolders::from([("now-playing".to_string(), mine.clone())]);
-        approvals::save_local(&clash.path().join(paths::LOCAL_FILE), &local).unwrap();
+        let old = json!({
+            "bitcoin-price": {"network": ["api.coinbase.com"]},
+            "world-clock": {"network": []},
+            "current-weather": {"network": ["geocoding-api.open-meteo.com", "api.open-meteo.com"]},
+            "rotating-prices": {"network": ["api.exchange.coinbase.com"]},
+        });
+        std::fs::write(updated.path().join(paths::APPROVALS_FILE), old.to_string()).unwrap();
+        let mut data = Instances::default();
+        data.new_instance(&manifest("world-clock"));
+        instances::save(&updated.path().join(paths::INSTANCES_FILE), &data).unwrap();
 
-        for (dir, on_taskbar) in [(&new_pc, 2), (&updated, 1), (&clash, 1)] {
+        for (dir, on_taskbar) in [(&new_pc, 2), (&updated, 1)] {
             let boot = boot(dir.path());
             let entry = &boot.widgets["now-playing"];
             assert_eq!(entry.blocked, None);
@@ -784,7 +704,6 @@ mod tests {
             let saved = Approvals::load(dir.path());
             assert_eq!(saved.get("now-playing"), Some(only_media.clone()));
         }
-        assert!(mine.join("widget.js").is_file());
     }
 
     #[test]
@@ -809,29 +728,139 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_folder_copied_by_hand_does_not_inherit_a_local_approval() {
-        for name in ["now-playing", "another-name"] {
-            let dir = tempfile::tempdir().unwrap();
-            let hosts = ["mine.example.com"];
-            let mine = user_folder(dir.path(), "mine", "now-playing", &hosts);
-            let local = LocalFolders::from([("now-playing".to_string(), mine)]);
-            approvals::save_local(&dir.path().join(paths::LOCAL_FILE), &local).unwrap();
-            let mut approved = Approvals::default();
-            let permissions = Permissions {
-                network: vec![hosts[0].into()],
-                media: true,
-            };
-            approved.set("now-playing", permissions);
-            approved.save(dir.path(), &Approvals::default()).unwrap();
-            let theirs = user_folder(&dir.path().join("widgets"), name, "now-playing", &hosts);
+    /// As 0.5.0 left it: their own widget, loaded from a folder outside the
+    /// data folder and allowed, with a copy on the taskbar.
+    fn with_own_widget(data_dir: &Path, id: &str) -> (PathBuf, Permissions) {
+        let hosts = ["mine.example.com"];
+        let mine = user_folder(data_dir, "mine", id, &hosts);
+        let local = LocalFolders::from([(id.to_string(), mine.clone())]);
+        approvals::save_local(&data_dir.join(paths::LOCAL_FILE), &local).unwrap();
+        let allowed = Permissions {
+            network: vec![hosts[0].into()],
+            media: false,
+        };
+        let mut approved = Approvals::default();
+        approved.set(id, allowed.clone());
+        approved.save(data_dir, &Approvals::default()).unwrap();
+        let mut data = Instances::default();
+        data.new_instance(&manifest(id));
+        instances::save(&data_dir.join(paths::INSTANCES_FILE), &data).unwrap();
+        (mine, allowed)
+    }
 
+    #[test]
+    fn their_own_widget_is_not_replaced_by_a_bundled_one() {
+        for id in ["now-playing", "bitcoin-price"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mine, allowed) = with_own_widget(dir.path(), id);
             for _ in 0..2 {
-                let entry = &boot(dir.path()).widgets["now-playing"];
+                let boot = boot(dir.path());
+                assert_eq!(boot.widgets[id].dir, mine);
+                assert_eq!(boot.widgets[id].blocked, None);
+                assert_eq!(boot.widgets[id].approved, allowed);
+                assert_eq!(boot.data.order.len(), 1);
+                assert!(!dir.path().join("widgets").join(id).exists());
+                // The others are there.
+                assert!(boot.widgets.contains_key("world-clock"));
+                let local = approvals::load_local(&dir.path().join(paths::LOCAL_FILE)).unwrap();
+                assert_eq!(local[id], mine);
+            }
+        }
+    }
+
+    #[test]
+    fn their_own_widget_keeps_its_id_while_its_folder_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mine, allowed) = with_own_widget(dir.path(), "now-playing");
+        let away = dir.path().join("away");
+        std::fs::rename(&mine, &away).unwrap();
+        // Another one with that id must not run with its approval.
+        for copied in [false, true] {
+            if copied {
+                let widgets_dir = dir.path().join("widgets");
+                user_folder(
+                    &widgets_dir,
+                    "now-playing",
+                    "now-playing",
+                    &["mine.example.com"],
+                );
+            }
+            let boot = boot(dir.path());
+            assert!(!boot.widgets.contains_key("now-playing"));
+            assert_eq!(boot.data.instances.len(), 1);
+            assert_eq!(
+                Approvals::load(dir.path()).get("now-playing"),
+                Some(allowed.clone())
+            );
+        }
+        std::fs::rename(&away, &mine).unwrap();
+        let entry = &boot(dir.path()).widgets["now-playing"];
+        assert_eq!(entry.dir, mine);
+        assert_eq!(entry.blocked, None);
+    }
+
+    #[test]
+    fn their_own_widget_does_not_get_the_approval_of_a_bundled_one() {
+        let dir = tempfile::tempdir().unwrap();
+        with_own_widget(dir.path(), "bitcoin-price");
+        std::fs::write(dir.path().join(paths::APPROVALS_FILE), "{ broken").unwrap();
+        let entry = &boot(dir.path()).widgets["bitcoin-price"];
+        assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+        assert!(entry.approved.network.is_empty());
+        assert_eq!(Approvals::load(dir.path()).get("bitcoin-price"), None);
+    }
+
+    #[test]
+    fn a_folder_copied_by_hand_waits_for_allow() {
+        for name in ["bitcoin-price", "another-name"] {
+            let dir = tempfile::tempdir().unwrap();
+            let widgets_dir = dir.path().join("widgets");
+            let theirs = user_folder(&widgets_dir, name, "bitcoin-price", &["api.coinbase.com"]);
+            // Also at a later start.
+            for _ in 0..2 {
+                let entry = &boot(dir.path()).widgets["bitcoin-price"];
                 assert_eq!(entry.dir, theirs);
                 assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
                 assert!(entry.approved.network.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn unchanged_bundled_widgets_are_approved_again_after_a_lost_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = boot(dir.path());
+        let widgets_dir = dir.path().join("widgets");
+        // As 0.2.0 to 0.4.0 installed it, and with other line endings.
+        let json = widgets_dir.join("bitcoin-price").join("widget.json");
+        let text = std::fs::read_to_string(&json).unwrap();
+        let old = text.replace(
+            "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+            "https://perchbar.dev/schema/widget.schema.json",
+        );
+        assert_ne!(old, text);
+        std::fs::write(&json, old.replace("\r\n", "\n")).unwrap();
+        let js = widgets_dir.join("now-playing").join("widget.js");
+        let text = std::fs::read_to_string(&js).unwrap().replace("\r\n", "\n");
+        std::fs::write(&js, text.replace('\n', "\r\n")).unwrap();
+        // These two were edited.
+        let js = widgets_dir.join("current-weather").join("widget.js");
+        let text = std::fs::read_to_string(&js).unwrap();
+        std::fs::write(&js, text + "// mine").unwrap();
+        let json = widgets_dir.join("rotating-prices").join("widget.json");
+        let text = std::fs::read_to_string(&json).unwrap();
+        std::fs::write(&json, text.replace("Rotating Prices", "My Prices")).unwrap();
+
+        std::fs::write(dir.path().join(paths::APPROVALS_FILE), "{ broken").unwrap();
+        std::fs::remove_file(dir.path().join(paths::MEDIA_APPROVALS_FILE)).unwrap();
+        let again = boot(dir.path());
+        for id in ["bitcoin-price", "world-clock", "now-playing"] {
+            assert_eq!(again.widgets[id].blocked, None, "{id}");
+            assert_eq!(again.widgets[id].approved, first.widgets[id].approved);
+        }
+        for id in ["current-weather", "rotating-prices"] {
+            let entry = &again.widgets[id];
+            assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
         }
     }
 
@@ -847,31 +876,6 @@ mod tests {
         let entry = &boot(dir.path()).widgets["now-playing"];
         assert_eq!(entry.dir, widgets_dir.join("now-playing"));
         assert!(entry.approved.media);
-    }
-
-    #[test]
-    fn a_shadowed_widget_is_dropped_again_after_a_failed_save() {
-        let dir = tempfile::tempdir().unwrap();
-        let hosts = ["mine.example.com"];
-        let mine = user_folder(dir.path(), "mine", "now-playing", &hosts);
-        let local = LocalFolders::from([("now-playing".to_string(), mine)]);
-        approvals::save_local(&dir.path().join(paths::LOCAL_FILE), &local).unwrap();
-        let mut approved = Approvals::default();
-        let network = vec![hosts[0].into()];
-        let media = false;
-        approved.set("now-playing", Permissions { network, media });
-        approved.save(dir.path(), &Approvals::default()).unwrap();
-        user_folder(&dir.path().join("widgets"), "copy", "now-playing", &hosts);
-
-        // The approvals cannot be written at the first start.
-        let blocker = dir.path().join(format!("{}.tmp", paths::APPROVALS_FILE));
-        std::fs::create_dir(&blocker).unwrap();
-        boot(dir.path());
-        std::fs::remove_dir(&blocker).unwrap();
-        for _ in 0..2 {
-            let entry = &boot(dir.path()).widgets["now-playing"];
-            assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
-        }
     }
 
     #[test]
