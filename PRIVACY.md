@@ -27,6 +27,7 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - **Weather** comes with Perchbar and does nothing until you switch it on and fill in a place. It sends the place you typed to Open-Meteo (`geocoding-api.open-meteo.com`) to find its coordinates, which it remembers. It sends the coordinates, rounded to about a kilometer, to `api.open-meteo.com` about every hour. [Open-Meteo says](https://open-meteo.com/en/terms) its logs can hold IP addresses and coordinates and are deleted after 90 days. To stop this, remove the widget.
 - **World Clock** also comes with Perchbar and contacts no websites.
 - **Rotating Prices** comes with Perchbar and does nothing until you switch it on. About once a minute it asks Coinbase (`api.exchange.coinbase.com`) for the price of each coin in your list, in the currency you picked. If you enter your own API key for [Finnhub](https://finnhub.io), it sends that key and the US stocks in your list to `finnhub.io`. If you enter your own key for [Sparcero](https://sparcero.com), it sends that key and the European stocks in your list to `mapper.sparcero.com`, to look each one up, and to `mifid.sparcero.com` for the prices. With a key, these services can link the requests to your account. To stop this, remove the widget, or only the stocks or the key.
+- **Now Playing** comes with Perchbar and does nothing until you switch it on. It asks Windows what is playing, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
 
 ### With a proxy
 
@@ -59,7 +60,7 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
 - a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
 
-Perchbar only asks Windows what is playing while a widget that you approved for it is on the taskbar. It keeps titles, artists, albums and covers in memory and writes none of them to its log or files. A widget can write them to its own log or remember them.
+Perchbar only asks Windows what is playing while a widget that is approved for it is on the taskbar. It keeps titles, artists, albums and covers in memory and writes none of them to its log or files. A widget can write them to its own log or remember them.
 
 The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.perchbar.app`.
 
