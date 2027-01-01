@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
-use super::meter::{self, Meter, System};
-use super::{Load, Read, Reading};
+use super::meter::{self, GraphicsMeter, Meter, System, Thermometer};
+use super::{Graphics, Load, Read, ReadGraphics, ReadTemperature, Reading};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Times {
@@ -29,18 +29,34 @@ impl Default for Times {
 }
 
 /// A reading that runs, or the last one.
-struct Current {
+struct Current<T> {
     started: Instant,
     /// `None` until it is done. Closed without a value when it panicked.
-    result: watch::Receiver<Option<Reading>>,
+    result: watch::Receiver<Option<T>>,
+}
+
+/// One kind of reading. The kinds do not wait for each other.
+struct Kind<M, T> {
+    /// Held during a reading, so there is never more than one.
+    meter: Mutex<M>,
+    current: Mutex<Option<Current<T>>>,
+}
+
+impl<M: Default, T> Default for Kind<M, T> {
+    fn default() -> Kind<M, T> {
+        Kind {
+            meter: Mutex::default(),
+            current: Mutex::default(),
+        }
+    }
 }
 
 struct Inner<S> {
     system: S,
     times: Times,
-    /// Held during a reading, so there is never more than one.
-    meter: Mutex<Meter>,
-    current: Mutex<Option<Current>>,
+    all: Kind<Meter, Reading>,
+    graphics: Kind<GraphicsMeter, Option<Graphics>>,
+    temperature: Kind<Thermometer, Option<f64>>,
 }
 
 pub struct Reader<S>(Arc<Inner<S>>);
@@ -54,17 +70,49 @@ impl<S: System + 'static> Reader<S> {
         Reader(Arc::new(Inner {
             system,
             times,
-            meter: Mutex::default(),
-            current: Mutex::default(),
+            all: Kind::default(),
+            graphics: Kind::default(),
+            temperature: Kind::default(),
         }))
     }
 }
 
 impl<S: System + 'static> Inner<S> {
-    /// The reading that runs or is recent enough, or else a new one, and when
-    /// it started. Call from inside a runtime.
-    fn current(self: &Arc<Self>) -> (Instant, watch::Receiver<Option<Reading>>) {
-        let mut current = lock(&self.current);
+    /// Waits for the reading that runs, gives one that is recent enough, or
+    /// else takes a new one with `read`. Without an answer in time it is the
+    /// default. Call from inside a runtime.
+    async fn ask<M, T>(
+        self: Arc<Self>,
+        kind: fn(&Inner<S>) -> &Kind<M, T>,
+        read: fn(&mut M, &S, meter::Times) -> T,
+    ) -> T
+    where
+        M: 'static,
+        T: Clone + Default + Send + Sync + 'static,
+        Kind<M, T>: Sync,
+        S: Send + Sync,
+    {
+        let (started, mut result) = self.clone().current(kind, read);
+        let left = self.times.patience.saturating_sub(started.elapsed());
+        let done = tokio::time::timeout(left, result.wait_for(Option::is_some)).await;
+        match done {
+            Ok(Ok(reading)) => reading.clone().unwrap_or_default(),
+            Ok(Err(_)) | Err(_) => T::default(),
+        }
+    }
+
+    /// The reading to wait for, and when it started.
+    fn current<M, T>(
+        self: Arc<Self>,
+        kind: fn(&Inner<S>) -> &Kind<M, T>,
+        read: fn(&mut M, &S, meter::Times) -> T,
+    ) -> (Instant, watch::Receiver<Option<T>>)
+    where
+        M: 'static,
+        T: Send + Sync + 'static,
+        Kind<M, T>: Sync,
+    {
+        let mut current = lock(&kind(&self).current);
         if let Some(c) = &*current {
             let done = c.result.borrow().is_some();
             let runs = !done && c.result.has_changed().is_ok();
@@ -79,9 +127,10 @@ impl<S: System + 'static> Inner<S> {
             result: result.clone(),
         });
         drop(current);
-        let inner = self.clone();
         tokio::task::spawn_blocking(move || {
-            let reading = lock(&inner.meter).read(&inner.system, inner.times.meter);
+            let mut meter = lock(&kind(&self).meter);
+            let reading = read(&mut meter, &self.system, self.times.meter);
+            drop(meter);
             let _ = tx.send(Some(reading));
         });
         (started, result)
@@ -90,24 +139,27 @@ impl<S: System + 'static> Inner<S> {
 
 impl<S: System + 'static> Load for Reader<S> {
     fn read(&self) -> Read {
-        let inner = self.0.clone();
-        Box::pin(async move {
-            let (started, mut result) = inner.current();
-            let left = inner.times.patience.saturating_sub(started.elapsed());
-            let done = tokio::time::timeout(left, result.wait_for(Option::is_some)).await;
-            match done {
-                Ok(Ok(reading)) => reading.unwrap_or_default(),
-                Ok(Err(_)) | Err(_) => Reading::default(),
-            }
-        })
+        let read = |m: &mut Meter, s: &S, t| m.read(s, t);
+        Box::pin(self.0.clone().ask(|i| &i.all, read))
+    }
+
+    fn graphics(&self) -> ReadGraphics {
+        let read = |m: &mut GraphicsMeter, s: &S, t| m.read(s, t);
+        Box::pin(self.0.clone().ask(|i| &i.graphics, read))
+    }
+
+    fn graphics_temperature(&self) -> ReadTemperature {
+        let read = |m: &mut Thermometer, s: &S, _| m.read(s);
+        Box::pin(self.0.clone().ask(|i| &i.temperature, read))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load::meter::{CpuTimes, Traffic};
+    use crate::load::meter::{Part, Parts, Traffic, Worked};
     use crate::load::Memory;
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// A PC without a network. Reads of its memory are counted, and wait
@@ -115,6 +167,8 @@ mod tests {
     #[derive(Default)]
     struct State {
         reads: AtomicUsize,
+        graphics_reads: AtomicUsize,
+        temperature_reads: AtomicUsize,
         hangs: AtomicBool,
         panics: AtomicBool,
     }
@@ -122,7 +176,7 @@ mod tests {
     struct Fake(Arc<State>);
 
     impl System for Fake {
-        fn cpu(&self) -> Result<CpuTimes, String> {
+        fn cpu(&self) -> Result<Worked, String> {
             Err("none".into())
         }
         fn memory(&self) -> Result<Memory, String> {
@@ -138,6 +192,24 @@ mod tests {
         }
         fn traffic(&self, _adapter: u64) -> Option<Traffic> {
             None
+        }
+        fn disks(&self) -> Result<BTreeMap<u32, Worked>, String> {
+            Ok(BTreeMap::new())
+        }
+        fn graphics(&self) -> Result<Parts, String> {
+            self.0.graphics_reads.fetch_add(1, Ordering::SeqCst);
+            let part = Part {
+                name: "3d".into(),
+                user: "1".into(),
+            };
+            Ok(Parts {
+                at: Instant::now(),
+                worked: BTreeMap::from([(part, 7)]),
+            })
+        }
+        fn graphics_temperature(&self) -> Result<Option<f64>, String> {
+            self.0.temperature_reads.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(54.0))
         }
     }
 
@@ -219,5 +291,41 @@ mod tests {
         assert_eq!(reader.read().await, Reading::default());
         state.panics.store(false, Ordering::SeqCst);
         assert!(reader.read().await.memory.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_graphics_are_read_only_when_asked() {
+        let (reader, state) = reader(LONG);
+        reader.read().await;
+        let reads = || state.graphics_reads.load(Ordering::SeqCst);
+        assert_eq!(reads(), 0);
+        let (a, b) = tokio::join!(reader.graphics(), reader.graphics());
+        assert_eq!(a.as_ref().unwrap().busy, 0.0);
+        assert_eq!(a, b);
+        // The first time it looks twice.
+        assert_eq!(reads(), 2);
+        assert_eq!(state.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_temperature_is_read_only_when_asked() {
+        let (reader, state) = reader(LONG);
+        reader.read().await;
+        reader.graphics().await;
+        let reads = || state.temperature_reads.load(Ordering::SeqCst);
+        assert_eq!(reads(), 0);
+        assert_eq!(reader.graphics_temperature().await, Some(54.0));
+        assert_eq!(reader.graphics_temperature().await, Some(54.0));
+        assert_eq!(reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_graphics_do_not_wait_for_the_rest() {
+        let (reader, state) = reader(LONG);
+        state.hangs.store(true, Ordering::SeqCst);
+        let (rest, graphics) = tokio::join!(reader.read(), reader.graphics());
+        state.hangs.store(false, Ordering::SeqCst);
+        assert_eq!(rest, Reading::default());
+        assert!(graphics.is_some());
     }
 }

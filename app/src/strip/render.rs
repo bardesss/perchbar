@@ -46,7 +46,7 @@ use crate::strip::layout::{
     block_width, button_areas, content_inset, lines, lines_top, px, FrameRef, Measure, Metrics,
     PlacedSlot, Pointer, StripLayout, BAR_HEIGHT_DIP, BLOCK_GAP_DIP, COLUMN_PAD_DIP,
     FLYOUT_ROW_DIP, HOVER_INSET_DIP, ICON_DIP, IMAGE_DIP, LINE_GAP_DIP, NORMAL_TEXT_DIP, RING_DIP,
-    SLOT_PAD_DIP, SMALL_TEXT_DIP, SPARK_HEIGHT_DIP,
+    SLOT_PAD_DIP, SMALL_TEXT_DIP, SPARK_HEIGHT_DIP, SPARK_WIDTH_DIP,
 };
 use crate::strip::model::{SlotKind, SlotState, StripModel};
 use crate::strip::motion::{overflow, Moment, TEXT_SLACK_DIP};
@@ -1019,8 +1019,21 @@ impl Renderer {
                 cy,
                 bar_color(color, pal),
             ),
-            Block::Spark { values, color } => {
-                self.draw_spark(ctx, values, x, cy, resolve(color, pal))
+            Block::Spark {
+                values,
+                color,
+                width,
+                min,
+                max,
+                points,
+            } => {
+                let width = width.map_or(SPARK_WIDTH_DIP, |w| w as f32);
+                // Keep the stroke inside the box.
+                let inset = SPARK_STROKE_DIP / 2.0;
+                let size = (width - 2.0 * inset, SPARK_HEIGHT_DIP - 2.0 * inset);
+                let at = (x + inset, cy - SPARK_HEIGHT_DIP / 2.0 + inset);
+                let line = spark_line(values, (*min, *max), *points, size);
+                self.draw_spark(ctx, &line, at, resolve(color, pal))
             }
             Block::Stack { top, bottom } => {
                 self.draw_block(ctx, top, x, ctx.height * STACK_TOP, max_right, fr)?;
@@ -1086,42 +1099,26 @@ impl Renderer {
         Ok(())
     }
 
+    /// Draws a line through `points`, counted from `at`.
     fn draw_spark(
         &self,
         ctx: &Ctx,
-        values: &[f64],
-        x: f32,
-        cy: f32,
+        points: &[(f32, f32)],
+        at: (f32, f32),
         color: [u8; 4],
     ) -> windows::core::Result<()> {
-        if values.len() < 2 {
+        let Some((&first, rest)) = points.split_first() else {
             return Ok(());
-        }
-        let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let span = if hi > lo { hi - lo } else { 1.0 };
-        // Keep the stroke inside the box.
-        let inset = SPARK_STROKE_DIP / 2.0;
-        let top = cy - SPARK_HEIGHT_DIP / 2.0 + inset;
-        let h = SPARK_HEIGHT_DIP - 2.0 * inset;
-        let w = crate::strip::layout::SPARK_WIDTH_DIP - 2.0 * inset;
-        let step = w / (values.len() - 1) as f32;
-        let point = |i: usize, v: f64| {
-            let t = if hi > lo {
-                ((v - lo) / span) as f32
-            } else {
-                0.5
-            };
-            v2(x + inset + i as f32 * step, top + h * (1.0 - t))
         };
+        let point = |(x, y): (f32, f32)| v2(at.0 + x, at.1 + y);
         let b = ctx.brush(color)?;
         // SAFETY: geometry built and closed before drawing.
         unsafe {
             let geo = self.d2d.CreatePathGeometry()?;
             let sink = geo.Open()?;
-            sink.BeginFigure(point(0, values[0]), D2D1_FIGURE_BEGIN_HOLLOW);
-            for (i, v) in values.iter().enumerate().skip(1) {
-                sink.AddLine(point(i, *v));
+            sink.BeginFigure(point(first), D2D1_FIGURE_BEGIN_HOLLOW);
+            for &p in rest {
+                sink.AddLine(point(p));
             }
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
@@ -1129,6 +1126,35 @@ impl Renderer {
         }
         Ok(())
     }
+}
+
+/// Where the points of a `spark` are in a box of `size`, from its top left.
+/// With a fixed bottom or top a low value stays low; without, the line goes
+/// from its lowest to its highest value. The last one is always at the right.
+fn spark_line(
+    values: &[f64],
+    (min, max): (Option<f64>, Option<f64>),
+    points: Option<usize>,
+    size: (f32, f32),
+) -> Vec<(f32, f32)> {
+    let lo = min.unwrap_or_else(|| values.iter().copied().fold(f64::INFINITY, f64::min));
+    let hi = max.unwrap_or_else(|| values.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    let flat = match (min, max) {
+        (Some(_), _) => 0.0,
+        (None, Some(_)) => 1.0,
+        (None, None) => 0.5,
+    };
+    let room = points.unwrap_or(values.len()).max(values.len()).max(2);
+    let step = size.0 / (room - 1) as f32;
+    let place = |(i, v): (usize, &f64)| {
+        let part = match hi > lo {
+            true => ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32,
+            false => flat,
+        };
+        let x = (room - values.len() + i) as f32 * step;
+        (x, size.1 * (1.0 - part))
+    };
+    values.iter().enumerate().map(place).collect()
 }
 
 /// Bars and rings use the accent color unless the widget picks one.
@@ -1606,6 +1632,60 @@ mod tests {
                 "scale {scale}"
             );
         }
+    }
+
+    #[test]
+    fn a_line_goes_from_its_lowest_to_its_highest_value() {
+        let line = |v: &[f64]| spark_line(v, (None, None), None, (30.0, 10.0));
+        assert_eq!(
+            line(&[1.0, 3.0, 2.0]),
+            [(0.0, 10.0), (15.0, 0.0), (30.0, 5.0)]
+        );
+        assert_eq!(line(&[2.0, 2.0]), [(0.0, 5.0), (30.0, 5.0)]);
+    }
+
+    #[test]
+    fn a_line_with_a_fixed_scale_shows_a_low_value_low() {
+        let unit = (Some(0.0), Some(1.0));
+        let line = |v: &[f64]| spark_line(v, unit, None, (30.0, 10.0));
+        let ys = |v: &[f64]| line(v).into_iter().map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(ys(&[0.0, 0.25, 1.0]), [10.0, 7.5, 0.0]);
+        // Nothing to do all the time is at the bottom, and outside the scale
+        // is at its edge.
+        assert_eq!(ys(&[0.0, 0.0]), [10.0, 10.0]);
+        assert_eq!(ys(&[-1.0, 2.0]), [10.0, 0.0]);
+        let from = |min, max| spark_line(&[4.0, 4.0], (min, max), None, (30.0, 10.0))[0].1;
+        assert_eq!(from(Some(4.0), None), 10.0);
+        assert_eq!(from(None, Some(4.0)), 0.0);
+    }
+
+    #[test]
+    fn a_line_that_is_not_full_yet_starts_further_to_the_right() {
+        let line = spark_line(&[0.0, 1.0], (None, None), Some(4), (30.0, 10.0));
+        assert_eq!(line, [(20.0, 10.0), (30.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_wide_line_is_drawn_over_its_width() {
+        let mut r = Renderer::new().expect("renderer");
+        let model = blocks_model(vec![Block::Spark {
+            values: vec![0.0, 1.0],
+            color: Color::Up,
+            width: Some(60),
+            min: Some(0.0),
+            max: Some(1.0),
+            points: None,
+        }]);
+        let pal = theme::palette(true, [0, 120, 212, 255]);
+        let m = metrics(48.0, 2.0);
+        let l = layout(&model, &RotationState::default(), &m, &r);
+        let b = r
+            .render(&l, &model, &m, &pal, Pointer::default(), &still(&model))
+            .expect("render");
+        assert_eq!(b.width, px(68.0, 2.0));
+        assert!(drawn(&b, px(4.0, 2.0), px(8.0, 2.0)));
+        assert!(drawn(&b, px(60.0, 2.0), px(64.0, 2.0)));
+        assert!(!drawn(&b, px(65.0, 2.0), px(68.0, 2.0)));
     }
 
     #[test]

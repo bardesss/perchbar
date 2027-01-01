@@ -11,7 +11,7 @@ export interface PermissionLine {
 const MEDIA = "This widget can see what is playing on this PC, and control it when you click its buttons.";
 const BATTERY = "This widget can see the names and battery levels of your connected Bluetooth devices.";
 const LOAD =
-  "This widget can see how busy this PC is: processor, memory and network speed. It cannot see which programs or websites.";
+  "This widget can see how busy this PC is: processor, memory, graphics, disk and network speed, and the temperature of the graphics. It cannot see which programs or websites.";
 
 /**
  * What `added` lets a widget do, or one line saying there is no access.

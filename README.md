@@ -44,7 +44,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | Weather | The temperature and conditions now in a place you choose. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
 | Now playing | The song in Spotify or any other player, with its cover, progress and buttons to pause and skip |
 | Device battery | Battery of your Bluetooth headset, mouse, keyboard or controller, for one device or several, in another color when it is low. Only for devices that tell Windows their level |
-| PC load | How busy your processor and memory are and how fast your network is, every 2 seconds. In another color from 90% |
+| PC load | How busy your processor and memory are and how fast your network is, every 2 seconds. Also your graphics, their temperature and your disk if you like, as bars or as lines of the last minute. In another color from 90%, or the percentage you set |
 | Rain soon | When the rain starts or stops in a place you choose *(coming soon)* |
 | Countdown | How many days are left until a date you choose *(coming soon)* |
 | Focus timer | Time to work and time for a break, in turn *(coming soon)* |

@@ -9,12 +9,13 @@ use serde_json::{json, Map, Value};
 
 use perchbar::battery::{Device, Kind};
 use perchbar::display::{self, Block, Output};
-use perchbar::load::{Memory, Reading};
+use perchbar::load::{Memory, NoLoad, Reading};
 use perchbar::logbook::LogBook;
 use perchbar::manifest;
 use perchbar::media::{Command, Done, Media, Session, Status};
 use perchbar::sandbox::{
-    self, HttpClient, HttpFuture, HttpRequest, HttpResponse, Limits, MediaRun, RunContext, RunError,
+    self, HttpClient, HttpFuture, HttpRequest, HttpResponse, Limits, LoadRun, MediaRun, RunContext,
+    RunError,
 };
 
 fn repo(path: &str) -> PathBuf {
@@ -466,12 +467,17 @@ fn the_guide_names_everything_load_has() {
         "| `cpu` |",
         "| `memory` | `{ used, total }`",
         "| `network` | `{ down, up }`",
+        "| `disk` |",
+        "| `past` | `{ cpu, memory, disk }`",
+        "`load.graphics()`",
+        "`{ busy, past }`",
+        "`load.graphicsTemperature()`",
         "can go down to 2",
     ] {
         assert!(guide.contains(text), "{text} is missing");
     }
-    let asks = "This widget can see how busy this PC is: processor, memory and network speed. \
-                It cannot see which programs or websites.";
+    let asks = "This widget can see how busy this PC is: processor, memory, graphics, disk \
+                and network speed, and the temperature of the graphics. It cannot see which programs or websites.";
     assert!(guide.contains(asks));
     assert!(read("ui/src/lib/permissions.ts").contains(asks));
 }
@@ -493,7 +499,10 @@ async fn the_load_example_runs() {
     let data = tempfile::tempdir().unwrap();
     let show = async |reading: Reading| {
         let ctx = context(dir.path(), FakeHttp::new(200, ""), data.path(), None, None);
-        let load = Some(reading);
+        let load = Some(LoadRun {
+            reading,
+            source: Arc::new(NoLoad),
+        });
         sandbox::run(RunContext { load, ..ctx }).await.unwrap()
     };
 
@@ -501,7 +510,7 @@ async fn the_load_example_runs() {
     let out = show(Reading {
         cpu: Some(0.24),
         memory: Some(Memory { used: 1, total: 4 }),
-        network: None,
+        ..Default::default()
     })
     .await;
     assert_eq!(texts(&out), ["24%"]);
