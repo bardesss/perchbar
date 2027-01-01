@@ -58,6 +58,25 @@ The `attest` job of the workflow makes a [GitHub attestation](https://docs.githu
 - The record holds the checksum of the installer. Do not replace an installer in a release by hand, because the check in the README then fails.
 - The records are under **Actions > Attestations**. They are also in a public log that cannot be changed, so the job runs only for a tag.
 
+## winget
+
+Perchbar is not in winget yet: the first version, 0.7.0, waits for review in [microsoft/winget-pkgs#525068](https://github.com/microsoft/winget-pkgs/pull/525068). The steps below are for each release after it is accepted ([#114](https://github.com/bardesss/perchbar/issues/114)). Do them after the release is published, because winget downloads the installers from it.
+
+1. In your fork of [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs), make a branch from the latest `master`. Copy the folder of the last version in `manifests/p/Perchbar/Perchbar/` and give it the new version as its name.
+2. In the three files, change `PackageVersion`, `ReleaseDate`, both `InstallerUrl` lines, both `InstallerSha256` lines (from `SHA256SUMS.txt`) and `ReleaseNotesUrl`. Check that the description still fits. Leave the other lines as they are, unless the installer changed.
+3. Check the files:
+
+   ```powershell
+   winget validate --manifest manifests/p/Perchbar/Perchbar/<version>
+   ```
+
+4. If the installer or `app/installer/hooks.nsh` changed, also test `winget install`, `winget upgrade` and `winget uninstall` with these files on a PC or virtual machine without Perchbar. Installing from your own files needs `winget settings --enable LocalManifestFiles` once, as administrator.
+5. Commit only the new folder and open a pull request with the title `Update: Perchbar.Perchbar to <version>`. The commit is public, so use the noreply address of GitHub if you do not want to show your own. Microsoft runs its checks, and a moderator reviews the pull request.
+
+Do not replace an installer after this: winget refuses a file with another checksum.
+
+These steps are by hand on purpose. An action that sends each release needs a token that can write to all public repositories of the account.
+
 ## Microsoft Store
 
 Perchbar is not in the Store yet, so a release needs none of the steps below. They are for when it is ([#39](https://github.com/bardesss/perchbar/issues/39)).
