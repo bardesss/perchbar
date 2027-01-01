@@ -152,6 +152,14 @@ pub fn read_script(dir: &Path) -> Result<String, ManifestError> {
         .map_err(|_| ManifestError::Invalid("widget.js is not UTF-8 text".into()))
 }
 
+/// Reads another text file of a widget folder, with the limits of
+/// [`read_script`].
+pub fn read_text(dir: &Path, name: &'static str) -> Result<String, ManifestError> {
+    let bytes = read_bounded(&dir.join(name), name, SCRIPT_MAX_BYTES)?;
+    String::from_utf8(bytes)
+        .map_err(|_| ManifestError::Invalid(format!("{name} is not UTF-8 text")))
+}
+
 /// Reads a plain file of at most `max` bytes. The read itself is bounded
 /// too, so a file that grows after the check is still refused.
 fn read_bounded(path: &Path, name: &'static str, max: u64) -> Result<Vec<u8>, ManifestError> {

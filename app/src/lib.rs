@@ -20,6 +20,7 @@ pub mod scheduler;
 pub mod secrets;
 pub mod settings_window;
 pub mod setup;
+pub mod shipped;
 pub mod startup_task;
 pub mod strip;
 pub mod update;

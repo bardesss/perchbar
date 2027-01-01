@@ -24,6 +24,8 @@ url = "2"
 # The version the updater uses, which takes the proxy from Perchbar too. Windows
 # checks the certificates, and gets a root certificate that it does not have yet.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "socks"] }
+# For checksums. It is in the program already, for rustls.
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["time", "rt", "sync", "macros"] }
 resvg = { version = "0.50", default-features = false }
