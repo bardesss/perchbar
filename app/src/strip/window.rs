@@ -738,7 +738,10 @@ impl State {
     }
 
     fn now_on_screen(&self) -> OnScreen {
-        let taskbar = self.strip.and(self.info).is_some_and(|i| !i.hidden);
+        let taskbar = self
+            .strip
+            .and(self.info)
+            .is_some_and(|i| !i.hidden && !i.covered);
         if !taskbar || self.locked || self.screen_off {
             return OnScreen::Nothing;
         }
@@ -4226,7 +4229,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_seen_while_locked_off_or_hidden() {
+    fn nothing_is_seen_while_locked_off_hidden_or_covered() {
         let mut rig = Rig::new();
         rig.state.set_locked(true);
         assert_eq!(seen(&rig), ["nothing"]);
@@ -4244,6 +4247,17 @@ mod tests {
         };
         rig.see(hidden, &[], Search::IfRowChanged);
         assert_eq!(seen(&rig), ["nothing"]);
+        rig.see(bottom(), &[], Search::IfRowChanged);
+        assert_eq!(seen(&rig), ["w1"]);
+        // A full-screen app. The strip itself stays as it is.
+        let strip = rig.strip();
+        let covered = TaskbarInfo {
+            covered: true,
+            ..bottom()
+        };
+        rig.see(covered, &[], Search::IfRowChanged);
+        assert_eq!(seen(&rig), ["nothing"]);
+        assert_eq!(rig.strip(), strip);
         rig.see(bottom(), &[], Search::IfRowChanged);
         assert_eq!(seen(&rig), ["w1"]);
         // Explorer is gone.
@@ -4311,6 +4325,7 @@ mod tests {
             start_left: Some(800),
             dpi: 96,
             hidden: false,
+            covered: false,
         }
     }
 
@@ -4325,6 +4340,7 @@ mod tests {
             start_left: Some(400),
             dpi: 96,
             hidden: false,
+            covered: false,
         }
     }
 

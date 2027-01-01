@@ -1,6 +1,6 @@
 // PC Load: how busy this PC is. Perchbar gives the figures at the start of
-// each run. It does not run while the taskbar is hidden, the PC is locked or
-// the screen is off.
+// each run. It does not run while the taskbar is hidden or behind a
+// full-screen app, the PC is locked or the screen is off.
 const WARN = 90;
 const GB = 2 ** 30;
 // Fixed, so the widget keeps its size when the figures change.
