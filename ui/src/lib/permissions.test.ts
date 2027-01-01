@@ -76,7 +76,7 @@ test("taking the place of a widget of Perchbar says so, and how to get it back",
     "This takes the place of World Clock of Perchbar. 1 copy keeps its settings. Remove widget on its page removes it and brings the one of Perchbar back.",
   );
   expect(replaceNotice("world-clock", { ...over, instances: 2, secrets: true })).toMatch(
-    /2 copies keep their settings, but their saved API keys are deleted\. Remove widget on its page removes them and brings/,
+    /2 copies keep their settings, but their saved API keys are deleted\. Remove widget on its page removes them and brings the one of Perchbar back, without the keys\.$/,
   );
   expect(replaceNotice("world-clock", { ...over, instances: 1, secrets: true })).toMatch(
     /1 copy keeps its settings, but its saved API keys are deleted\./,

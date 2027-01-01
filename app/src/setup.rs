@@ -1071,7 +1071,6 @@ mod tests {
         }
     }
 
-    /// What 0.5.0 writes when it approves `id`, next to what was there.
     /// Makes the data folder one that only 0.5.0 or older used.
     fn forget_folders(data_dir: &Path) {
         for entry in std::fs::read_dir(data_dir).unwrap().flatten() {
@@ -1082,6 +1081,7 @@ mod tests {
         }
     }
 
+    /// What 0.5.0 writes when it approves `id`, next to what was there.
     fn approved_by_0_5_0(data_dir: &Path, id: &str, hosts: &[&str]) {
         let path = data_dir.join(paths::APPROVALS_FILE);
         let mut all: serde_json::Value = std::fs::read_to_string(&path)

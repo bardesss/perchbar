@@ -56,7 +56,7 @@ export function replaceNotice(id: string, r: ReplacedView): string {
     if (r.instances === 0) return `${head} Remove widget on its page brings that one back.`;
     const kept = `${count} ${one ? "keeps its" : "keep their"} settings`;
     const lost = r.secrets ? `, but ${one ? "its" : "their"} saved API keys are deleted` : "";
-    return `${head} ${kept}${lost}. Remove widget on its page removes ${one ? "it" : "them"} and brings the one of Perchbar back.`;
+    return `${head} ${kept}${lost}. Remove widget on its page removes ${one ? "it" : "them"} and brings the one of Perchbar back${r.secrets ? ", without the keys" : ""}.`;
   }
   if (r.folder === null) {
     return `Perchbar still has ${count} of an earlier ${id}. This folder takes ${one ? "it" : "them"} over, and ${one ? "it keeps its" : "they keep their"} ${what}.`;
