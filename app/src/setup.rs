@@ -188,21 +188,21 @@ pub fn add_local(
     shadowed
 }
 
-/// Drops the `shadowed` ids (from `add_local`) from `local`. For an id
-/// that is not a bundled template, the approval is dropped too: it was
-/// given to the local folder, so the widget now loaded under that id gets
-/// a first review. Templates keep theirs (see `approve_bundled`). Returns
-/// whether the approvals changed.
+/// Drops the `shadowed` ids (from `add_local`) from `local`, and their
+/// approvals: those were given to the local folder, so the widget now loaded
+/// under that id gets a first review. Only a template just `copied` keeps
+/// its approval, which is its own (see `approve_bundled`). Returns whether
+/// the approvals changed.
 pub fn drop_shadowed(
     local: &mut LocalFolders,
     approvals: &mut Approvals,
     shadowed: &[String],
+    copied: &[&str],
 ) -> bool {
     let mut changed = false;
     for id in shadowed {
         local.remove(id);
-        let bundled = BUNDLED.iter().any(|t| t.id == id);
-        if !bundled && approvals.get(id).is_some() {
+        if !copied.contains(&id.as_str()) && approvals.get(id).is_some() {
             approvals.remove(id);
             changed = true;
         }
@@ -311,7 +311,7 @@ pub fn boot(data_dir: &Path) -> Boot {
         Ok(mut local) => {
             let shadowed = add_local(&mut widgets, &local);
             if !shadowed.is_empty() {
-                drop_shadowed(&mut local, &mut approvals, &shadowed);
+                drop_shadowed(&mut local, &mut approvals, &shadowed, &copied);
                 local_to_save = Some(local);
             }
         }
@@ -630,7 +630,7 @@ mod tests {
         let shadowed = add_local(&mut widgets, &local);
         assert_eq!(shadowed, ["world-clock"]);
         assert_eq!(widgets["world-clock"].1, widgets_dir.join("world-clock"));
-        drop_shadowed(&mut local, &mut approvals, &shadowed);
+        drop_shadowed(&mut local, &mut approvals, &shadowed, &copied);
         assert!(local.is_empty());
         // approve_bundled replaced the wider approval with the template's.
         assert_eq!(approvals.get("world-clock"), Some(Permissions::default()));
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(shadowed, ["mine"]);
         assert_eq!(widgets["mine"].1, widgets_dir.join("mine"));
         // Not a template: the copy gets a first review of its own.
-        assert!(drop_shadowed(&mut local, &mut approvals, &shadowed));
+        assert!(drop_shadowed(&mut local, &mut approvals, &shadowed, &[]));
         assert!(local.is_empty());
         assert_eq!(approvals.get("mine"), None);
         let entries = entries(widgets, &approvals);
@@ -799,6 +799,32 @@ mod tests {
                 assert_eq!(entry.dir, theirs);
                 assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
                 assert!(!entry.approved.media);
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_copied_by_hand_does_not_inherit_a_local_approval() {
+        for name in ["now-playing", "another-name"] {
+            let dir = tempfile::tempdir().unwrap();
+            let hosts = ["mine.example.com"];
+            let mine = user_folder(dir.path(), "mine", "now-playing", &hosts);
+            let local = LocalFolders::from([("now-playing".to_string(), mine)]);
+            approvals::save_local(&dir.path().join(paths::LOCAL_FILE), &local).unwrap();
+            let mut approved = Approvals::default();
+            let permissions = Permissions {
+                network: vec![hosts[0].into()],
+                media: true,
+            };
+            approved.set("now-playing", permissions);
+            approved.save(dir.path(), &Approvals::default()).unwrap();
+            let theirs = user_folder(&dir.path().join("widgets"), name, "now-playing", &hosts);
+
+            for _ in 0..2 {
+                let entry = &boot(dir.path()).widgets["now-playing"];
+                assert_eq!(entry.dir, theirs);
+                assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+                assert!(entry.approved.network.is_empty());
             }
         }
     }
