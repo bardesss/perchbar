@@ -56,7 +56,7 @@ Perchbar keeps its files in `%APPDATA%\Perchbar`:
 - API keys and other secrets that you enter in a secret field, encrypted by Windows for your account. Other settings, and what a widget remembers, are stored as plain text.
 - a log with starts, new versions, errors and messages from widgets. It can hold folder names and website addresses. Perchbar replaces the secrets you entered with `[secret]`, but it cannot recognize one that is shorter than four characters or that a widget has changed first. The log stays small: at most two files of about 1 MB each.
 
-Perchbar only asks Windows what is playing while a widget that you approved for it is on the taskbar. It keeps titles, artists, albums and covers in memory and writes none of them to its log or files. A widget can write them to its own log or remember them.
+Perchbar only asks Windows what is playing while a widget that is approved for it is on the taskbar. It keeps titles, artists, albums and covers in memory and writes none of them to its log or files. A widget can write them to its own log or remember them.
 
 The settings window keeps its own data, such as a cache, in `%LOCALAPPDATA%\dev.perchbar.app`.
 

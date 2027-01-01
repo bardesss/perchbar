@@ -54,16 +54,24 @@ pub const BUNDLED: &[Template] = &[
 const FIRST_RUN: &[&str] = &["bitcoin-price", "world-clock"];
 
 /// Copies each bundled template into `widgets_dir/<id>` unless that folder
-/// already exists, so user edits are never overwritten. Returns the ids
-/// copied. Each folder is written under a temporary name and renamed into
-/// place, so an interrupted copy is redone on the next start. A template
-/// that cannot be copied is logged and skipped; the others still install.
+/// already exists, so user edits are never overwritten, or another folder
+/// there has a widget with that id. Returns the ids copied. Each folder is
+/// written under a temporary name and renamed into place, so an interrupted
+/// copy is redone on the next start. A template that cannot be copied is
+/// logged and skipped; the others still install.
 pub fn install_bundled(widgets_dir: &Path) -> io::Result<Vec<&'static str>> {
     std::fs::create_dir_all(widgets_dir)?;
     let mut copied = Vec::new();
-    for t in BUNDLED {
+    let missing = |t: &&Template| !widgets_dir.join(t.id).exists();
+    let missing: Vec<&Template> = BUNDLED.iter().filter(missing).collect();
+    if missing.is_empty() {
+        return Ok(copied);
+    }
+    let taken = load_widgets(widgets_dir);
+    for t in missing {
         let target = widgets_dir.join(t.id);
-        if target.exists() {
+        if let Some((_, dir)) = taken.get(t.id) {
+            log::info!("{} already has the widget {}", dir.display(), t.id);
             continue;
         }
         match install_one(widgets_dir, t, &target) {
@@ -115,7 +123,9 @@ pub fn load_widgets(dir: &Path) -> HashMap<String, (Arc<Manifest>, PathBuf)> {
 
 /// Records the bundled templates' own permissions as approved: for the
 /// templates just `copied`, and for any template with no approval yet (an
-/// install from before approvals existed). Returns whether anything changed.
+/// install from before approvals existed). No template asked for media then,
+/// so one that does is approved only when just copied: its folder can hold
+/// another widget. Returns whether anything changed.
 pub fn approve_bundled(approvals: &mut Approvals, copied: &[&str]) -> bool {
     approve_templates(BUNDLED, approvals, copied)
 }
@@ -130,6 +140,7 @@ fn approve_templates(templates: &[Template], approvals: &mut Approvals, copied: 
             continue;
         };
         match serde_json::from_str::<Manifest>(json) {
+            Ok(m) if m.permissions.media && !copied.contains(&t.id) => {}
             Ok(m) => {
                 if approvals.get(t.id).as_ref() != Some(&m.permissions) {
                     approvals.set(t.id, m.permissions);
@@ -768,6 +779,28 @@ mod tests {
             assert_eq!(saved.get("now-playing"), Some(only_media.clone()));
         }
         assert!(mine.join("widget.js").is_file());
+    }
+
+    #[test]
+    fn a_folder_copied_by_hand_is_not_approved_as_the_bundled_widget() {
+        // Another widget that only wants to see what is playing, put in the
+        // widgets folder before the first start with the bundled one.
+        for name in ["now-playing", "another-name"] {
+            let dir = tempfile::tempdir().unwrap();
+            let theirs = dir.path().join("widgets").join(name);
+            std::fs::create_dir_all(&theirs).unwrap();
+            let json = json!({"id": "now-playing", "name": "Theirs", "formatVersion": 1,
+                "permissions": {"media": true}});
+            std::fs::write(theirs.join("widget.json"), json.to_string()).unwrap();
+            std::fs::write(theirs.join("widget.js"), "").unwrap();
+            // Also at a later start.
+            for _ in 0..2 {
+                let entry = &boot(dir.path()).widgets["now-playing"];
+                assert_eq!(entry.dir, theirs);
+                assert_eq!(entry.blocked.as_deref(), Some(approvals::REVIEW_REASON));
+                assert!(!entry.approved.media);
+            }
+        }
     }
 
     #[test]
