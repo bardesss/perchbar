@@ -107,11 +107,6 @@ impl Log for FileLogger {
         if metadata.target().starts_with("tauri_plugin_updater") {
             return false;
         }
-        // The same for a certificate that Windows refuses: the error of the
-        // request holds the cause too.
-        if metadata.target().starts_with("rustls_platform_verifier") {
-            return false;
-        }
         // Perchbar's own messages at the chosen level; dependencies only warn+.
         let limit = if metadata.target().starts_with("perchbar") {
             self.level
@@ -231,15 +226,11 @@ mod tests {
     }
 
     #[test]
-    fn errors_that_perchbar_logs_itself_are_not_logged_twice() {
+    fn the_updater_plugin_logs_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let logger =
             FileLogger::open(&dir.path().join("a.log"), MAX_BYTES, LevelFilter::Trace).unwrap();
-        for target in [
-            "tauri_plugin_updater",
-            "tauri_plugin_updater::updater",
-            "rustls_platform_verifier::verification::windows",
-        ] {
+        for target in ["tauri_plugin_updater", "tauri_plugin_updater::updater"] {
             let meta = Metadata::builder()
                 .target(target)
                 .level(log::Level::Error)

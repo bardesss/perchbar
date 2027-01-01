@@ -42,7 +42,7 @@ The connection to the website stays encrypted, so the proxy cannot see which pag
 
 ### Checking a website
 
-Windows checks the certificate of every website that Perchbar or a widget contacts. To see whether a certificate was withdrawn, Windows can ask the organization that issued it. If the certificate of that organization is not on your PC yet, Windows gets it from Microsoft. Windows remembers the answers for a while, also for other programs. Both see your IP address and which certificate it is about, and so often which website.
+Windows checks the certificate of every website that Perchbar or a widget contacts. To see whether a certificate was withdrawn, Windows can ask the organization that issued it. That organization then sees your IP address and can see which certificate it is about, and so which website. If the root certificate behind it is not on your PC yet, Windows gets that from Microsoft, which sees your IP address and which root certificate it is. Windows remembers the answers for a while, also for other programs.
 
 The settings window uses Microsoft Edge WebView2, which is part of Windows 11. Microsoft may collect diagnostic data about it. See the [Microsoft privacy statement](https://www.microsoft.com/privacy/privacystatement) and the privacy settings in Windows.
 

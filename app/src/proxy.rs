@@ -306,6 +306,16 @@ impl Known {
         answer.as_deref().ok()
     }
 
+    /// The proxy for `url` in `settings`, with the answers there are now. If the
+    /// settings changed while it waited for them, those are for the new ones.
+    fn proxy(&self, settings: &Settings, url: &Url) -> Option<Url> {
+        let host = url.host_str().filter(|_| may_use_proxy(url))?;
+        match self.list(host).filter(|_| settings.has_script()) {
+            Some(list) => self.first(list, Instant::now()),
+            None => settings.manual_proxy(url),
+        }
+    }
+
     /// The first proxy in `list` that was not aside at `now`, or else the first.
     fn first(&self, list: &[Option<Url>], now: Instant) -> Option<Url> {
         let aside = |p: &Url| {
@@ -434,23 +444,10 @@ impl Proxies {
         self.ask(&settings, hosts.iter().map(String::as_str)).await;
         let route = |host: &String| {
             let url = Url::parse(&format!("https://{host}/")).ok()?;
-            let proxy = self.known_proxy(&settings, &url);
+            let proxy = self.0.known().proxy(&settings, &url);
             Some((url.host_str()?.to_string(), proxy))
         };
         hosts.iter().filter_map(route).collect()
-    }
-
-    /// The proxy for `url` in `settings`, with the answers there are now. Does
-    /// not wait, also when the settings have changed in the meantime.
-    fn known_proxy(&self, settings: &Settings, url: &Url) -> Option<Url> {
-        let host = url.host_str().filter(|_| may_use_proxy(url))?;
-        let known = self.0.known();
-        if settings.has_script() && known.settings == *settings {
-            if let Some(list) = known.list(host) {
-                return known.first(list, Instant::now());
-            }
-        }
-        settings.manual_proxy(url)
     }
 
     /// Remembers that the proxy for `url` could not be reached by a request that
@@ -510,13 +507,14 @@ impl Proxies {
         if settings.has_script() {
             let mut known = self.0.known();
             known.follow(&settings);
-            let asked = known.hosts.contains_key(host);
-            drop(known);
-            if !asked {
+            if !known.hosts.contains_key(host) {
+                drop(known);
                 self.0.ask_for(&settings, &[host.to_string()]);
+                known = self.0.known();
             }
+            return known.proxy(&settings, url);
         }
-        self.known_proxy(&settings, url)
+        settings.manual_proxy(url)
     }
 }
 
@@ -1261,6 +1259,34 @@ mod tests {
             routes,
             expected.map(|(host, proxy)| (host.to_string(), proxy))
         );
+    }
+
+    /// Without this, a request went direct although both scripts name a proxy.
+    #[tokio::test]
+    async fn a_change_while_waiting_gives_the_answer_for_the_new_settings() {
+        let with = |script: &str| Settings {
+            script: Some(script.into()),
+            ..Default::default()
+        };
+        let settings = Arc::new(Mutex::new(with("http://pac.example/1")));
+        let (proxies, questions) = waiting(&settings);
+        let first = proxies.clone();
+        let first = tokio::task::spawn_blocking(move || pick(&first, A));
+        while questions.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        *settings.lock().unwrap() = with("http://pac.example/2");
+        let second = proxies.clone();
+        let second = tokio::task::spawn_blocking(move || pick(&second, A));
+        while questions.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The first request still waits when its settings are gone, until the
+        // answer for the new ones wakes it.
+        let (_, done) = questions.lock().unwrap().pop().unwrap();
+        done(list(&["http://new:2"]));
+        assert_eq!(second.await.unwrap().as_deref(), Some("http://new:2/"));
+        assert_eq!(first.await.unwrap().as_deref(), Some("http://new:2/"));
     }
 
     #[test]

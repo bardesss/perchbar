@@ -27,6 +27,7 @@ What changed for people who use Perchbar, newest version first. The format follo
 - With a screen reader or the keyboard, you keep your place in the settings window while Perchbar checks for updates, and after you remove, allow or reload a widget. Messages such as **Saved** are read out, and so is the new place of a widget that you move.
 - The review of a widget folder starts at its title and no longer at **Install**, so pressing Enter right away does not install the widget.
 - The settings window stays in order when you change the text size in Windows while it is open. Before, the bottom of the page could fall outside the window.
+- The installer waits until Windows has let go of a Perchbar that was just closed. The uninstaller of 0.5.0 and older does not. If you choose **Uninstall before installing** and see "Insufficient permissions to close Perchbar", wait a moment and try again.
 - Colored buttons that cannot be used yet, such as **Save** beside an empty key, look that way.
 
 ## [0.5.0] - 2026-12-31
