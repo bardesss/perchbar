@@ -123,8 +123,8 @@ fn with_proxy(builder: UpdaterBuilder, proxies: Option<Proxies>) -> UpdaterBuild
     builder.configure_client(move |client| client.proxy(client_proxy(proxies.clone())))
 }
 
-fn client_proxy(proxies: Proxies) -> updater_reqwest::Proxy {
-    updater_reqwest::Proxy::custom(move |url| proxies.proxy_to_connect(url))
+fn client_proxy(proxies: Proxies) -> reqwest::Proxy {
+    reqwest::Proxy::custom(move |url| proxies.proxy_to_connect(url))
 }
 
 impl Backend for TauriBackend {
@@ -398,7 +398,7 @@ fn check_error(e: &Error, proxies: Option<&Proxies>) -> &'static str {
     }
 }
 
-fn failed_url(e: &updater_reqwest::Error, proxies: Option<&Proxies>) -> Option<url::Url> {
+fn failed_url(e: &reqwest::Error, proxies: Option<&Proxies>) -> Option<url::Url> {
     let last = proxies.and_then(Proxies::last_connected);
     last.or(e.url().cloned())
 }
@@ -905,9 +905,9 @@ mod tests {
             closed_port().await
         ));
         let proxies = Proxies::of(server.settings());
-        let client = updater_reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .proxy(client_proxy(proxies.clone()))
-            .add_root_certificate(updater_reqwest::Certificate::from_der(&site.cert).unwrap())
+            .add_root_certificate(reqwest::Certificate::from_der(&site.cert).unwrap())
             .build()
             .unwrap();
         let get = || async { Ok(client.get("https://github.com/").send().await?) };

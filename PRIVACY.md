@@ -41,6 +41,10 @@ If **Automatically detect settings** is on in Windows, as it is on many PCs, Per
 
 The connection to the website stays encrypted, so the proxy cannot see which page is asked for, your API keys or the answer. This is different on a PC where the owner of the proxy has installed a certificate to look into encrypted connections, as some companies do. The website sees the IP address of the proxy instead of yours.
 
+### Checking a website
+
+Windows checks the certificate of every website that Perchbar or a widget contacts. To see whether a certificate was withdrawn, Windows can ask the organization that issued it. That organization then sees your IP address and can see which certificate it is about, and so which website. If the root certificate behind it is not on your PC yet, Windows gets that from Microsoft, which sees your IP address and which root certificate it is. Windows remembers the answers for a while, also for other programs.
+
 The settings window uses Microsoft Edge WebView2, which is part of Windows 11. Microsoft may collect diagnostic data about it. See the [Microsoft privacy statement](https://www.microsoft.com/privacy/privacystatement) and the privacy settings in Windows.
 
 You download Perchbar from a service such as GitHub or the Microsoft Store, which has its own privacy policy. If the installer finds no WebView2 on your PC, it downloads that from Microsoft. For apps from its Store, Microsoft can give the maker reports, such as how often the app was installed or crashed. Perchbar adds nothing to those reports.
