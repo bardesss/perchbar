@@ -1257,6 +1257,7 @@ mod tests {
             }],
             rotate: None,
             key: None,
+            hide: None,
         };
         StripModel {
             slots: vec![Slot {

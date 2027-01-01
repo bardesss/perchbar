@@ -210,9 +210,13 @@ fn return_values_in_the_guide_are_valid() {
     let returned: Vec<Value> = code_blocks("json")
         .iter()
         .filter_map(|b| serde_json::from_str::<Value>(b).ok())
-        .filter(|v| v.get("blocks").is_some() || v.get("frames").is_some())
+        .filter(|v| {
+            ["blocks", "frames", "hide"]
+                .iter()
+                .any(|k| v.get(k).is_some())
+        })
         .collect();
-    assert_eq!(returned.len(), 3);
+    assert_eq!(returned.len(), 4);
     for v in returned {
         display::parse(v).unwrap();
     }

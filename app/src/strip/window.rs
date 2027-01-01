@@ -2800,6 +2800,7 @@ mod tests {
                 .collect(),
             rotate: None,
             key: None,
+            hide: None,
         }
     }
 

@@ -1040,6 +1040,7 @@ mod tests {
             frames: texts.iter().map(|t| frame(vec![text(t)])).collect(),
             rotate: None,
             key: None,
+            hide: None,
         }
     }
 
@@ -1152,6 +1153,7 @@ mod tests {
             frames,
             rotate: None,
             key: None,
+            hide: None,
         })
     }
 
@@ -1462,6 +1464,7 @@ mod tests {
             frames: vec![f],
             rotate: None,
             key: None,
+            hide: None,
         };
         // 16 + 32 + 28 (widest of stack) + 2 gaps of 4 + padding 8.
         let l = run(&model(vec![single("a", SlotState::Ok(o), None)]), 500.0);

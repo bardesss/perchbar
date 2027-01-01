@@ -1132,6 +1132,41 @@ async fn now_playing_shows_nothing_for_an_empty_stopped_player() {
 }
 
 #[tokio::test]
+async fn now_playing_hides_only_when_asked_and_nothing_plays() {
+    let w = Installed::new();
+    let fields = w.manifest("now-playing").settings;
+    let hide = fields.iter().find(|f| f.key == "hide").unwrap();
+    assert_eq!(hide.label, "Hide when nothing is playing");
+    assert_eq!(hide.default, Some(json!(false)));
+
+    let mut empty = spotify(Status::Stopped);
+    empty.title.clear();
+    for (choice, why) in [
+        ("Spotify", "Spotify is not playing"),
+        ("Any player", "Nothing is playing"),
+    ] {
+        let on = json!({"player": choice, "hide": true});
+        for list in [vec![], vec![empty.clone()]] {
+            let player = Player::with(list);
+            let out = now_playing(&w, on.clone(), None, &player).await;
+            assert_eq!(out.hide.as_deref(), Some(why));
+            let off = json!({"player": choice, "hide": false});
+            let out = now_playing(&w, off, None, &player).await;
+            assert_eq!(out.hide, None);
+            assert_eq!(shape(&out, 0), ["music muted"]);
+            assert_eq!(tip(&out), why);
+        }
+        // Paused, and stopped with its last song, there is a song to show.
+        for status in [Status::Playing, Status::Paused, Status::Stopped] {
+            let player = Player::with(vec![spotify(status)]);
+            let out = now_playing(&w, on.clone(), None, &player).await;
+            assert_eq!(out.hide, None);
+            assert!(tip(&out).starts_with("spotify title"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn now_playing_switches_combine() {
     let w = Installed::new();
     let player = Player::with(vec![spotify(Status::Playing)]);

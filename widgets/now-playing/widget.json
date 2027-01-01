@@ -44,6 +44,12 @@
       "label": "Scroll long names (uses more CPU)",
       "kind": "toggle",
       "default": false
+    },
+    {
+      "key": "hide",
+      "label": "Hide when nothing is playing",
+      "kind": "toggle",
+      "default": false
     }
   ],
   "permissions": {

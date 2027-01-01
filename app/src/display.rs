@@ -17,6 +17,7 @@ const MAX_TEXT_WIDTH_DIP: u32 = 300;
 const MAX_KEY_CHARS: usize = 300;
 const MAX_ACTION_CHARS: usize = 64;
 const MAX_LABEL_CHARS: usize = 120;
+const MAX_HIDE_CHARS: usize = 120;
 
 /// Cuts `s` to at most `max` characters, the last one an ellipsis.
 pub(crate) fn truncate_chars(s: &mut String, max: usize) {
@@ -233,6 +234,10 @@ pub struct Output {
     /// When it differs from the previous run, the first frame shows again.
     #[serde(default)]
     pub key: Option<String>,
+    /// Why the widget takes itself off the taskbar for now. There are no
+    /// frames then.
+    #[serde(default)]
+    pub hide: Option<String>,
 }
 
 impl Output {
@@ -269,11 +274,37 @@ impl Output {
     }
 }
 
+/// What a widget returns to leave the taskbar for now: only why.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hide {
+    hide: String,
+}
+
+fn parse_hide(v: serde_json::Value) -> Result<Output, DisplayError> {
+    let Hide { mut hide } = serde_json::from_value(v)
+        .map_err(|e| DisplayError::Invalid(format!("hide takes a text and nothing else: {e}")))?;
+    if hide.trim().is_empty() {
+        return Err(DisplayError::Invalid("hide needs a reason".into()));
+    }
+    truncate_chars(&mut hide, MAX_HIDE_CHARS);
+    Ok(Output {
+        frames: Vec::new(),
+        rotate: None,
+        key: None,
+        hide: Some(hide),
+    })
+}
+
 /// Parse and validate a widget's returned value. Accepts a full `Output`
-/// (has `frames`) or a single `Frame` (shorthand).
+/// (has `frames`), a single `Frame` (shorthand) or a `Hide`.
 pub fn parse(mut v: serde_json::Value) -> Result<Output, DisplayError> {
     let invalid = |e: serde_json::Error| DisplayError::Invalid(e.to_string());
-    let is_output = v.as_object().is_some_and(|o| o.contains_key("frames"));
+    let has = |key: &str| v.as_object().is_some_and(|o| o.contains_key(key));
+    if has("hide") {
+        return parse_hide(v);
+    }
+    let is_output = has("frames");
     let mut out = if is_output {
         // Perchbar 0.4.0 and older accepted `click` here and did nothing with
         // it. It is ignored, so those widgets keep working.
@@ -288,6 +319,7 @@ pub fn parse(mut v: serde_json::Value) -> Result<Output, DisplayError> {
             frames: vec![frame],
             rotate: None,
             key,
+            hide: None,
         }
     };
     validate(&mut out)?;
@@ -548,6 +580,36 @@ mod tests {
     }
 
     #[test]
+    fn a_widget_can_hide_itself() {
+        let o = parse(json!({"hide": "Nothing is playing"})).unwrap();
+        assert_eq!(o.hide.as_deref(), Some("Nothing is playing"));
+        assert!(o.frames.is_empty());
+        assert_eq!(parse(text_frame()).unwrap().hide, None);
+        let long = parse(json!({"hide": "x".repeat(121)})).unwrap();
+        let long = long.hide.unwrap();
+        assert_eq!(long.chars().count(), 120);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn hiding_needs_a_reason_and_nothing_else() {
+        for hide in [json!(""), json!("  "), json!(true), json!(null)] {
+            assert!(parse(json!({ "hide": hide })).is_err(), "{hide}");
+        }
+        for (key, value) in [
+            ("blocks", json!([])),
+            ("frames", json!([text_frame()])),
+            ("tooltip", json!("x")),
+            ("key", json!("x")),
+        ] {
+            assert!(parse(json!({"hide": "x", key: value})).is_err(), "{key}");
+        }
+        // Nothing at all is still a mistake, not a wish to hide.
+        assert!(parse(json!(null)).is_err());
+        assert!(parse(json!({})).is_err());
+    }
+
+    #[test]
     fn full_output_with_rotate() {
         let o = parse(json!({"frames":[text_frame(), text_frame()],"rotate":5})).unwrap();
         assert_eq!(o.frames.len(), 2);
@@ -588,6 +650,7 @@ mod tests {
             }],
             rotate: None,
             key: None,
+            hide: None,
         };
         assert!(validate(&mut o).is_err());
     }

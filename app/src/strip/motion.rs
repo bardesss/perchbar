@@ -657,6 +657,7 @@ mod tests {
             frames,
             rotate: None,
             key: None,
+            hide: None,
         })
     }
 
