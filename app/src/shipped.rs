@@ -2,12 +2,14 @@
 //! With these Perchbar knows a widget that nobody changed, and may replace it.
 //!
 //! Changed a file in `widgets/`? The tests then fail and print the new record.
-//! A record of a released version stays as it is: without it, the people who
-//! have that version keep their old widget for good.
+//! Add it, and leave the others as they are: without the record of a released
+//! version, the people who have that one keep their old widget for good. One
+//! that was never released does no harm.
 
 use crate::manifest::Permissions;
 
-/// A widget as it was from version `since` on.
+/// A widget as it was from version `since` on, which is only for people to
+/// read.
 pub struct Shipped {
     pub since: &'static str,
     /// The permissions in widget.json.
@@ -144,30 +146,19 @@ mod tests {
                 .iter()
                 .all(|(name, text)| last.file(name) == Some(checksum(text).as_str()))
                 && last.permissions() == m.permissions;
-            let version = |v: &str| semver::Version::parse(v).unwrap();
-            let released = version(last.since) <= version(env!("CARGO_PKG_VERSION"));
             assert!(
                 same,
-                "widgets/{} changed. In app/src/shipped.rs, {}:\n\
+                "widgets/{} changed. In app/src/shipped.rs, add this record after \
+                 the last one of it, and leave the others as they are:\n\
                  Shipped {{\n    since: \"the next version\",\n    network: &{:?},\n    \
                  media: {},\n    json: \"{}\",\n    script: \"{}\",\n    readme: \"{}\",\n}},",
                 t.id,
-                if released {
-                    format!(
-                        "add this record after the one of {}, which stays as it is",
-                        last.since
-                    )
-                } else {
-                    format!("replace the record of {}, not released yet", last.since)
-                },
                 m.permissions.network,
                 m.permissions.media,
                 checksum(text("widget.json")),
                 checksum(text("widget.js")),
                 checksum(text("README.md")),
             );
-            let since: Vec<_> = t.shipped.iter().map(|s| version(s.since)).collect();
-            assert!(since.is_sorted_by(|a, b| a < b), "{}: {since:?}", t.id);
         }
     }
 }

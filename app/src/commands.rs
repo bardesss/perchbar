@@ -114,7 +114,7 @@ enum LocalKind {
 }
 
 /// Whether two folders are the same, comparing canonical forms.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -1237,8 +1237,9 @@ impl AppState {
         let mut next = reg.clone();
         next.local.remove(id);
         next.approvals.remove(id);
+        let own = reg.local.get(id).map(|d| d.as_path());
         let other =
-            setup::bring_back(&self.data_dir, id, &mut next.approvals).map_err(|e| {
+            setup::bring_back(&self.data_dir, id, own, &mut next.approvals).map_err(|e| {
                 log::warn!("cannot install the {id} template: {e}");
                 CommandError::new(
                     "Cannot put back the widget of Perchbar with this id, so yours is not removed. Is the disk full?",

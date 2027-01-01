@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::approvals::{self, Approvals, LocalFolders};
+use crate::commands::same_dir;
 use crate::instances::{self, Instances};
 use crate::manifest::{self, Manifest, Permissions};
 use crate::paths;
@@ -161,9 +162,9 @@ fn renew(widgets_dir: &Path, t: &Template) {
 
 /// Replaces the files of an earlier version, one by one, and returns whether
 /// there were any. Other files stay, and so does a README that someone
-/// changed or removed: the widget does not use it. When a file cannot be
-/// replaced, the ones before it are put back. When Perchbar stops halfway,
-/// the next start does the rest, before any widget runs.
+/// changed or removed: the widget does not use it. When widget.json or
+/// widget.js cannot be replaced, the one before it is put back. When that
+/// fails too, or Perchbar stops halfway, the next start does the rest.
 fn renew_one(widgets_dir: &Path, t: &Template) -> io::Result<bool> {
     let dir = widgets_dir.join(t.id);
     // A link leads to a folder that is not of Perchbar.
@@ -202,6 +203,10 @@ fn renew_one(widgets_dir: &Path, t: &Template) -> io::Result<bool> {
                 let Err(e) = std::fs::rename(partial.join(name), dir.join(name)) else {
                     continue;
                 };
+                if *name == "README.md" {
+                    log::warn!("cannot renew {name} of {}: {e}", t.id);
+                    continue;
+                }
                 for (name, ..) in &old[..i] {
                     let back = partial.join(format!("{name}.old"));
                     if let Err(e) = std::fs::rename(back, dir.join(name)) {
@@ -334,12 +339,9 @@ pub struct AfterRemove {
 pub fn after_remove(data_dir: &Path, id: &str) -> Option<AfterRemove> {
     let widgets_dir = data_dir.join(paths::WIDGETS_DIR);
     if let Some((m, dir)) = installed(&widgets_dir, id) {
-        let own = bundled(id).filter(|t| holds_template(&dir, t));
-        // By then it has the files of this version.
-        let renewed = own.and_then(Template::manifest);
         return Some(AfterRemove {
-            name: renewed.map_or_else(|| m.name.clone(), |m| m.name),
-            bundled: own.is_some(),
+            name: m.name.clone(),
+            bundled: bundled(id).is_some_and(|t| holds_template(&dir, t)),
         });
     }
     // A broken folder in its place is not replaced.
@@ -369,19 +371,21 @@ fn installed(widgets_dir: &Path, id: &str) -> Option<(Arc<Manifest>, PathBuf)> {
 /// What the widgets folder has under `id` once the user's own widget with
 /// that id is gone: the one of Perchbar, installed, renewed and approved as on
 /// a start, or another folder. An error when the one of Perchbar cannot be
-/// copied.
+/// copied. `own` is the folder of the own widget, which is left alone.
 pub fn bring_back(
     data_dir: &Path,
     id: &str,
+    own: Option<&Path>,
     approvals: &mut Approvals,
 ) -> io::Result<Option<(Arc<Manifest>, PathBuf)>> {
     let widgets_dir = data_dir.join(paths::WIDGETS_DIR);
-    if let Some(t) = bundled(id) {
+    let target = widgets_dir.join(id);
+    let is_own = own.is_some_and(|own| same_dir(own, &target));
+    if let Some(t) = bundled(id).filter(|_| !is_own) {
         renew(&widgets_dir, t);
     }
     let mut found = installed(&widgets_dir, id);
     let mut copied = None;
-    let target = widgets_dir.join(id);
     if let Some(t) = bundled(id).filter(|_| found.is_none() && !target.exists()) {
         std::fs::create_dir_all(&widgets_dir)?;
         install_one(&widgets_dir, t, &target)?;
@@ -1413,6 +1417,14 @@ mod tests {
             let inst = data.instances.iter_mut().find(|i| i.id == id).unwrap();
             inst.settings.insert("cover".into(), json!(false));
             inst.max_width = Some(200);
+            let members = vec![id.clone(), data.instances[0].id.clone()];
+            data.order.retain(|o| !members.contains(o));
+            data.order.push("grp-0000000a".into());
+            data.groups.push(instances::Group {
+                id: "grp-0000000a".into(),
+                members,
+                interval: 7,
+            });
             instances::save(&path, &data).unwrap();
             let before = std::fs::read_to_string(&path).unwrap();
             let approved = Approvals::load(dir.path());
@@ -1431,6 +1443,7 @@ mod tests {
                 assert!(Approvals::load(dir.path()) == approved);
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
                 assert_eq!(boot.data.instances.len(), 3);
+                assert_eq!(boot.data.groups, data.groups);
             }
             // Nothing is left of the renewal.
             let hidden = std::fs::read_dir(dir.path().join("widgets"))
@@ -1506,6 +1519,19 @@ mod tests {
             boot(dir.path());
             assert!(is_new(&place, "widget.json") && is_new(&place, "widget.js"));
         }
+        // The widget does not use the README, so that one does not count.
+        let (dir, place) = with_now_playing_0_6_0();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(place.join("README.md"))
+            .unwrap();
+        boot(dir.path());
+        assert!(is_new(&place, "widget.json") && is_new(&place, "widget.js"));
+        assert!(!is_new(&place, "README.md"));
+        drop(lock);
+        boot(dir.path());
+        assert!(is_new(&place, "README.md"));
         // Nowhere to write: a file is in the way of the new files.
         let (dir, place) = with_now_playing_0_6_0();
         let before = files_in(&place);
@@ -1548,6 +1574,23 @@ mod tests {
         assert_eq!(files_in(&other), before);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_the_place_of_a_widget_is_not_followed() {
+        let (dir, place) = with_now_playing_0_6_0();
+        let theirs = dir.path().join("repo");
+        std::fs::rename(&place, &theirs).unwrap();
+        let before = files_in(&theirs);
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&place, &theirs])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(boot(dir.path()).widgets.contains_key("now-playing"));
+        assert_eq!(files_in(&theirs), before);
+    }
+
     #[test]
     fn the_widget_that_comes_back_after_a_remove_is_renewed() {
         let (dir, place) = with_now_playing_0_6_0();
@@ -1555,7 +1598,14 @@ mod tests {
         assert!(after.bundled);
         let mut approvals = Approvals::load(dir.path());
         approvals.remove("now-playing");
-        let (m, found) = bring_back(dir.path(), "now-playing", &mut approvals)
+        // Not when it was this folder that they loaded as their own.
+        let before = files_in(&place);
+        let own = Some(place.as_path());
+        bring_back(dir.path(), "now-playing", own, &mut approvals.clone()).unwrap();
+        assert_eq!(files_in(&place), before);
+        let elsewhere = dir.path().join("mine");
+        let own = Some(elsewhere.as_path());
+        let (m, found) = bring_back(dir.path(), "now-playing", own, &mut approvals)
             .unwrap()
             .unwrap();
         assert_eq!(found, place);
