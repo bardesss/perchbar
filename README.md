@@ -44,6 +44,10 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | Weather | The temperature and conditions now in a place you choose. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
 | Now playing | The song in Spotify or any other player, with its cover, progress and buttons to pause and skip |
 | Device battery | Battery of your Bluetooth headset, mouse or controller *(coming soon)* |
+| Rain soon | When the rain starts or stops in a place you choose *(coming soon)* |
+| Countdown | How many days are left until a date you choose *(coming soon)* |
+| Focus timer | Time to work and time for a break, in turn *(coming soon)* |
+| GitHub | Builds that failed and reviews that wait for you *(coming soon)* |
 
 Run the same widget more than once (a clock for each office), or group several widgets so they take turns in one spot.
 
@@ -91,7 +95,7 @@ When a new version brings a widget with the same `id` as one you loaded from a f
 Perchbar is in early development. The taskbar strip, the sandbox, the settings window and five widgets work today: Bitcoin price, World clock, Rotating prices, Weather and Now playing. Next up:
 
 1. A [catalog](https://github.com/bardesss/perchbar/issues/43) of widgets made by others, which you browse and install from the app. A button to share your own widget comes with it or later.
-2. The widget marked *coming soon* in the table above: Device battery.
+2. The widgets marked *coming soon* in the table above: Device battery, Rain soon, Countdown, Focus timer and GitHub.
 
 ## Install
 
