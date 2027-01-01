@@ -7,6 +7,8 @@ const MIN_ROTATE_SECS: u32 = 2;
 const MAX_TEXT_CHARS: usize = 120;
 const MAX_SPARK_POINTS: usize = 60;
 const MIN_SPARK_POINTS: usize = 2;
+/// Narrower there is no room for a line.
+const MIN_SPARK_WIDTH_DIP: u32 = 8;
 const MAX_FRAMES: usize = 16;
 const MAX_BLOCKS_PER_FRAME: usize = 8;
 const MAX_TOOLTIP_CHARS: usize = 500;
@@ -168,6 +170,17 @@ pub enum Block {
         values: Vec<f64>,
         #[serde(default)]
         color: Color,
+        #[serde(default)]
+        width: Option<u32>,
+        /// The values at the bottom and the top. Without them these are the
+        /// lowest and the highest of `values`.
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+        /// How many values fill the width. Fewer start further to the right.
+        #[serde(default)]
+        points: Option<usize>,
     },
     Stack {
         top: Box<Block>,
@@ -496,7 +509,14 @@ fn validate_block(block: &mut Block, in_stack: bool) -> Result<(), DisplayError>
             }
         }
         Block::Ring { value, .. } => *value = clamp_unit(*value, "ring")?,
-        Block::Spark { values, .. } => {
+        Block::Spark {
+            values,
+            width,
+            min,
+            max,
+            points,
+            ..
+        } => {
             if values.iter().any(|v| !v.is_finite()) {
                 return Err(DisplayError::Invalid("spark values must be numbers".into()));
             }
@@ -505,10 +525,23 @@ fn validate_block(block: &mut Block, in_stack: bool) -> Result<(), DisplayError>
                     "spark needs at least 2 points".into(),
                 ));
             }
-            if values.len() > MAX_SPARK_POINTS {
-                let excess = values.len() - MAX_SPARK_POINTS;
-                values.drain(..excess);
+            if [*min, *max].iter().flatten().any(|v| !v.is_finite())
+                || min.zip(*max).is_some_and(|(min, max)| min >= max)
+            {
+                return Err(DisplayError::Invalid(
+                    "spark min must be a number below max".into(),
+                ));
             }
+            if let Some(w) = width.as_mut() {
+                *w = (*w).clamp(MIN_SPARK_WIDTH_DIP, MAX_BAR_WIDTH_DIP);
+            }
+            if let Some(p) = points.as_mut() {
+                *p = (*p).clamp(MIN_SPARK_POINTS, MAX_SPARK_POINTS);
+            }
+            let excess = values
+                .len()
+                .saturating_sub(points.unwrap_or(MAX_SPARK_POINTS));
+            values.drain(..excess);
         }
         Block::Stack { top, bottom } => {
             if in_stack
@@ -622,6 +655,39 @@ mod tests {
         assert_eq!(with, parse(json!({"frames":[text_frame()]})).unwrap());
         // Any other unknown field is still an error.
         assert!(parse(json!({"frames":[text_frame()],"clik":"settings"})).is_err());
+    }
+
+    #[test]
+    fn spark_can_have_a_fixed_scale_and_width() {
+        let spark = |more: serde_json::Value| {
+            let mut b = json!({"type":"spark","values":[1, 2, 3]});
+            b.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            one_block(b).map(|o| o.frames[0].blocks[0].clone())
+        };
+        let Ok(Block::Spark {
+            values,
+            width,
+            min,
+            max,
+            points,
+            ..
+        }) = spark(json!({"min":0,"max":1,"width":500,"points":500}))
+        else {
+            panic!("not a spark");
+        };
+        assert_eq!(values, [1.0, 2.0, 3.0]);
+        assert_eq!((min, max), (Some(0.0), Some(1.0)));
+        assert_eq!((width, points), (Some(200), Some(60)));
+        // Only the last ones fit.
+        let last = spark(json!({"points":2,"width":1})).unwrap();
+        assert!(
+            matches!(&last, Block::Spark { values, width: Some(8), .. } if *values == [2.0, 3.0]),
+            "{last:?}"
+        );
+        assert!(spark(json!({"min":1,"max":1})).is_err());
+        assert!(spark(json!({"min":5})).is_ok());
     }
 
     #[test]

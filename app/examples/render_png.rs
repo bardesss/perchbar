@@ -148,6 +148,10 @@ fn sample(dir: &Arc<PathBuf>) -> StripModel {
                 Block::Spark {
                     values: vec![3.0, 5.0, 4.0, 8.0, 6.0, 9.0, 7.0, 10.0],
                     color: Color::Up,
+                    width: None,
+                    min: None,
+                    max: None,
+                    points: None,
                 },
             ]),
         ),

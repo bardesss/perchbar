@@ -5,7 +5,7 @@ const MEDIA = "This widget can see what is playing on this PC, and control it wh
 const SENDS = "It could send what you play to these websites.";
 const BATTERY = "This widget can see the names and battery levels of your connected Bluetooth devices.";
 const LOAD =
-  "This widget can see how busy this PC is: processor, memory and network speed. It cannot see which programs or websites.";
+  "This widget can see how busy this PC is: processor, memory, graphics, disk and network speed, and the temperature of the graphics. It cannot see which programs or websites.";
 const asks = (network: string[], media = false, battery = false, load = false) => ({ network, media, battery, load });
 
 test("empty permissions say so", () =>

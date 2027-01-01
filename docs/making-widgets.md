@@ -185,10 +185,12 @@ It is plain modern JavaScript, with `Date`, `Math` and `JSON`. There is no web p
 | `bar` | `value` from 0 to 1, `width` (whole number, 32 by default, at most 200), `color`, `perSecond`\* | A progress bar |
 | `ring` | `value` from 0 to 1, `color` | A round progress bar |
 | `image`\* | `src`: the `cover` of a player, `action`, `label`, `disabled` | The cover of what is playing |
-| `spark` | `values` (2 to 60 numbers), `color` | A small line chart, 32 pixels wide, drawn from the lowest to the highest value |
+| `spark` | `values` (2 to 60 numbers), `color`, `width`\*\*, `min`\*\*, `max`\*\*, `points`\*\* | A small line chart, 32 pixels wide, drawn from the lowest to the highest value |
 | `stack` | `top` and `bottom`, each one block | Two blocks above each other |
 
 \* Needs Perchbar 0.6.0 or newer, see [Moving bars and long text](#moving-bars-and-long-text), [Buttons](#buttons) and [What is playing](#what-is-playing).
+
+\*\* Needs Perchbar 0.7.0 or newer. `width` is a whole number from 8 to 200. `min` and `max` are the values at the bottom and the top, so a small change stays small. `points` is how many values fill the width, from 2 to 60: with fewer the line starts further to the right, and of more only the last ones are used.
 
 - **Colors:** `"default"`, `"muted"`, `"up"` (green), `"down"` (red), `"warn"`, `"accent"` (your Windows accent color, in a lighter or darker shade where the taskbar needs it) or a code such as `"#1a2b3c"`. The names adapt to the light and dark theme.
 - **Built-in icons:** `clock`, `globe`, `up`, `down`, `warning`, `battery`, `music`, `mail`, `sun`, `cloud`, `rain`, `moon`, `snow`, `storm`, `fog` and `bitcoin`. From Perchbar 0.6.0 also `play`, `pause`, `next` and `previous`, and from 0.7.0 `headset`, `mouse`, `keyboard` and `controller`. Any other name shows a dot.
@@ -455,7 +457,7 @@ The name of a device often holds the name of a person. Perchbar never writes it 
 
 ## The load of the PC
 
-A widget can show how busy the PC is: the processor, the memory and the network speed. This needs Perchbar 0.7.0 or newer. It starts with a permission in `widget.json`:
+A widget can show how busy the PC is: the processor, the memory, the graphics, the disk and the network speed, and the temperature of the graphics. This needs Perchbar 0.7.0 or newer. It starts with a permission in `widget.json`:
 
 ```json
 {
@@ -467,7 +469,7 @@ A widget can show how busy the PC is: the processor, the memory and the network 
 }
 ```
 
-When someone installs the widget, Perchbar says: "This widget can see how busy this PC is: processor, memory and network speed. It cannot see which programs or websites." If you add the permission later, the widget stops after **Reload** until they choose **Allow**.
+When someone installs the widget, Perchbar says: "This widget can see how busy this PC is: processor, memory, graphics, disk and network speed, and the temperature of the graphics. It cannot see which programs or websites." If you add the permission later, the widget stops after **Reload** until they choose **Allow**.
 
 `load.now()` gives the figures of the moment the run started. It stays the same during a run:
 
@@ -476,8 +478,16 @@ When someone installs the widget, Perchbar says: "This widget can see how busy t
 | `cpu` | How busy all processors together were since the reading before, from 0 to 1 |
 | `memory` | `{ used, total }`, in bytes |
 | `network` | `{ down, up }`, in bytes per second over the same time. It is the sum of all Wi-Fi and cable connections, so copying a file to another PC at home counts too. |
+| `disk` | The part of that time that the busiest disk worked, from 0 to 1 |
+| `past` | `{ cpu, memory, disk }`: for each a list of the last readings, from 0 to 1 and oldest first. The last one is that of now. |
 
-Each of them is `null` when Windows does not tell it. `network` is also `null` without a connection.
+Each of them is `null` when Windows does not tell it, and its list in `past` is then empty. `network` is also `null` without a connection.
+
+`load.graphics()` gives a promise of how busy the graphics are: `{ busy, past }`, or `null` when Windows does not tell. `busy` is the busiest part of the busiest graphics chip, from 0 to 1, as in Task Manager. Call it only when you show it, as it takes more work than all the rest. The first time it takes about a second.
+
+`load.graphicsTemperature()` gives a promise of the temperature of the graphics in degrees Celsius, of the warmest chip when there are more, or `null` when Windows does not tell. Not every graphics chip has one. Call this too only when you show it.
+
+A list in `past` goes back about a minute and has at most 30 readings, which is what a `refresh` of 2 gives. With a longer `refresh` it has fewer. It starts again after 15 seconds without a reading, so with a `refresh` of 15 or more it has only the reading of now. Perchbar keeps it in memory and not in a file. To draw it, give a [`spark`](#what-it-returns) a fixed scale with `min: 0`, `max: 1` and `points: 30`.
 
 With this permission `refresh` can go down to 2. If the widget also contacts websites it stays at 10 or more, because they would be asked as often. A widget with this permission does not run while its group shows another widget, while it is behind "+N", and while the taskbar is hidden or behind a full-screen app, the PC is locked or the screen is off. After that it runs again at once. Perchbar looks for a full-screen app every 5 seconds, so this can start and end that much later. A full-screen app on another screen does not stop the widget, and neither does [`hide`](#nothing-to-show) while the taskbar is there. Its first run always comes, and **Refresh now** and a click on a button always work.
 

@@ -164,9 +164,9 @@ pub const PC_LOAD: &[Shipped] = &[Shipped {
     media: false,
     battery: false,
     load: true,
-    json: "f9df609705c8519266c6162bd2e04c24be66af62c55496cecde8c88d4c3b64cb",
-    script: "689bd85606a86121a20feb88d063539147308f0b6facad45e7f7b56e7f71cbe4",
-    readme: "5ed9381515aeaecb8f577801c566e9afaabc6988a5a0c74037e494eae8ccb01c",
+    json: "ba53ce2ff34fb9d0dceff3bd4d03ebd87f831579fa44430a0aa86317ea9b0327",
+    script: "bf81ea106375e08bc4e5d2661b958c929bc1c918b54e7cc2657dac2d7bde8325",
+    readme: "d595ae61720e03a9934e126b6e5ea1846263f00a6eeb08bdd91ff15e19c430b0",
 }];
 
 #[cfg(test)]

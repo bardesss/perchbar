@@ -39,7 +39,7 @@ use crate::manifest::SettingKind;
 use crate::manifest::{Manifest, Permissions};
 use crate::media::Media;
 use crate::paths;
-use crate::sandbox::{self, HttpClient, Limits, MediaRun, RunContext, RunError};
+use crate::sandbox::{self, HttpClient, Limits, LoadRun, MediaRun, RunContext, RunError};
 use crate::secrets::{Redactor, SecretLoad, SecretStore};
 use crate::strip::model::{Member, Slot, SlotKind, SlotState, StripModel};
 
@@ -799,7 +799,10 @@ async fn instance_loop(
         // Before the run gets its place: this can take a second or more, and no
         // other widget has to wait for it.
         if ctx.permissions.load {
-            ctx.load = Some(shared.sources.load.read().await);
+            ctx.load = Some(LoadRun {
+                reading: shared.sources.load.read().await,
+                source: shared.sources.load.clone(),
+            });
         }
         let Ok(permit) = shared.semaphore.clone().acquire_owned().await else {
             return;
@@ -2971,14 +2974,16 @@ mod tests {
         let got: Arc<Mutex<Got>> = Arc::default();
         let sink = got.clone();
         let rig = load_rig(move |ctx| {
-            sink.lock().unwrap().push((ctx.instance_id, ctx.load));
+            sink.lock()
+                .unwrap()
+                .push((ctx.instance_id, ctx.load.map(|l| l.reading)));
             Box::pin(async { Ok(out("x")) })
         });
         let reading = Reading {
             cpu: Some(0.5),
             ..Default::default()
         };
-        *rig.load.reading.lock().unwrap() = reading;
+        *rig.load.reading.lock().unwrap() = reading.clone();
         rig.handle.set_hidden(&id(2), true);
         advance(3).await;
         let got = std::mem::take(&mut *got.lock().unwrap());

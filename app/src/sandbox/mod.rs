@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 
 use crate::battery::Device;
 use crate::display::Output;
-use crate::load::Reading;
+use crate::load::{Load, Reading};
 use crate::logbook::LogBook;
 use crate::manifest::{Manifest, Permissions};
 use crate::media::{Media, Session};
@@ -111,7 +111,15 @@ pub struct RunContext {
     pub battery: Option<Vec<Device>>,
     /// How busy the PC was when the run started. `None` without the approved
     /// permission.
-    pub load: Option<Reading>,
+    pub load: Option<LoadRun>,
+}
+
+/// What one run knows about how busy the PC is.
+#[derive(Clone)]
+pub struct LoadRun {
+    pub reading: Reading,
+    /// For the graphics, which are only read when the widget asks.
+    pub source: Arc<dyn Load>,
 }
 
 /// What one run knows about what is playing.
@@ -310,7 +318,7 @@ async fn execute(
     let action = ctx.action.clone();
     let media = ctx.media.clone();
     let battery = ctx.battery.clone();
-    let load = ctx.load;
+    let load = ctx.load.clone();
     let job_interrupted = interrupted.clone();
     let job_violation = violation.clone();
     let job_refused = refused.clone();
@@ -336,8 +344,8 @@ async fn execute(
                 if let Some(devices) = battery {
                     battery::install(&ctx, &devices)?;
                 }
-                if let Some(reading) = load {
-                    load::install(&ctx, reading)?;
+                if let Some(load) = load {
+                    load::install(&ctx, load)?;
                 }
                 let invoke: Function = ctx.eval(PRELUDE)?;
                 let (module, loaded) = Module::declare(ctx.clone(), "widget.js", source)?.eval()?;

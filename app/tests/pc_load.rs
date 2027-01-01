@@ -6,10 +6,12 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use perchbar::display::{Block, Color, Output};
-use perchbar::load::{Memory, Network, Reading};
+use perchbar::load::{
+    Graphics, Load, Memory, Network, Past, Read, ReadGraphics, ReadTemperature, Reading,
+};
 use perchbar::logbook::LogBook;
 use perchbar::manifest::Manifest;
-use perchbar::sandbox::{self, HttpClient, HttpFuture, HttpRequest, Limits, RunContext};
+use perchbar::sandbox::{self, HttpClient, HttpFuture, HttpRequest, Limits, LoadRun, RunContext};
 
 const SCRIPT: &str = include_str!("../../widgets/pc-load/widget.js");
 const MANIFEST: &str = include_str!("../../widgets/pc-load/widget.json");
@@ -19,6 +21,28 @@ impl HttpClient for NoHttp {
     fn send(&self, _req: HttpRequest) -> HttpFuture<'_> {
         panic!("the widget contacts no websites");
     }
+}
+
+/// Only asked for the graphics and their temperature: `None` when the widget
+/// must not ask.
+struct Card(Option<Option<Graphics>>, Option<Option<f64>>);
+impl Load for Card {
+    fn read(&self) -> Read {
+        unreachable!("the run has its reading already")
+    }
+    fn graphics(&self) -> ReadGraphics {
+        let card = self.0.clone().expect("the graphics are not shown");
+        Box::pin(async move { card })
+    }
+    fn graphics_temperature(&self) -> ReadTemperature {
+        let celsius = self.1.expect("the temperature is not shown");
+        Box::pin(async move { celsius })
+    }
+}
+
+fn past(json: &Value) -> Vec<f64> {
+    let values = json.as_array().into_iter().flatten();
+    values.map(|v| v.as_f64().unwrap()).collect()
 }
 
 /// The reading in the JSON that the widget gets.
@@ -33,12 +57,27 @@ fn reading(json: &Value) -> Reading {
             down: n["down"].as_f64().unwrap(),
             up: n["up"].as_f64().unwrap(),
         }),
+        disk: json["disk"].as_f64(),
+        past: Past {
+            cpu: past(&json["past"]["cpu"]),
+            memory: past(&json["past"]["memory"]),
+            disk: past(&json["past"]["disk"]),
+        },
     }
 }
 
 async fn run(load: Value, settings: Value) -> Output {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("widget.js"), SCRIPT).unwrap();
+    let warm = settings["temperature"] == true;
+    let warm = warm.then(|| load["temperature"].as_f64());
+    let card = settings["graphics"] == true;
+    let card = card.then(|| {
+        load["graphics"].as_f64().map(|busy| Graphics {
+            busy,
+            past: past(&load["past"]["graphics"]),
+        })
+    });
     let shipped: Value = serde_json::from_str(MANIFEST).unwrap();
     let fields = shipped["settings"].as_array().unwrap();
     let mut all: Map<String, Value> = fields
@@ -62,7 +101,10 @@ async fn run(load: Value, settings: Value) -> Output {
         action: None,
         media: None,
         battery: None,
-        load: Some(reading(&load)),
+        load: Some(LoadRun {
+            reading: reading(&load),
+            source: Arc::new(Card(card, warm)),
+        }),
     })
     .await
     .unwrap()
@@ -168,6 +210,129 @@ async fn each_figure_can_be_left_out() {
     assert_eq!(texts(&none), ["PC load"]);
     let tooltip = none.frames[0].tooltip.as_deref();
     assert_eq!(tooltip, Some("Turn on a figure in the settings"));
+}
+
+/// All that the widget can show, with the past of the last runs.
+fn everything() -> Value {
+    json!({
+        "cpu": 0.24,
+        "memory": { "used": 16.0 * GB, "total": 32.0 * GB },
+        "network": { "down": 0, "up": 0 },
+        "disk": 0.03,
+        "graphics": 0.44,
+        "past": {
+            "cpu": [0.1, 0.24],
+            "memory": [0.5],
+            "disk": [0.0, 0.95, 0.03],
+            "graphics": [0.4, 0.44],
+        },
+    })
+}
+
+#[tokio::test]
+async fn the_graphics_and_the_disk_are_extra() {
+    let on = json!({ "graphics": true, "disk": true });
+    let out = run(everything(), on.clone()).await;
+    let (texts, bars) = shown(&out);
+    let want = [
+        "CPU 24%",
+        "RAM 50%",
+        "GPU 44%",
+        "DISK 3%",
+        "↓ 0 Mbps",
+        "↑ 0 Mbps",
+    ];
+    assert_eq!(texts, want);
+    let bars: Vec<f64> = bars.into_iter().map(|b| b.0).collect();
+    assert_eq!(bars, [0.24, 0.5, 0.44, 0.03]);
+    assert_eq!(
+        out.frames[0].tooltip.as_deref(),
+        Some(
+            "Processor: 24%\nMemory: 16.0 of 32.0 GB\nGraphics: 44%\nDisk: 3%\n\
+             Network: ↓ 0 Mbps, ↑ 0 Mbps"
+        )
+    );
+    // No graphics, and no disk that tells.
+    let out = run(usual(), on).await;
+    assert_eq!(shown(&out).0[2..4], ["GPU –", "DISK –"]);
+    let tooltip = out.frames[0].tooltip.as_deref().unwrap();
+    assert!(tooltip.contains("\nGraphics: unknown\nDisk: unknown\n"));
+}
+
+#[tokio::test]
+async fn the_temperature_of_the_graphics_is_extra() {
+    let only =
+        json!({ "processor": false, "memory": false, "network": false, "temperature": true });
+    let show = async |celsius: Value, degrees: &str| {
+        let mut settings = only.clone();
+        settings["degrees"] = json!(degrees);
+        let out = run(json!({ "temperature": celsius }), settings).await;
+        let tooltip = out.frames[0].tooltip.clone().unwrap();
+        (shown(&out).0.join(" "), tooltip)
+    };
+    let want = |text: &str, tooltip: &str| {
+        (
+            format!("GPU {text}"),
+            format!("Graphics temperature: {tooltip}"),
+        )
+    };
+    assert_eq!(show(json!(53.6), "°C").await, want("54 °C", "54 °C"));
+    assert_eq!(show(json!(53.6), "°F").await, want("128 °F", "128 °F"));
+    assert_eq!(show(Value::Null, "°C").await, want("–", "unknown"));
+}
+
+#[tokio::test]
+async fn it_can_show_the_last_minute_as_lines() {
+    let settings = json!({ "graphics": true, "disk": true, "style": "Lines", "network": false });
+    let out = run(everything(), settings.clone()).await;
+    let lines = |out: &Output| -> Vec<(Vec<f64>, Color)> {
+        let blocks = out.frames[0].blocks.iter();
+        let bottoms = blocks.map(|b| match b {
+            Block::Stack { bottom, .. } => &**bottom,
+            other => panic!("{other:?}"),
+        });
+        let line = |b: &Block| match b {
+            Block::Spark {
+                values,
+                color,
+                width,
+                min: Some(0.0),
+                max: Some(1.0),
+                points: Some(30),
+            } => {
+                assert!(width.is_some(), "the size of a bar");
+                (values.clone(), *color)
+            }
+            other => panic!("not on a scale of its own: {other:?}"),
+        };
+        bottoms.map(line).collect()
+    };
+    let calm = |v: &[f64]| (v.to_vec(), Color::Accent);
+    let want = [
+        calm(&[0.1, 0.24]),
+        // One reading is no line yet.
+        calm(&[0.5, 0.5]),
+        calm(&[0.4, 0.44]),
+        // The color is about now.
+        calm(&[0.0, 0.95, 0.03]),
+    ];
+    assert_eq!(lines(&out), want);
+    // What is not known is an empty line, so the widget keeps its size.
+    let nothing = json!({ "cpu": null, "memory": null, "network": null });
+    let out = run(nothing, settings).await;
+    assert_eq!(lines(&out), vec![calm(&[0.0, 0.0]); 4]);
+}
+
+#[tokio::test]
+async fn the_percentage_to_warn_at_is_yours() {
+    let colors = async |warn: Value| {
+        let out = run(everything(), json!({ "graphics": true, "warn": warn })).await;
+        let bars = shown(&out).1.into_iter();
+        bars.map(|b| b.1 == Color::Warn).collect::<Vec<_>>()
+    };
+    assert_eq!(colors(json!(44)).await, [false, true, true]);
+    assert_eq!(colors(json!(24)).await, [true, true, true]);
+    assert_eq!(colors(json!(101)).await, [false, false, false]);
 }
 
 #[tokio::test]

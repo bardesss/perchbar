@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
   "id": "pc-load",
   "name": "PC Load",
-  "description": "How busy this PC is: processor, memory and network speed.",
+  "description": "How busy this PC is: processor, memory, graphics, disk and network speed.",
   "author": "Perchbar",
   "version": "1.0.0",
   "formatVersion": 1,
@@ -21,6 +21,24 @@
       "default": true
     },
     {
+      "key": "graphics",
+      "label": "Show graphics",
+      "kind": "toggle",
+      "default": false
+    },
+    {
+      "key": "temperature",
+      "label": "Show graphics temperature",
+      "kind": "toggle",
+      "default": false
+    },
+    {
+      "key": "disk",
+      "label": "Show disk",
+      "kind": "toggle",
+      "default": false
+    },
+    {
       "key": "network",
       "label": "Show network speed",
       "kind": "toggle",
@@ -32,6 +50,26 @@
       "kind": "select",
       "options": ["Mbps", "MB/s"],
       "default": "Mbps"
+    },
+    {
+      "key": "degrees",
+      "label": "Temperature in",
+      "kind": "select",
+      "options": ["°C", "°F"],
+      "default": "°C"
+    },
+    {
+      "key": "style",
+      "label": "Show as (lines are the last minute)",
+      "kind": "select",
+      "options": ["Bars", "Lines"],
+      "default": "Bars"
+    },
+    {
+      "key": "warn",
+      "label": "Warn at this percentage",
+      "kind": "number",
+      "default": 90
     }
   ],
   "permissions": {

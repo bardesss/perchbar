@@ -18,6 +18,8 @@
   const hostBatteryDevices = g.__host_battery_devices;
   // Only there when the widget may see how busy the PC is.
   const hostLoadNow = g.__host_load_now;
+  const hostLoadGraphics = g.__host_load_graphics;
+  const hostLoadTemperature = g.__host_load_temperature;
   for (const name of [
     "__host_fetch",
     "__host_storage_get",
@@ -28,6 +30,8 @@
     "__host_media_send",
     "__host_battery_devices",
     "__host_load_now",
+    "__host_load_graphics",
+    "__host_load_temperature",
   ]) {
     delete g[name];
   }
@@ -125,7 +129,13 @@
   const battery =
     hostBatteryDevices && Object.freeze({ devices: () => JSON.parse(hostBatteryDevices()) });
 
-  const load = hostLoadNow && Object.freeze({ now: () => JSON.parse(hostLoadNow()) });
+  const load =
+    hostLoadNow &&
+    Object.freeze({
+      now: () => JSON.parse(hostLoadNow()),
+      graphics: async () => JSON.parse(await hostLoadGraphics()),
+      graphicsTemperature: async () => JSON.parse(await hostLoadTemperature()),
+    });
 
   return async (update, settingsJson, action) => {
     if (typeof update !== "function") {

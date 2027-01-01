@@ -404,7 +404,7 @@ pub(crate) fn content_width(b: &Block, m: &dyn Measure) -> f32 {
         Block::Bar { width, .. } => width.map_or(DEFAULT_BAR_WIDTH_DIP, |w| w as f32),
         Block::Image { .. } => IMAGE_DIP,
         Block::Ring { .. } => RING_DIP,
-        Block::Spark { .. } => SPARK_WIDTH_DIP,
+        Block::Spark { width, .. } => width.map_or(SPARK_WIDTH_DIP, |w| w as f32),
         Block::Stack { top, bottom } => content_width(top, m).max(content_width(bottom, m)),
     }
 }
@@ -478,7 +478,9 @@ pub fn lines(frame: &Frame, column: f32, m: &dyn Measure) -> Vec<Line> {
             match &mut block {
                 Block::Text { width: Some(w), .. } if wide => *w = max as u32,
                 Block::Text { size, .. } if wide => *size = TextSize::Small,
-                Block::Bar { width, .. } if wide => *width = Some(max as u32),
+                Block::Bar { width, .. } | Block::Spark { width, .. } if wide => {
+                    *width = Some(max as u32)
+                }
                 _ => {}
             }
             let height = match block {
@@ -1189,6 +1191,23 @@ mod tests {
         let m = model(vec![single("a", frames(vec![f]), None)]);
         // The lines, 3 gaps of 2 and padding 8.
         assert_eq!(run_column(&m, 500.0).items[0].width_dip, 66.0);
+    }
+
+    #[test]
+    fn a_line_has_its_own_width_and_fits_a_column() {
+        let spark = |width| Block::Spark {
+            values: vec![0.0, 1.0],
+            color: Color::Default,
+            width,
+            min: None,
+            max: None,
+            points: None,
+        };
+        assert_eq!(content_width(&spark(None), &Fake), SPARK_WIDTH_DIP);
+        assert_eq!(content_width(&spark(Some(54)), &Fake), 54.0);
+        let l = lines(&frame(vec![spark(Some(54))]), 48.0, &Fake);
+        assert_eq!((l[0].width, l[0].height), (44.0, SPARK_HEIGHT_DIP));
+        assert_eq!(content_width(&l[0].block, &Fake), 44.0);
     }
 
     #[test]
