@@ -5,12 +5,14 @@
   import { tick, untrack } from "svelte";
   import {
     approvePermissions,
+    getBatteryDevices,
     refreshNow,
     reloadWidget,
     removeInstance,
     removeWidget,
     setMaxWidth,
     updateSettings,
+    type BatteryDevices,
     type CommandError,
     type InstanceView,
     type MissingLocalView,
@@ -82,6 +84,26 @@
   let page: HTMLElement | undefined = $state();
   let busy = $state(false);
   let reviewError: string | null = $state(null);
+
+  // Read again on every state change, which a device that comes or goes is too.
+  const suggests = $derived(!widget?.blocked && fields.some((f) => f.suggest === "battery-devices"));
+  let connected: BatteryDevices | null = $state(null);
+  let asked = 0;
+
+  $effect(() => {
+    void changes;
+    void instance.hidden;
+    const mine = ++asked;
+    if (!suggests) {
+      connected = null;
+      return;
+    }
+    // Without an answer the list still takes typed names.
+    getBatteryDevices(own).then(
+      (d) => mine === asked && (connected = d),
+      () => mine === asked && (connected = null),
+    );
+  });
 
   function settingSlot(key: string): Slot {
     return {
@@ -317,6 +339,7 @@
             value={shown(f.key, f.value) as string[]}
             error={errors[f.key] ?? null}
             saved={saved[f.key] ?? false}
+            connected={field.suggest === "battery-devices" ? connected : null}
             oninput={(v) => edit(field, v)}
             oncommit={() => commit(field)}
           />

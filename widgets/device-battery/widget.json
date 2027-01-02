@@ -4,15 +4,16 @@
   "name": "Device Battery",
   "description": "The battery of your connected Bluetooth headset, mouse, keyboard or controller.",
   "author": "Perchbar",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "formatVersion": 1,
   "refresh": 60,
   "settings": [
     {
       "key": "devices",
-      "label": "Devices, by part of the name (empty: all)",
+      "label": "Devices, by name or part of it (empty: all)",
       "kind": "list",
-      "default": []
+      "default": [],
+      "suggest": "battery-devices"
     },
     {
       "key": "show",

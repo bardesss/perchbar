@@ -23,6 +23,19 @@ pub enum Kind {
     Other,
 }
 
+impl Kind {
+    /// As widgets and the settings window get it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Headset => "headset",
+            Kind::Mouse => "mouse",
+            Kind::Keyboard => "keyboard",
+            Kind::Controller => "controller",
+            Kind::Other => "other",
+        }
+    }
+}
+
 /// A connected device. No `Debug`: it must not end up in a log.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Device {

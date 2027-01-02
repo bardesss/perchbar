@@ -134,6 +134,7 @@ Each setting is one field in the settings window:
 - `default`: the value until someone changes it. Use the type from the table.
 - `options`: the choices, for `select` only. People see them exactly as you write them.
 - `required`: with `true`, the settings window does not accept an empty value.
+- `suggest`: for a `list` only, what people can add with one click. See [Let people pick a device](#let-people-pick-a-device).
 
 | Kind | In the settings window | In your code |
 |---|---|---|
@@ -450,6 +451,23 @@ export default async function update({ battery }) {
   };
 }
 ```
+
+### Let people pick a device
+
+A `list` setting can show the connected devices below its rows, so people do not have to type a name:
+
+```json
+{ "key": "devices", "label": "Devices", "kind": "list", "default": [], "suggest": "battery-devices" }
+```
+
+This needs a version of Perchbar newer than 0.7.0. Version 0.7.0 and older refuse a `widget.json` with `suggest`, so leave it out if your widget has to work there.
+
+- `"battery-devices"` is the only value. It needs the `battery` permission, and any other `kind` than `list` is an error.
+- A click adds the full name of the device and saves. People can still type a name, which they need for a device that is off.
+- A device is left out when an entry of the list is in its name, in capitals or not. So compare the same way in your widget: `name.toLowerCase().includes(entry.toLowerCase())`.
+- The devices only show while a widget with the `battery` permission is on the taskbar. Without one, the settings window says so.
+
+Your code gets the list as always: an array of text.
 
 The widget **Device Battery** that comes with Perchbar is a complete example, with settings: [`widgets/device-battery`](../widgets/device-battery).
 

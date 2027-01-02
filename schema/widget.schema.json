@@ -48,6 +48,24 @@
       }
     }
   },
+  "if": {
+    "properties": {
+      "settings": {
+        "contains": {
+          "type": "object",
+          "properties": { "suggest": { "const": "battery-devices" } },
+          "required": ["suggest"]
+        }
+      }
+    },
+    "required": ["settings"]
+  },
+  "then": {
+    "required": ["permissions"],
+    "properties": {
+      "permissions": { "required": ["battery"], "properties": { "battery": { "const": true } } }
+    }
+  },
   "$defs": {
     "hostname": {
       "type": "string",
@@ -66,7 +84,11 @@
         },
         "default": {},
         "options": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "required": { "type": "boolean", "default": false }
+        "required": { "type": "boolean", "default": false },
+        "suggest": {
+          "enum": ["battery-devices"],
+          "description": "For a list: what the settings window offers to add with one click. battery-devices needs the battery permission. Needs a version of Perchbar newer than 0.7.0."
+        }
       },
       "allOf": [
         {
@@ -76,6 +98,10 @@
         {
           "if": { "properties": { "kind": { "const": "secret" } }, "required": ["kind"] },
           "then": { "not": { "required": ["default"] } }
+        },
+        {
+          "if": { "required": ["suggest"] },
+          "then": { "properties": { "kind": { "const": "list" } } }
         }
       ]
     }

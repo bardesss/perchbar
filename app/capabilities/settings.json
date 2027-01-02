@@ -22,6 +22,7 @@
     "allow-ungroup",
     "allow-refresh-now",
     "allow-get-logs",
+    "allow-get-battery-devices",
     "allow-set-autostart",
     "allow-set-side",
     "allow-set-edge-offset",

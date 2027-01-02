@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { FolderReport, InstanceView, StateView, UpdateView, WidgetView } from "./api";
+import type { BatteryDevices, FolderReport, InstanceView, StateView, UpdateView, WidgetView } from "./api";
 import App from "./App.svelte";
 
 const FOCUS = "perchbar://focus";
@@ -369,13 +369,18 @@ const REVIEW = "Waiting for permission review";
  * A fake backend with real answers for what the lists do. `fail` makes the
  * named command refuse; `calls` has every command but the reads.
  */
-async function backend(start: StateView) {
+async function backend(start: StateView, seen?: { now: BatteryDevices | null; asked: number }) {
   const saved = { view: start, fail: null as string | null, calls: [] as [string, Args][], picked: null as string | null, report: REPORT, gate: null as Promise<void> | null, slow: "", finish: () => {} };
   let ready = false;
   mockIPC(
     async (cmd, payload) => {
       if (cmd === "get_state") return structuredClone(saved.view);
       if (cmd === "get_logs") return [];
+      if (cmd === "get_battery_devices" && seen) {
+        seen.asked++;
+        if (!seen.now) throw { message: "Not now" };
+        return structuredClone(seen.now);
+      }
       if (cmd === "plugin:dialog|open") {
         saved.calls.push([cmd, {}]);
         if (cmd === saved.fail) throw new Error("no picker");
@@ -408,6 +413,10 @@ async function backend(start: StateView) {
       if (cmd === "remove_instance") {
         view.instances = view.instances.filter((i) => i.id !== args.id);
         view.order = view.order.filter((o) => o !== args.id);
+      }
+      if (cmd === "update_settings") {
+        const inst = view.instances.find((i) => i.id === args.id)!;
+        inst.settings = args.settings as InstanceView["settings"];
       }
       if (cmd === "remove_widget") {
         view.missingLocal = view.missingLocal.filter((m) => m.id !== args.id);
@@ -1005,4 +1014,111 @@ test("required settings say so, and a list says what is wrong with it", async ()
   await user.type(entry, "x".repeat(201));
   const id = entry.getAttribute("aria-describedby");
   expect(document.getElementById(id!)?.textContent).toBe("Each entry is at most 200 characters");
+});
+
+/** A page with a list that suggests devices. `seen.now` is what the backend tells. */
+async function suggesting(now: BatteryDevices | null, entries: string[] = [], part: Partial<WidgetView> = {}) {
+  const start = withWidgets(["a"]);
+  const field = { key: "devices", label: "Devices", kind: "list" as const, default: [], options: [], required: false };
+  Object.assign(start.widgets[0], { settings: [{ ...field, suggest: "battery-devices" }] }, part);
+  start.instances[0].settings = { devices: entries };
+  const seen = { now, asked: 0 };
+  const { saved, user } = await backend(start, seen);
+  const saves = () => saved.calls.filter(([cmd]) => cmd === "update_settings").map(([, args]) => args.settings);
+  return { seen, saved, user, saves };
+}
+
+const BUDS = { name: "Ann's Buds", kind: "headset" as const, level: 80 };
+const MOUSE = { name: "Mouse", kind: "mouse" as const, level: 15 };
+const PAD = { name: "Pad", kind: "controller" as const, level: 50 };
+const connected = (...devices: BatteryDevices["devices"]): BatteryDevices => ({ reading: true, devices });
+const suggestions = () =>
+  within(screen.getByRole("group", { name: "Connected now" }))
+    .queryAllByRole("button")
+    .map((b) => b.textContent?.replace(/\s+/g, " ").trim());
+const addDevice = (name: string) => screen.findByRole<HTMLButtonElement>("button", { name });
+
+test("a click on a connected device adds its whole name and saves", async () => {
+  const { user, saves } = await suggesting(connected(BUDS, MOUSE, PAD), ["old"]);
+  await addDevice("Add Ann's Buds 80%");
+  expect(suggestions()).toEqual(["Add Ann's Buds 80%", "Add Mouse 15%", "Add Pad 50%"]);
+  await user.click(await addDevice("Add Mouse 15%"));
+  await waitFor(() => expect(saves()).toEqual([{ devices: ["old", "Mouse"] }]));
+  expect(screen.getByLabelText<HTMLInputElement>("Devices, entry 2").value).toBe("Mouse");
+  expect(suggestions()).toEqual(["Add Ann's Buds 80%", "Add Pad 50%"]);
+});
+
+test("the focus goes to the next device, and to Add after the last one", async () => {
+  const { user } = await suggesting(connected(BUDS, MOUSE, PAD));
+  await user.click(await addDevice("Add Mouse 15%"));
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("button", { name: "Add Pad 50%" })));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("button", { name: "Add Ann's Buds 80%" })));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(focused()).toBe(screen.getByRole("button", { name: "Add" })));
+  screen.getByText("Every connected device is in the list.");
+});
+
+test("a picked device takes the place of an empty row, and keeps what is typed", async () => {
+  const { user, saves } = await suggesting(connected(MOUSE));
+  await user.click(await addDevice("Add"));
+  await user.type(screen.getByLabelText("Devices, entry 1"), "keys");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.click(await addDevice("Add Mouse 15%"));
+  await waitFor(() => expect(saves()).toEqual([{ devices: ["keys", "Mouse"] }]));
+  expect(screen.queryByLabelText("Devices, entry 3")).toBeNull();
+});
+
+test("a full list takes no more devices", async () => {
+  const { user, saves } = await suggesting(
+    connected(BUDS, MOUSE),
+    Array.from({ length: 49 }, (_, i) => `row ${i}`),
+  );
+  await user.click(await addDevice("Add Mouse 15%"));
+  await waitFor(() => expect(saves().length).toBe(1));
+  expect((await addDevice("Add Ann's Buds 80%")).disabled).toBe(true);
+  await waitFor(() => expect(focused()).toBe(screen.getByLabelText("Devices, entry 50")));
+});
+
+test("the devices follow what connects while the page is open", async () => {
+  const { seen } = await suggesting(connected());
+  await screen.findByText("No connected device tells Windows its battery level.");
+  seen.now = connected(MOUSE);
+  await emit("perchbar://state-changed");
+  await addDevice("Add Mouse 15%");
+  seen.now = connected({ ...MOUSE, level: 14 });
+  await emit("perchbar://state-changed");
+  await addDevice("Add Mouse 14%");
+  seen.now = { reading: false, devices: [] };
+  await emit("perchbar://state-changed");
+  await screen.findByText("Put this widget on your taskbar to see your devices.");
+  expect(suggestions()).toEqual([]);
+});
+
+test("a name is shown as text", async () => {
+  await suggesting(connected({ ...PAD, name: "<img src=x>" }));
+  await addDevice("Add <img src=x> 50%");
+  expect(document.querySelector("img")).toBeNull();
+});
+
+test("without an answer about the devices the list still works", async () => {
+  const { seen, user, saves } = await suggesting(null);
+  await waitFor(() => expect(seen.asked).toBe(1));
+  expect(screen.queryByRole("group", { name: "Connected now" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.keyboard("keys{Enter}");
+  await waitFor(() => expect(saves()).toEqual([{ devices: ["keys"] }]));
+});
+
+test("devices are not asked for a list without suggest or a widget that waits for approval", async () => {
+  const plain = { key: "coins", label: "Coins", kind: "list" as const, default: [], options: [], required: false };
+  for (const part of [{ settings: [plain] }, { blocked: REVIEW }]) {
+    const { seen } = await suggesting(connected(MOUSE), [], part);
+    await emit("perchbar://state-changed");
+    await new Promise((done) => setTimeout(done));
+    expect(seen.asked).toBe(0);
+    expect(screen.queryByText("Connected now")).toBeNull();
+    cleanup();
+    clearMocks();
+  }
 });

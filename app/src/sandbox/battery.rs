@@ -4,26 +4,16 @@
 use rquickjs::{Ctx, Function};
 use serde_json::json;
 
-use crate::battery::{Device, Kind};
+use crate::battery::Device;
 
 /// Installs the hidden `__host_battery_devices() -> json`.
 pub fn install(ctx: &Ctx<'_>, devices: &[Device]) -> rquickjs::Result<()> {
     let list = devices
         .iter()
-        .map(|d| json!({ "name": d.name, "kind": kind(d.kind), "level": d.level }));
+        .map(|d| json!({ "name": d.name, "kind": d.kind.name(), "level": d.level }));
     let list = list.collect::<serde_json::Value>().to_string();
     let devices = Function::new(ctx.clone(), move || list.clone())?;
     ctx.globals().set("__host_battery_devices", devices)
-}
-
-fn kind(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Headset => "headset",
-        Kind::Mouse => "mouse",
-        Kind::Keyboard => "keyboard",
-        Kind::Controller => "controller",
-        Kind::Other => "other",
-    }
 }
 
 #[cfg(test)]

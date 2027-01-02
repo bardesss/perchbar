@@ -147,16 +147,28 @@ pub const NOW_PLAYING: &[Shipped] = &[
     },
 ];
 
-pub const DEVICE_BATTERY: &[Shipped] = &[Shipped {
-    since: "0.7.0",
-    network: &[],
-    media: false,
-    battery: true,
-    load: false,
-    json: "a582e39e890ae956af3c7d7df8ba3c251cf1a6c701a917d7c33db754de5ff3fb",
-    script: "e1299c8e3895f8ae5e0d4be8094dd679a282b4481444ea0c2dc583f6ef721d98",
-    readme: "e89325ff3b4277fcdd1afe5ac588524e12fb4632404175ab096c7616ae2a3d3f",
-}];
+pub const DEVICE_BATTERY: &[Shipped] = &[
+    Shipped {
+        since: "0.7.0",
+        network: &[],
+        media: false,
+        battery: true,
+        load: false,
+        json: "a582e39e890ae956af3c7d7df8ba3c251cf1a6c701a917d7c33db754de5ff3fb",
+        script: "e1299c8e3895f8ae5e0d4be8094dd679a282b4481444ea0c2dc583f6ef721d98",
+        readme: "e89325ff3b4277fcdd1afe5ac588524e12fb4632404175ab096c7616ae2a3d3f",
+    },
+    Shipped {
+        since: "0.8.0",
+        network: &[],
+        media: false,
+        battery: true,
+        load: false,
+        json: "db0cc2337f16a45b612076ee4021837cc9b97594d18be3de60a28d4ef33d3972",
+        script: "e1299c8e3895f8ae5e0d4be8094dd679a282b4481444ea0c2dc583f6ef721d98",
+        readme: "1f7a80108f117788c01ba58aaf3622a4524fb63f324d338330896641002c13bc",
+    },
+];
 
 pub const PC_LOAD: &[Shipped] = &[Shipped {
     since: "0.7.0",
