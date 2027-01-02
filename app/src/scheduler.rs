@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinHandle;
 
-use crate::battery::Battery;
+use crate::battery::{Battery, Device};
 use crate::display::Output;
 use crate::instances::{self, Instances};
 use crate::load::Load;
@@ -1037,6 +1037,14 @@ impl SchedulerHandle {
         for running in inner.tasks.values().filter(|r| r.battery) {
             running.changed.notify_one();
         }
+    }
+
+    /// The connected devices, or None while no running widget has them read.
+    /// Never starts that.
+    pub fn battery_devices(&self) -> Option<Vec<Device>> {
+        let listening = self.shared.listening.lock();
+        let on = listening.unwrap_or_else(|p| p.into_inner()).battery;
+        on.then(|| self.shared.sources.battery.devices())
     }
 
     /// What of the strip someone can see changed. A widget that sees the load
@@ -2874,6 +2882,21 @@ mod tests {
         rig.handle.upsert_widget("w", entry("wdir"));
         assert_eq!(listened(), [] as [bool; 0], "it may not see them any more");
         assert_eq!(*rig.media.listened.lock().unwrap(), [true, false]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_devices_are_known_only_while_a_widget_listens() {
+        let rig = battery_rig(|_| Box::pin(async { Ok(out("x")) }));
+        let levels = || {
+            let devices = rig.handle.battery_devices();
+            devices.map(|all| all.iter().map(|d| d.level).collect::<Vec<_>>())
+        };
+        assert_eq!(levels(), Some(vec![]), "nothing is connected");
+        *rig.battery.list.lock().unwrap() = vec![device("M", Kind::Mouse, 60)];
+        assert_eq!(levels(), Some(vec![60]));
+        rig.handle.set_hidden(&id(1), true);
+        assert_eq!(levels(), None, "nobody reads them");
+        assert_eq!(*rig.battery.listened.lock().unwrap(), [true, false]);
     }
 
     #[tokio::test(start_paused = true)]

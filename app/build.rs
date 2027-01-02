@@ -18,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "ungroup",
     "refresh_now",
     "get_logs",
+    "get_battery_devices",
     "set_autostart",
     "set_side",
     "set_edge_offset",

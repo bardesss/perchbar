@@ -233,10 +233,14 @@ fn main() {
             sched.media_changed();
         }
     });
+    let battery_bridge = bridge.clone();
     let battery = perchbar::battery::start(move || {
         if let Some(sched) = battery_runs.get() {
             sched.battery_changed();
         }
+        // The settings page lists the devices. One that is not on the taskbar
+        // changes nothing in the strip, so that would not tell the page.
+        battery_bridge.notify();
     });
     let sources = Sources {
         media,

@@ -2,6 +2,13 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Pick a device in the settings of **Device Battery**: your connected devices are under the list, and a click adds one. You can still type a name, for example of a device that is off.
+- For people who make widgets: a list in the settings can suggest the connected Bluetooth devices. See [Let people pick a device](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#let-people-pick-a-device).
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::approvals::{self, Approvals, LocalFolders};
+use crate::battery::Device;
 use crate::display::{Block, Output};
 use crate::instances::{Group, Instance, Instances};
 use crate::logbook::{LogBook, LogLevel};
@@ -281,6 +282,36 @@ pub struct LogLineView {
     /// `info`, `warn` or `error`.
     pub level: String,
     pub text: String,
+}
+
+/// A connected device for the page. No `Debug`, as [`Device`]: the name is
+/// private.
+#[derive(Serialize)]
+pub struct BatteryDeviceView {
+    pub name: String,
+    /// As a widget gets it, such as `headset`.
+    pub kind: &'static str,
+    /// 0 to 100.
+    pub level: u8,
+}
+
+impl From<Device> for BatteryDeviceView {
+    fn from(d: Device) -> BatteryDeviceView {
+        BatteryDeviceView {
+            name: d.name,
+            kind: d.kind.name(),
+            level: d.level,
+        }
+    }
+}
+
+/// The devices a list can suggest. No `Debug`, as above.
+#[derive(Serialize)]
+pub struct BatteryDevicesView {
+    /// False while no widget on the taskbar has them read. Then `devices` is
+    /// empty, whatever is connected.
+    pub reading: bool,
+    pub devices: Vec<BatteryDeviceView>,
 }
 
 impl StatusView {
@@ -897,6 +928,27 @@ impl AppState {
                 text: l.text,
             })
             .collect())
+    }
+
+    /// The connected devices, for a widget that may see them. Only looks at
+    /// what is read already.
+    pub fn get_battery_devices(&self, id: &str) -> CommandResult<BatteryDevicesView> {
+        let widget = find_instance(&self.sched.snapshot(), id)?.widget.clone();
+        let entry = self.sched.widgets().remove(&widget);
+        if !entry.ok_or_else(unknown_widget)?.approved.battery {
+            return Err(CommandError::new(
+                "This widget may not see your Bluetooth devices",
+            ));
+        }
+        let devices = self.sched.battery_devices();
+        Ok(BatteryDevicesView {
+            reading: devices.is_some(),
+            devices: devices
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        })
     }
 
     /// Turns Start with Windows on or off, then records the choice.
@@ -1575,6 +1627,14 @@ pub mod ipc {
     }
 
     #[tauri::command(async)]
+    pub fn get_battery_devices(
+        state: State<'_, AppState>,
+        id: String,
+    ) -> CommandResult<BatteryDevicesView> {
+        state.get_battery_devices(&id)
+    }
+
+    #[tauri::command(async)]
     pub fn set_autostart(state: State<'_, AppState>, on: bool) -> CommandResult<()> {
         state.set_autostart(on)
     }
@@ -1680,9 +1740,11 @@ pub mod ipc {
 mod tests {
     use super::*;
     use crate::approvals::{load_local, Approvals, LocalFolders, REVIEW_REASON};
+    use crate::battery::fake::{device, FakeBattery};
+    use crate::battery::Kind;
     use crate::display::{Color, Frame, TextSize};
     use crate::sandbox::{HttpClient, HttpFuture, HttpRequest, RunError};
-    use crate::scheduler::{Runner, Scheduler};
+    use crate::scheduler::{Runner, Scheduler, Sources};
     use crate::strip::placement::Place;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1809,12 +1871,22 @@ mod tests {
             data: Instances,
             runner: impl FnOnce(PathBuf) -> Runner,
         ) -> Rig {
+            Rig::start_sources(dir, widgets, data, Sources::none(), runner)
+        }
+
+        fn start_sources(
+            dir: tempfile::TempDir,
+            widgets: HashMap<String, WidgetEntry>,
+            data: Instances,
+            sources: Sources,
+            runner: impl FnOnce(PathBuf) -> Runner,
+        ) -> Rig {
             let secrets = SecretStore::new(dir.path().join("secrets"));
             let sched = Scheduler::start_with_runner(
                 widgets,
                 data,
                 Arc::new(NoHttp),
-                crate::scheduler::Sources::none(),
+                sources,
                 secrets.clone(),
                 runner(dir.path().to_path_buf()),
                 dir.path().join("instances.json"),
@@ -1998,6 +2070,7 @@ mod tests {
         assert!(rig.state.set_max_width(ghost, None).is_err());
         assert!(rig.state.refresh_now(ghost).is_err());
         assert!(rig.state.get_logs(ghost).is_err());
+        assert!(rig.state.get_battery_devices(ghost).is_err());
         assert!(rig.state.set_order(&[ghost.to_string()]).is_err());
         assert!(rig.state.create_group(&[ghost.to_string()], 8).is_err());
         assert!(rig.state.ungroup("grp-0badf00d").is_err());
@@ -2488,6 +2561,85 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].level, "warn");
         assert_eq!(lines[0].text, "careful");
+    }
+
+    /// "w" may not see devices, "b" may, and "asks" waits for a review.
+    fn battery_rig(battery: Arc<FakeBattery>) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |id: &str, battery: bool| {
+            let m: Manifest = serde_json::from_value(json!({
+                "id": id, "name": id, "formatVersion": 1, "permissions": {"battery": battery}
+            }))
+            .unwrap();
+            WidgetEntry::bundled(Arc::new(m), dir.path().join("widgets").join(id))
+        };
+        let asks = WidgetEntry {
+            approved: Permissions::default(),
+            blocked: Some(REVIEW_REASON.into()),
+            ..entry("asks", true)
+        };
+        let widgets = HashMap::from([
+            ("w".to_string(), entry("w", false)),
+            ("b".to_string(), entry("b", true)),
+            ("asks".to_string(), asks),
+        ]);
+        let sources = Sources {
+            battery,
+            ..Sources::none()
+        };
+        Rig::start_sources(dir, widgets, Instances::default(), sources, |_| {
+            Arc::new(|_| Box::pin(async { Ok::<_, RunError>(out("x")) }))
+        })
+    }
+
+    #[tokio::test]
+    async fn devices_are_listed_while_they_are_read() {
+        let battery: Arc<FakeBattery> = Arc::default();
+        let rig = battery_rig(battery.clone());
+        let id = rig.state.add_instance("b").unwrap();
+        let seen = || {
+            let view = rig.state.get_battery_devices(&id).ok().unwrap();
+            serde_json::to_value(&view).unwrap()
+        };
+        assert_eq!(seen(), json!({"reading": true, "devices": []}));
+        *battery.list.lock().unwrap() = vec![
+            device("Ann's buds", Kind::Headset, 80),
+            device("Pad", Kind::Controller, 5),
+        ];
+        assert_eq!(
+            seen(),
+            json!({"reading": true, "devices": [
+                {"name": "Ann's buds", "kind": "headset", "level": 80},
+                {"name": "Pad", "kind": "controller", "level": 5},
+            ]})
+        );
+        rig.state.set_hidden(&id, true).unwrap();
+        assert_eq!(seen(), json!({"reading": false, "devices": []}));
+        // Asking does not start it.
+        assert_eq!(battery.listened.lock().unwrap().last(), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn devices_are_only_for_a_widget_that_may_see_them() {
+        let battery: Arc<FakeBattery> = Arc::default();
+        *battery.list.lock().unwrap() = vec![device("Ann's buds", Kind::Headset, 80)];
+        let rig = battery_rig(battery);
+        // This one has them read.
+        rig.state.add_instance("b").unwrap();
+        let plain = rig.state.add_instance("w").unwrap();
+        rig.state
+            .edit(|data| {
+                let mut asks = data.instances[0].clone();
+                asks.id = "inst-0000a5c5".into();
+                asks.widget = "asks".into();
+                data.instances.push(asks);
+                Ok(())
+            })
+            .unwrap();
+        for id in [plain.as_str(), "inst-0000a5c5"] {
+            let e = rig.state.get_battery_devices(id).err().unwrap();
+            assert_eq!(e.message, "This widget may not see your Bluetooth devices");
+        }
     }
 
     /// A widget folder outside the data folder, as a user would pick it.

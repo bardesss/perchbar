@@ -265,6 +265,7 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         ipc::ungroup,
         ipc::refresh_now,
         ipc::get_logs,
+        ipc::get_battery_devices,
         ipc::set_autostart,
         ipc::set_side,
         ipc::set_edge_offset,
