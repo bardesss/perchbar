@@ -856,6 +856,318 @@ async fn weather_template_reports_errors_clearly() {
     }
 }
 
+/// The answer to a forecast in quarters of an hour, as (mm, cm of snow). The
+/// first quarter ends `first_end` seconds from now, and each value is what
+/// falls before its time, as Open-Meteo sends it.
+fn quarters(first_end: i64, values: &[(f64, f64)]) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let times: Vec<i64> = (0..values.len() as i64)
+        .map(|i| now + first_end + i * 900)
+        .collect();
+    let (mm, cm): (Vec<f64>, Vec<f64>) = values.iter().copied().unzip();
+    json!({"utc_offset_seconds": 0,
+        "minutely_15": {"time": times, "precipitation": mm, "snowfall": cm}})
+    .to_string()
+}
+
+const DRY: (f64, f64) = (0.0, 0.0);
+const WET: (f64, f64) = (0.3, 0.0);
+const SNOW: (f64, f64) = (0.3, 0.21);
+
+/// A dry forecast of `n` quarters with `wet` ones in it. The first quarter
+/// ended a minute ago, so the second ends 14 minutes from now.
+fn forecast(n: usize, wet: std::ops::Range<usize>, what: (f64, f64)) -> String {
+    let mut values = vec![DRY; n];
+    values[wet].fill(what);
+    quarters(-60, &values)
+}
+
+async fn rain(overrides: Value, forecast: &str) -> Result<Output, RunError> {
+    let mut settings = json!({"place": "Berlin"});
+    let more = overrides.as_object().unwrap().clone();
+    settings.as_object_mut().unwrap().extend(more);
+    Installed::new()
+        .run("rain-soon", settings, FakeHttp::with(&[PLACE, forecast]))
+        .await
+}
+
+/// The icon and text, and the lines of the tooltip without the last one.
+async fn rain_shows(overrides: Value, forecast: &str) -> (String, Vec<String>) {
+    let out = rain(overrides, forecast).await.unwrap();
+    let mut lines: Vec<String> = out.frames[0]
+        .tooltip
+        .as_deref()
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    let last = lines.pop().unwrap();
+    assert!(last.starts_with("Updated "), "{last}");
+    assert!(last.ends_with("Weather data by Open-Meteo.com"), "{last}");
+    assert_eq!(lines.remove(0), "Berlin, Germany");
+    (format!("{} {}", icon_name(&out), texts(&out)[0].0), lines)
+}
+
+#[tokio::test]
+async fn rain_soon_says_when_rain_starts() {
+    // Dry for three quarters, then two quarters of rain.
+    let (shown, tooltip) = rain_shows(json!({}), &forecast(12, 4..6, WET)).await;
+    assert_eq!(shown, "rain in 45 min");
+    assert_eq!(
+        tooltip,
+        [
+            "Rain starts in about 45 min and stops in about 1 h 15 min",
+            "About 0.6 mm"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rain_soon_says_when_rain_stops() {
+    let (shown, tooltip) = rain_shows(json!({}), &forecast(12, 0..3, WET)).await;
+    assert_eq!(shown, "rain stops in 30 min");
+    assert_eq!(
+        tooltip,
+        ["Rain now, stops in about 30 min", "About another 0.6 mm"]
+    );
+}
+
+#[tokio::test]
+async fn rain_soon_shows_rain_that_does_not_stop_in_time() {
+    let (shown, tooltip) = rain_shows(json!({}), &forecast(12, 0..12, WET)).await;
+    assert_eq!(shown, "rain for 2+ h");
+    assert_eq!(
+        tooltip,
+        [
+            "Rain now, not expected to stop in the next 2 hours",
+            "About another 2.7 mm in that time"
+        ]
+    );
+    // It starts within the two hours and stops after them.
+    let (shown, tooltip) = rain_shows(json!({}), &forecast(12, 7..11, WET)).await;
+    assert_eq!(shown, "rain in 1 h 30 min");
+    assert_eq!(
+        tooltip,
+        [
+            "Rain starts in about 1 h 30 min and does not stop in the next 2 hours",
+            "About 0.9 mm in that time"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rain_soon_says_dry() {
+    // Rain that is over, rain after the two hours, and only traces.
+    for f in [
+        forecast(12, 0..1, WET),
+        forecast(12, 10..12, WET),
+        forecast(12, 0..12, (0.09, 0.0)),
+    ] {
+        let (shown, tooltip) = rain_shows(json!({}), &f).await;
+        assert_eq!(shown, "cloud Dry", "{f}");
+        assert_eq!(
+            tooltip,
+            ["No rain or snow expected in the next 2 hours"],
+            "{f}"
+        );
+    }
+    let (shown, _) = rain_shows(json!({}), &forecast(12, 3..4, (0.1, 0.0))).await;
+    assert_eq!(shown, "rain in 30 min");
+}
+
+#[tokio::test]
+async fn rain_soon_looks_as_far_ahead_as_chosen() {
+    // Rain from 90 minutes until three hours from now.
+    let f = forecast(20, 7..13, WET);
+    for (ahead, text) in [
+        ("1 hour", "cloud Dry"),
+        ("2 hours", "rain in 1 h 30 min"),
+        ("4 hours", "rain in 1 h 30 min"),
+    ] {
+        let (shown, tooltip) = rain_shows(json!({"ahead": ahead}), &f).await;
+        assert_eq!(shown, text, "{ahead}");
+        let stops = tooltip[0].contains("stops in about 3 h");
+        assert_eq!(stops, ahead == "4 hours", "{tooltip:?}");
+    }
+    let (_, tooltip) = rain_shows(json!({"ahead": "1 hour"}), &f).await;
+    assert_eq!(tooltip, ["No rain or snow expected in the next hour"]);
+}
+
+#[tokio::test]
+async fn rain_soon_counts_snow() {
+    let (shown, tooltip) = rain_shows(json!({}), &forecast(12, 2..4, SNOW)).await;
+    assert_eq!(shown, "snow in 15 min");
+    assert_eq!(
+        tooltip,
+        [
+            "Snow starts in about 15 min and stops in about 45 min",
+            "About 0.6 mm of water, with 0.4 cm of snow"
+        ]
+    );
+    let (shown, tooltip) = rain_shows(json!({}), &forecast(12, 0..3, SNOW)).await;
+    assert_eq!(shown, "snow stops in 30 min");
+    assert_eq!(
+        tooltip,
+        [
+            "Snow now, stops in about 30 min",
+            "About another 0.6 mm of water, with 0.4 cm of snow"
+        ]
+    );
+    let (shown, _) = rain_shows(json!({}), &forecast(12, 0..12, SNOW)).await;
+    assert_eq!(shown, "snow for 2+ h");
+    // Mostly rain with a little snow in it is rain.
+    let (shown, _) = rain_shows(json!({}), &forecast(12, 2..4, (1.0, 0.07))).await;
+    assert_eq!(shown, "rain in 15 min");
+}
+
+#[tokio::test]
+async fn rain_soon_knows_that_a_value_is_of_the_quarter_before_its_time() {
+    // One wet quarter, which is the second value. It ends this many seconds
+    // from now.
+    for (end, text) in [
+        (-5, "cloud Dry"),
+        (60, "rain stops in 5 min"),
+        (895, "rain stops in 15 min"),
+        (960, "rain in 5 min"),
+        (1800, "rain in 15 min"),
+    ] {
+        let mut values = vec![DRY; 14];
+        values[1] = WET;
+        // A dry quarter goes before the first one, so that now is always in it.
+        values.insert(0, DRY);
+        let f = quarters(end - 1800, &values);
+        assert_eq!(rain_shows(json!({}), &f).await.0, text, "{end}");
+    }
+}
+
+#[tokio::test]
+async fn rain_soon_does_not_depend_on_the_time_zone_of_the_place() {
+    let w = Installed::new();
+    for (name, offset) in [("Honolulu", -36000), ("Kathmandu", 20700)] {
+        let place = PLACE.replace("Berlin", name);
+        let mut body: Value = serde_json::from_str(&forecast(12, 4..6, WET)).unwrap();
+        body["utc_offset_seconds"] = json!(offset);
+        let http = FakeHttp::with(&[&place, &body.to_string()]);
+        let out = w
+            .run("rain-soon", json!({"place": name}), http.clone())
+            .await
+            .unwrap();
+        assert_eq!(texts(&out)[0].0, "in 45 min", "{name}");
+        // Seconds since 1970 are the same everywhere.
+        let urls = http.urls.lock().unwrap().clone();
+        assert!(urls[1].contains("&timeformat=unixtime"), "{urls:?}");
+    }
+}
+
+#[tokio::test]
+async fn rain_soon_never_says_dry_without_all_the_data() {
+    let good: Value = serde_json::from_str(&forecast(12, 0..0, WET)).unwrap();
+    let with = |change: fn(&mut Value)| {
+        let mut body = good.clone();
+        change(&mut body["minutely_15"]);
+        body.to_string()
+    };
+    for body in [
+        "null".to_string(),
+        "{}".to_string(),
+        r#"{"minutely_15":{}}"#.to_string(),
+        r#"{"minutely_15":{"time":[],"precipitation":[],"snowfall":[]}}"#.to_string(),
+        with(|m| m["precipitation"][3] = Value::Null),
+        with(|m| m["snowfall"][3] = Value::Null),
+        with(|m| m["time"][3] = Value::Null),
+        with(|m| m["precipitation"].as_array_mut().unwrap().truncate(5)),
+        with(|m| {
+            m.as_object_mut().unwrap().remove("snowfall");
+        }),
+        // A quarter is missing in between.
+        with(|m| {
+            for key in ["time", "precipitation", "snowfall"] {
+                m[key].as_array_mut().unwrap().remove(4);
+            }
+        }),
+        // Too short, too old and too late.
+        forecast(8, 0..0, WET),
+        quarters(-36_000, &[DRY; 12]),
+        quarters(2_000, &[DRY; 12]),
+    ] {
+        match rain(json!({"hide": true}), &body).await {
+            Err(e) => assert_eq!(
+                e.shown(),
+                "Open-Meteo sent no complete forecast for Berlin, Germany",
+                "{body}"
+            ),
+            other => panic!("{body}: expected an error, got {other:?}"),
+        }
+    }
+    // What is over, or after the chosen time, does not matter.
+    let body = with(|m| {
+        m["precipitation"][0] = Value::Null;
+        m["precipitation"][11] = Value::Null;
+    });
+    assert_eq!(rain_shows(json!({}), &body).await.0, "cloud Dry");
+}
+
+#[tokio::test]
+async fn rain_soon_hides_only_when_asked_and_dry() {
+    let dry = forecast(12, 0..0, WET);
+    let out = rain(json!({"hide": true}), &dry).await.unwrap();
+    assert_eq!(
+        out.hide.as_deref(),
+        Some("No rain or snow expected in the next 2 hours")
+    );
+    for (hide, body) in [(false, dry), (true, forecast(12, 4..6, WET))] {
+        let out = rain(json!({"hide": hide}), &body).await.unwrap();
+        assert_eq!(out.hide, None);
+    }
+}
+
+#[tokio::test]
+async fn rain_soon_without_a_place_asks_for_one() {
+    let w = Installed::new();
+    for settings in [json!({"hide": true}), json!({"place": "  "})] {
+        let http = FakeHttp::with(&[]);
+        let out = w.run("rain-soon", settings, http.clone()).await.unwrap();
+        assert_eq!(texts(&out)[0].0, "Set a place");
+        assert!(http.urls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn rain_soon_looks_a_place_up_once() {
+    let w = Installed::new();
+    let f = forecast(12, 0..0, WET);
+    let http = FakeHttp::with(&[PLACE, &f, &f, PLACE, &f]);
+    for place in ["Berlin", "Berlin", "Paris, Texas"] {
+        w.run("rain-soon", json!({"place": place}), http.clone())
+            .await
+            .unwrap();
+    }
+    let urls = http.urls.lock().unwrap().clone();
+    let (search, forecast) = (
+        "https://geocoding-api.open-meteo.com/v1/search?",
+        "https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&",
+    );
+    let starts = [search, forecast, forecast, search, forecast];
+    assert_eq!(urls.len(), starts.len());
+    for (url, start) in urls.iter().zip(starts) {
+        assert!(url.starts_with(start), "{url}");
+    }
+    assert!(urls[3].ends_with("name=Paris%2C%20Texas"), "{urls:?}");
+}
+
+#[tokio::test]
+async fn rain_soon_reports_an_unknown_place() {
+    let w = Installed::new();
+    let http = FakeHttp::with(&["{}"]);
+    match w.run("rain-soon", json!({"place": "Xyzzy"}), http).await {
+        Err(e) => assert!(e.shown().starts_with("Cannot find \"Xyzzy\""), "{e}"),
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
 /// Players with made-up songs; keeps the commands it got.
 struct Player {
     list: Vec<Session>,
@@ -1400,7 +1712,8 @@ fn bundled_templates_pass_manifest_validation() {
             "rotating-prices",
             "now-playing",
             "device-battery",
-            "pc-load"
+            "pc-load",
+            "rain-soon"
         ]
     );
     for id in ids {

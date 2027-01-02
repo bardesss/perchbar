@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed: January 1, 2027
+Last changed: January 2, 2027
 
 Perchbar collects nothing about you. It has no account, no ads, no tracking and no usage statistics, and it sends nothing to its maker.
 
@@ -27,6 +27,7 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - A widget can ask to see how busy your PC is. Perchbar shows that before you approve it, for a widget you add yourself. Such a widget gets how busy the processor is, how much memory is in use, how busy the graphics and the disk are, how warm the graphics are and how fast data comes in and goes out, all in totals of now and of about the last minute, and can send that to the websites it lists. It does not get which programs or websites use them, or the name or address of your network.
 - **Bitcoin Price** comes with Perchbar and is on from the first start. It asks Coinbase (`api.coinbase.com`) for the price of the coin and currency you picked, about once a minute. To stop this, switch the widget off or remove it in the settings window.
 - **Weather** comes with Perchbar and does nothing until you switch it on and fill in a place. It sends the place you typed to Open-Meteo (`geocoding-api.open-meteo.com`) to find its coordinates, which it remembers. It sends the coordinates, rounded to about a kilometer, to `api.open-meteo.com` about every hour. [Open-Meteo says](https://open-meteo.com/en/terms) its logs can hold IP addresses and coordinates and are deleted after 90 days. To stop this, remove the widget.
+- **Rain Soon** comes with Perchbar and does nothing until you switch it on and fill in a place. It sends the same things to Open-Meteo as **Weather**: the place you typed to `geocoding-api.open-meteo.com`, and the rounded coordinates to `api.open-meteo.com`, about every 5 minutes. To stop this, switch it off or remove it.
 - **World Clock** also comes with Perchbar and contacts no websites.
 - **Rotating Prices** comes with Perchbar and does nothing until you switch it on. About once a minute it asks Coinbase (`api.exchange.coinbase.com`) for the price of each coin in your list, in the currency you picked. If you enter your own API key for [Finnhub](https://finnhub.io), it sends that key and the US stocks in your list to `finnhub.io`. If you enter your own key for [Sparcero](https://sparcero.com), it sends that key and the European stocks in your list to `mapper.sparcero.com`, to look each one up, and to `mifid.sparcero.com` for the prices. With a key, these services can link the requests to your account. To stop this, remove the widget, or only the stocks or the key.
 - **Now Playing** comes with Perchbar and does nothing until you switch it on. It asks Windows what is playing, contacts no websites and keeps nothing. To stop this, switch it off or remove it.

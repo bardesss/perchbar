@@ -181,6 +181,17 @@ pub const PC_LOAD: &[Shipped] = &[Shipped {
     readme: "d595ae61720e03a9934e126b6e5ea1846263f00a6eeb08bdd91ff15e19c430b0",
 }];
 
+pub const RAIN_SOON: &[Shipped] = &[Shipped {
+    since: "0.8.0",
+    network: &["geocoding-api.open-meteo.com", "api.open-meteo.com"],
+    media: false,
+    battery: false,
+    load: false,
+    json: "750b07e0712179ef6cac111dec20144c01184272858ae91be529413cda13aa38",
+    script: "ef5aaa3f94e18a269f6e315e03a0fbdb9a693cb81b9f7e99fc6de699d84bad99",
+    readme: "4824896af37aa88cd9c975b373a832fa13dd4382c6102b3ef31b826dbb5aa009",
+}];
+
 #[cfg(test)]
 mod tests {
     use super::*;
