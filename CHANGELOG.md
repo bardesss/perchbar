@@ -2,6 +2,12 @@
 
 What changed for people who use Perchbar, newest version first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- A **Rain Soon** widget, under **Available widgets**: when rain or snow starts or stops in a place you choose, such as "in 45 min". It looks 1, 2 or 4 hours ahead and can hide while none is coming. It is a forecast in steps of 15 minutes, not a radar picture. Weather data by [Open-Meteo.com](https://open-meteo.com/).
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

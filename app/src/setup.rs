@@ -97,6 +97,7 @@ pub const BUNDLED: &[Template] = &[
     template!("now-playing", shipped::NOW_PLAYING),
     template!("device-battery", shipped::DEVICE_BATTERY),
     template!("pc-load", shipped::PC_LOAD),
+    template!("rain-soon", shipped::RAIN_SOON),
 ];
 
 /// Widgets a first run starts with, in strip order.
@@ -631,7 +632,8 @@ mod tests {
                 "rotating-prices",
                 "now-playing",
                 "device-battery",
-                "pc-load"
+                "pc-load",
+                "rain-soon"
             ]
         );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
@@ -668,7 +670,8 @@ mod tests {
                 "rotating-prices",
                 "now-playing",
                 "device-battery",
-                "pc-load"
+                "pc-load",
+                "rain-soon"
             ]
         );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
@@ -701,6 +704,7 @@ mod tests {
                 "device-battery",
                 "now-playing",
                 "pc-load",
+                "rain-soon",
                 "rotating-prices",
                 "world-clock"
             ]
@@ -1236,6 +1240,34 @@ mod tests {
             let entry = &boot(dir.path()).widgets["pc-load"];
             assert_eq!(entry.blocked, None);
             assert!(entry.approved.load);
+        }
+    }
+
+    #[test]
+    fn rain_soon_is_approved_and_not_on_the_taskbar() {
+        // On a new PC, and next to the widgets of 0.7.0.
+        let updated = tempfile::tempdir().unwrap();
+        boot(updated.path());
+        std::fs::remove_dir_all(updated.path().join("widgets").join("rain-soon")).unwrap();
+        let before = Approvals::load(updated.path());
+        let mut approvals = before.clone();
+        approvals.remove("rain-soon");
+        approvals.save(updated.path(), &before).unwrap();
+        for dir in [tempfile::tempdir().unwrap(), updated] {
+            let boot = boot(dir.path());
+            let entry = &boot.widgets["rain-soon"];
+            assert_eq!(entry.blocked, None);
+            let only_open_meteo = Permissions {
+                network: vec![
+                    "geocoding-api.open-meteo.com".into(),
+                    "api.open-meteo.com".into(),
+                ],
+                ..Permissions::default()
+            };
+            assert_eq!(entry.approved, only_open_meteo);
+            assert_eq!(entry.manifest.refresh, 300);
+            let mut instances = boot.data.instances.iter();
+            assert!(instances.all(|i| i.widget != "rain-soon"));
         }
     }
 
