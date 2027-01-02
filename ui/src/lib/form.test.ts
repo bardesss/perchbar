@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { SettingField, StatusView } from "../api";
 import {
+  HALF_DATE,
   checkField,
   checkInterval,
   errorsByKey,
@@ -22,6 +23,7 @@ const num = field("rotate", "number");
 const sel = field("unit", "select", { options: ["C", "F"] });
 const list = field("cities", "list");
 const color = field("tint", "color");
+const date = field("day", "date");
 const text = field("title", "text");
 const place = field("place", "location");
 const toggle = field("on", "toggle");
@@ -34,6 +36,23 @@ test("list caps at 50 entries", () => expect(checkField(list, Array(51).fill("a"
 test("color must be #rrggbb", () => {
   expect(checkField(color, "#12345")).not.toBeNull();
   expect(checkField(color, "#a1b2c3")).toBeNull();
+});
+test("date must exist and have a four-digit year", () => {
+  const bad = ["2027-02-30", "2027-02-29", "2027-13-01", "2027-07-00", "2027-7-15", "15-07-2027", "2027-07"];
+  for (const d of [...bad, "202-07-15", "0202-07-15", "12027-07-15", "2027-07-15T00:00", HALF_DATE, 20270715])
+    expect(checkField(date, d), String(d)).toMatch(/four-digit year/);
+  for (const d of ["2027-07-15", "2028-02-29", "1000-01-01", "9999-12-31", ""])
+    expect(checkField(date, d), d).toBeNull();
+});
+test("a cleared date goes back to the default, a required one without it is refused", () => {
+  expect(toWire(date, "")).toBeNull();
+  expect(toWire(date, "2027-07-15")).toBe("2027-07-15");
+  expect(checkField({ ...date, required: true }, "")).toBe("Required");
+  expect(checkField({ ...date, required: true, default: "2027-07-15" }, "")).toBeNull();
+});
+test("a stored text that is no date leaves the field empty", () => {
+  expect(toFormModel([date], { day: "2027-07-15" })[0].value).toBe("2027-07-15");
+  expect(toFormModel([date], { day: "soon" })[0].value).toBe("");
 });
 test("form model uses defaults for missing values", () =>
   expect(toFormModel([textWithDefault], {})[0].value).toBe("Amsterdam"));

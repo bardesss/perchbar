@@ -168,8 +168,24 @@ fn check(kind: SettingKind, options: &[String], value: &Value) -> Result<Value, 
             Value::String(s) if is_hex_color(s) => Ok(value.clone()),
             _ => Err("Must be a color like #1a2b3c".to_string()),
         },
+        SettingKind::Date => match value {
+            Value::String(s) if is_date(s) => Ok(value.clone()),
+            _ => Err("Enter a date that exists, with a four-digit year".to_string()),
+        },
         SettingKind::Secret => Err("Secrets are saved separately".to_string()),
     }
+}
+
+/// A day that exists, as `2027-07-15`, in the years 1000 to 9999: an earlier
+/// year is one that is not typed completely.
+pub fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    let shaped = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        });
+    shaped && b[0] != b'0' && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
 
 /// `^#[0-9a-fA-F]{6}$`
@@ -226,6 +242,7 @@ mod tests {
                 {"key": "on", "label": "On", "kind": "toggle"},
                 {"key": "tickers", "label": "Tickers", "kind": "list"},
                 {"key": "tint", "label": "Tint", "kind": "color"},
+                {"key": "day", "label": "Day", "kind": "date"},
                 {"key": "apiKey", "label": "API key", "kind": "secret", "required": true}
             ]
         }))
@@ -317,6 +334,38 @@ mod tests {
                 "{good}"
             );
         }
+    }
+
+    #[test]
+    fn validate_date_exists_and_has_a_four_digit_year() {
+        for bad in [
+            "",
+            "2027-02-30",
+            "2027-02-29",
+            "2027-13-01",
+            "2027-00-10",
+            "2027-07-00",
+            "2027-7-15",
+            "2027-07",
+            "15-07-2027",
+            "202-07-15",
+            "0202-07-15",
+            "12027-07-15",
+            "+2027-07-15",
+            "2027-07-15 ",
+            "2027-07-15T00:00",
+            "2027\u{2212}07-15",
+        ] {
+            assert_eq!(keys(&errors_for(json!({ "day": bad }))), ["day"], "{bad}");
+        }
+        assert_eq!(keys(&errors_for(json!({ "day": 20270715 }))), ["day"]);
+        for good in ["2027-07-15", "2028-02-29", "1000-01-01", "9999-12-31"] {
+            let ok = settings(&manifest(), &input(json!({ "day": good })), &has_key()).unwrap();
+            assert_eq!(ok["day"], json!(good));
+        }
+        // Cleared: back to the default.
+        let ok = settings(&manifest(), &input(json!({ "day": null })), &has_key()).unwrap();
+        assert!(ok.is_empty());
     }
 
     #[test]

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bardesss/perchbar/main/schema/widget.schema.json",
+  "id": "countdown",
+  "name": "Countdown",
+  "description": "How many days are left until a date you choose.",
+  "author": "Perchbar",
+  "version": "1.0.0",
+  "formatVersion": 1,
+  "refresh": 60,
+  "settings": [
+    {
+      "key": "name",
+      "label": "Name, such as Summer holiday",
+      "kind": "text"
+    },
+    {
+      "key": "date",
+      "label": "Date",
+      "kind": "date"
+    },
+    {
+      "key": "repeat",
+      "label": "Repeat every year",
+      "kind": "toggle",
+      "default": false
+    },
+    {
+      "key": "hide",
+      "label": "Hide once the date has passed",
+      "kind": "toggle",
+      "default": false
+    }
+  ]
+}

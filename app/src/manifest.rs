@@ -46,6 +46,8 @@ pub enum SettingKind {
     Secret,
     Location,
     Color,
+    /// Perchbar 0.7.0 and older refuse a file with it.
+    Date,
 }
 
 /// What the settings window offers to add to a list.
@@ -271,6 +273,14 @@ fn validate(m: &mut Manifest) -> Result<(), ManifestError> {
         // user had saved it.
         if s.kind == SettingKind::Secret && s.default.is_some() {
             return invalid(format!("secret setting {:?} cannot have a default", s.key));
+        }
+        // The widget gets the default as it is, and is promised a date.
+        let is_date = |v: &serde_json::Value| v.as_str().is_some_and(crate::validate::is_date);
+        if s.kind == SettingKind::Date && s.default.as_ref().is_some_and(|d| !is_date(d)) {
+            return invalid(format!(
+                "the default of date setting {:?} must be a date like \"2027-07-15\"",
+                s.key
+            ));
         }
         if s.suggest.is_some() && s.kind != SettingKind::List {
             return invalid(format!(
@@ -551,6 +561,27 @@ mod tests {
     }
 
     /// The error of a manifest with `setting` and `permissions`, if any.
+    #[test]
+    fn the_default_of_a_date_must_be_a_date() {
+        let with = |default: serde_json::Value| {
+            let mut m = base();
+            m["settings"] = json!([
+                {"key": "day", "label": "Day", "kind": "date", "default": default}
+            ]);
+            load(fixture(m, true).path())
+        };
+        for good in [json!("2027-07-15"), json!(null)] {
+            assert!(with(good.clone()).is_ok(), "{good}");
+        }
+        for bad in [json!("2027-02-30"), json!("tomorrow"), json!(""), json!(5)] {
+            let e = with(bad.clone()).unwrap_err().to_string();
+            assert!(
+                e.contains("\"day\"") && e.contains("2027-07-15"),
+                "{bad}: {e}"
+            );
+        }
+    }
+
     fn suggest_error(setting: serde_json::Value, permissions: serde_json::Value) -> Option<String> {
         let mut j = base();
         j["settings"] = json!([setting]);

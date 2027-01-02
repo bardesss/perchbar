@@ -80,7 +80,8 @@
         "key": { "type": "string", "minLength": 1 },
         "label": { "type": "string" },
         "kind": {
-          "enum": ["text", "number", "select", "toggle", "list", "secret", "location", "color"]
+          "enum": ["text", "number", "select", "toggle", "list", "secret", "location", "color", "date"],
+          "description": "date needs a version of Perchbar newer than 0.7.0."
         },
         "default": {},
         "options": { "type": "array", "items": { "type": "string" }, "default": [] },
@@ -98,6 +99,19 @@
         {
           "if": { "properties": { "kind": { "const": "secret" } }, "required": ["kind"] },
           "then": { "not": { "required": ["default"] } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "date" } }, "required": ["kind"] },
+          "then": {
+            "properties": {
+              "default": {
+                "type": ["string", "null"],
+                "format": "date",
+                "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+                "description": "A date like 2027-07-15."
+              }
+            }
+          }
         },
         {
           "if": { "required": ["suggest"] },
