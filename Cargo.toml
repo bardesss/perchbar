@@ -2,6 +2,12 @@
 members = ["app"]
 resolver = "2"
 
+# Full debug info makes every worktree's target folder several GB larger. Backtraces
+# keep their line numbers. To inspect variables in a debugger, build with
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
