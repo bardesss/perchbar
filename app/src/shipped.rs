@@ -192,6 +192,17 @@ pub const RAIN_SOON: &[Shipped] = &[Shipped {
     readme: "4824896af37aa88cd9c975b373a832fa13dd4382c6102b3ef31b826dbb5aa009",
 }];
 
+pub const COUNTDOWN: &[Shipped] = &[Shipped {
+    since: "0.8.0",
+    network: &[],
+    media: false,
+    battery: false,
+    load: false,
+    json: "703a58881c6c11337603a667d6a05339f53cb9e7a47a26657acf246d653afde7",
+    script: "74ade2f89ecab60ed03ec4b1fe0fc37d7fcbdc9e2853ea2e998a080cafe3a555",
+    readme: "7f4e6e3e4332fef514416dd5ffcb453e06024aa385b9d75886ee483d2d1d5035",
+}];
+
 #[cfg(test)]
 mod tests {
     use super::*;

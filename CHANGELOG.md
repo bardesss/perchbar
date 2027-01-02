@@ -9,6 +9,8 @@ What changed for people who use Perchbar, newest version first. The format follo
 - A **Rain Soon** widget, under **Available widgets**: when rain or snow starts or stops in a place you choose, such as "in 45 min". It looks 1, 2 or 4 hours ahead and can hide while none is coming. It is a forecast in steps of 15 minutes, not a radar picture. Weather data by [Open-Meteo.com](https://open-meteo.com/).
 - Pick a device in the settings of **Device Battery**: your connected devices are under the list, and a click adds one. You can still type a name, for example of a device that is off.
 - For people who make widgets: a list in the settings can suggest the connected Bluetooth devices. See [Let people pick a device](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#let-people-pick-a-device).
+- A **Countdown** widget, under **Available widgets**: how many days are left until a date you choose. It can repeat every year, for a birthday, and leave the taskbar once the date has passed.
+- For people who make widgets: a setting can be a date, which people pick from a calendar. See [Settings](https://github.com/bardesss/perchbar/blob/main/docs/making-widgets.md#settings).
 
 ## [0.7.0] - 2027-01-01
 

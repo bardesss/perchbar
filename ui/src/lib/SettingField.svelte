@@ -1,8 +1,8 @@
 <script lang="ts">
   // One non-secret, non-list setting. The parent holds the value; this
   // reports edits (oninput) and when to save (oncommit: blur, Enter, or a
-  // change for selects, toggles and the color swatch).
-  import type { FormField, FormValue } from "./form";
+  // change for selects, toggles, the color swatch and the calendar).
+  import { HALF_DATE, type FormField, type FormValue } from "./form";
 
   interface Props {
     field: FormField;
@@ -28,6 +28,40 @@
       e.preventDefault();
       oncommit();
     }
+  }
+
+  let dateInput: HTMLInputElement | undefined = $state();
+  /** Whether a key is changing the date, and not the calendar. */
+  let typing = false;
+
+  function readDate(input: HTMLInputElement): string {
+    return input.validity.badInput ? HALF_DATE : input.value;
+  }
+
+  // Only writes what the field does not say itself: writing to a field with
+  // half a date in it empties it.
+  $effect(() => {
+    if (dateInput && readDate(dateInput) !== text) dateInput.value = text;
+  });
+
+  function dateChanged(input: HTMLInputElement) {
+    oninput(readDate(input));
+    if (!typing) oncommit();
+  }
+
+  /** The browser sends no event for half a date in a field that was empty. */
+  function leaveDate(input: HTMLInputElement) {
+    typing = false;
+    if (readDate(input) !== text) oninput(readDate(input));
+    oncommit();
+  }
+
+  function dateKey(e: KeyboardEvent) {
+    // These open the calendar, which then has the keyboard.
+    const opens = e.altKey || e.key === " " || e.key === "F4";
+    typing = !opens;
+    // Not prevented: on the calendar button Enter opens the calendar.
+    if (e.key === "Enter") leaveDate(e.currentTarget as HTMLInputElement);
   }
 
   function inputText(e: Event) {
@@ -103,6 +137,22 @@
         {onkeydown}
       />
     </div>
+  {:else if field.kind === "date"}
+    <input
+      {id}
+      bind:this={dateInput}
+      class="input date"
+      type="date"
+      min="1000-01-01"
+      max="9999-12-31"
+      aria-required={field.required || undefined}
+      aria-invalid={error ? "true" : undefined}
+      aria-describedby={describedBy || undefined}
+      oninput={(e) => dateChanged(e.currentTarget)}
+      onblur={(e) => leaveDate(e.currentTarget)}
+      onkeydown={dateKey}
+      onkeyup={() => (typing = false)}
+    />
   {:else}
     <input
       {id}
@@ -182,6 +232,10 @@
     .swatch {
       border-color: ButtonBorder;
     }
+  }
+
+  .date {
+    width: 160px;
   }
 
   .hex {

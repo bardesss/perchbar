@@ -33,6 +33,7 @@ Perchbar itself contacts only GitHub, to look for a new version and to download 
 - **Now Playing** comes with Perchbar and does nothing until you switch it on. It asks Windows what is playing, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
 - **Device Battery** comes with Perchbar and does nothing until you switch it on. It asks Windows for the battery levels of your connected Bluetooth devices, contacts no websites and keeps nothing. To stop this, switch it off or remove it.
 - **PC Load** comes with Perchbar and does nothing until you switch it on. It asks Windows how busy your PC is, contacts no websites and writes nothing to a file. To stop this, switch it off or remove it.
+- **Countdown** comes with Perchbar and contacts no websites.
 
 ### With a proxy
 

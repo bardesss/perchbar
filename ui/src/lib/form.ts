@@ -24,6 +24,13 @@ export const GROUP_INTERVAL_MAX = 3600;
 export const NEW_GROUP_INTERVAL = 8;
 
 /**
+ * What the date input reports while only part of a date is typed, or a date
+ * that does not exist. The browser gives no value then, as for an empty field,
+ * which would clear the setting.
+ */
+export const HALF_DATE = "incomplete";
+
+/**
  * What an input holds: a string for text-like kinds and numbers (as typed),
  * a boolean for toggles, a string array for lists, nothing for secrets.
  */
@@ -41,6 +48,14 @@ export interface FormField {
 
 const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
+
+/** A day that exists, as 2027-07-15 (validate.rs is_date). */
+function isDate(v: unknown): boolean {
+  if (typeof v !== "string" || !/^[1-9]\d{3}-\d\d-\d\d$/.test(v)) return false;
+  const day = new Date(`${v}T00:00:00Z`);
+  // 30 February is read as 2 March.
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(v);
+}
 
 /** Characters as Rust counts them (code points). */
 function chars(s: string): number {
@@ -77,6 +92,8 @@ function inputValue(kind: SettingKind, raw: unknown): FormValue {
     case "number":
       if (typeof raw === "number") return String(raw);
       return typeof raw === "string" ? raw : "";
+    case "date":
+      return isDate(raw) ? (raw as string) : "";
     default:
       return typeof raw === "string" ? raw : "";
   }
@@ -93,6 +110,7 @@ export function toWire(field: SettingField, value: unknown): unknown {
     }
     case "select":
     case "color":
+    case "date":
       return value === "" || value === undefined ? null : value;
     case "list":
       return Array.isArray(value)
@@ -183,6 +201,8 @@ function checkKind(field: SettingField, value: unknown): string | null {
     case "color":
       if (value === "") return null;
       return typeof value === "string" && COLOR.test(value) ? null : "Must be a color like #1a2b3c";
+    case "date":
+      return value === "" || isDate(value) ? null : "Enter a date that exists, with a four-digit year";
     default:
       return null;
   }

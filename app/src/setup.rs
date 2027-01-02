@@ -98,6 +98,7 @@ pub const BUNDLED: &[Template] = &[
     template!("device-battery", shipped::DEVICE_BATTERY),
     template!("pc-load", shipped::PC_LOAD),
     template!("rain-soon", shipped::RAIN_SOON),
+    template!("countdown", shipped::COUNTDOWN),
 ];
 
 /// Widgets a first run starts with, in strip order.
@@ -633,7 +634,8 @@ mod tests {
                 "now-playing",
                 "device-battery",
                 "pc-load",
-                "rain-soon"
+                "rain-soon",
+                "countdown"
             ]
         );
         assert!(widgets.join("bitcoin-price").join("widget.json").is_file());
@@ -671,7 +673,8 @@ mod tests {
                 "now-playing",
                 "device-battery",
                 "pc-load",
-                "rain-soon"
+                "rain-soon",
+                "countdown"
             ]
         );
         assert!(dir.path().join("world-clock").join("widget.js").is_file());
@@ -700,6 +703,7 @@ mod tests {
             ids,
             [
                 "bitcoin-price",
+                "countdown",
                 "current-weather",
                 "device-battery",
                 "now-playing",
@@ -1268,6 +1272,20 @@ mod tests {
             assert_eq!(entry.manifest.refresh, 300);
             let mut instances = boot.data.instances.iter();
             assert!(instances.all(|i| i.widget != "rain-soon"));
+        }
+    }
+
+    #[test]
+    fn countdown_needs_no_permission_and_is_not_on_the_taskbar() {
+        // On a new PC, and next to the widgets of 0.6.0.
+        let (updated, _) = with_now_playing_0_6_0();
+        for dir in [tempfile::tempdir().unwrap(), updated] {
+            let boot = boot(dir.path());
+            let entry = &boot.widgets["countdown"];
+            assert_eq!(entry.blocked, None);
+            assert_eq!(entry.manifest.permissions, Permissions::default());
+            let mut instances = boot.data.instances.iter();
+            assert!(instances.all(|i| i.widget != "countdown"));
         }
     }
 
