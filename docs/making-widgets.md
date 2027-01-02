@@ -144,10 +144,13 @@ Each setting is one field in the settings window:
 | `toggle` | An on/off switch | `true` or `false` |
 | `list` | Rows of text, up to 50 of 200 characters | array of text |
 | `color` | A color picker | text such as `"#1a2b3c"` |
+| `date` | A date field with a calendar, for the years 1000 to 9999. Needs a version of Perchbar newer than 0.7.0 | text such as `"2027-07-15"`, however the field shows it |
 | `location` | A text field for a city or place, up to 200 characters | the text as typed, not coordinates |
 | `secret` | A password field, up to 4096 characters | text |
 
 A setting without a value and without a default is missing from `settings`, even when it is `required`. The widget still runs, so check for it. After a change in the settings the widget runs again at once, and its `storage` stays.
+
+Perchbar 0.7.0 and older do not know the kind `date` and refuse a `widget.json` with it. Its `default` must be a date that exists, such as `"2027-07-15"`. The widget **Countdown** that comes with Perchbar is an example: [`widgets/countdown`](../widgets/countdown).
 
 Use `secret` for API keys and passwords. A secret cannot have a `default`. Perchbar encrypts it and replaces it with `[secret]` in the log and in error messages, if it has at least 4 characters. Never write a key in `widget.js` or `widget.json`: anyone you give the folder to can read it.
 

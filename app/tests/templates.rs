@@ -1713,7 +1713,8 @@ fn bundled_templates_pass_manifest_validation() {
             "now-playing",
             "device-battery",
             "pc-load",
-            "rain-soon"
+            "rain-soon",
+            "countdown"
         ]
     );
     for id in ids {
@@ -1879,4 +1880,198 @@ async fn device_battery_hides_only_when_asked_and_nothing_is_connected() {
     let out = batteries(hide.clone(), Vec::new()).await;
     assert_eq!(out.hide.as_deref(), Some(none));
     assert_eq!(batteries(hide, three()).await.hide, None);
+}
+
+/// Runs Countdown as if the clock of the PC says `now`: year, month, day,
+/// hour and minute.
+async fn countdown_at(now: (i32, u32, u32, u32, u32), overrides: Value) -> Output {
+    let w = Installed::new();
+    let path = w.widget_dir("countdown").join("widget.js");
+    let script = std::fs::read_to_string(&path).unwrap();
+    let start = "export default async function update(";
+    assert!(script.contains(start));
+    let (year, month, day, hour, minute) = now;
+    let clock = json!({
+        "year": year, "month": month, "day": day, "hour": hour, "minute": minute, "second": 0,
+    });
+    let script = script.replace(start, "async function update(")
+        + &format!(
+            "\nexport default (input) => update({{ ...input, time: {{ now: () => ({clock}) }} }});\n"
+        );
+    std::fs::write(&path, script).unwrap();
+    w.run("countdown", overrides, FakeHttp::with(&[]))
+        .await
+        .unwrap()
+}
+
+/// The one text on the taskbar at noon of a day.
+async fn countdown(now: (i32, u32, u32), overrides: Value) -> String {
+    let out = countdown_at((now.0, now.1, now.2, 12, 0), overrides).await;
+    let t = texts(&out);
+    assert_eq!((out.frames.len(), t.len()), (1, 1), "{out:?}");
+    t[0].0.clone()
+}
+
+#[tokio::test]
+async fn countdown_counts_the_days() {
+    let holiday = json!({"name": " Summer holiday ", "date": "2027-07-15"});
+    for (today, text) in [
+        ((2027, 1, 2), "Summer holiday 194d"),
+        ((2027, 7, 13), "Summer holiday 2d"),
+        ((2027, 7, 14), "Summer holiday tomorrow"),
+        ((2027, 7, 15), "Summer holiday today"),
+        ((2027, 7, 16), "Summer holiday 1d ago"),
+        ((2027, 7, 18), "Summer holiday 3d ago"),
+        ((2028, 7, 15), "Summer holiday 366d ago"),
+    ] {
+        assert_eq!(countdown(today, holiday.clone()).await, text);
+    }
+}
+
+#[tokio::test]
+async fn countdown_reads_well_without_a_name() {
+    for (today, text) in [
+        ((2027, 1, 2), "194d"),
+        ((2027, 7, 14), "Tomorrow"),
+        ((2027, 7, 15), "Today"),
+        ((2027, 7, 18), "3d ago"),
+    ] {
+        let only_date = json!({"name": "  ", "date": "2027-07-15"});
+        assert_eq!(countdown(today, only_date).await, text);
+        let out = countdown_at(
+            (today.0, today.1, today.2, 12, 0),
+            json!({"date": "2027-07-15"}),
+        )
+        .await;
+        assert_eq!(texts(&out)[0].0, text);
+        assert_eq!(tooltip(&out, 0), "Thursday 15 July 2027");
+    }
+}
+
+#[tokio::test]
+async fn countdown_without_a_date_asks_for_one() {
+    // The last ones can only come from a settings file that someone edited.
+    for s in [
+        json!({}),
+        json!({"name": "Summer holiday"}),
+        json!({"date": ""}),
+        json!({"date": "soon"}),
+        json!({"date": "2027-02-30"}),
+    ] {
+        let out = countdown_at((2027, 1, 2, 12, 0), s).await;
+        assert_eq!(
+            texts(&out),
+            [("Set a date".to_string(), Color::Muted)],
+            "{out:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn countdown_changes_at_midnight_and_not_before() {
+    let s = json!({"date": "2027-07-15"});
+    for (now, text) in [
+        ((2027, 7, 13, 23, 59), "2d"),
+        ((2027, 7, 14, 0, 0), "Tomorrow"),
+        ((2027, 7, 14, 23, 59), "Tomorrow"),
+        ((2027, 7, 15, 0, 0), "Today"),
+        ((2027, 7, 15, 23, 59), "Today"),
+        ((2027, 7, 16, 0, 0), "1d ago"),
+    ] {
+        let out = countdown_at(now, s.clone()).await;
+        assert_eq!(texts(&out)[0].0, text, "{now:?}");
+    }
+}
+
+#[tokio::test]
+async fn countdown_is_not_moved_by_daylight_saving_time() {
+    // The clocks of the EU change on 28 March and 31 October 2027, those of
+    // the US on 14 March and 7 November.
+    for (now, date, text) in [
+        ((2027, 3, 27, 23, 59), "2027-03-28", "Tomorrow"),
+        ((2027, 3, 28, 0, 0), "2027-03-29", "Tomorrow"),
+        ((2027, 3, 13, 23, 30), "2027-03-15", "2d"),
+        ((2027, 10, 30, 0, 0), "2027-11-01", "2d"),
+        ((2027, 10, 31, 23, 59), "2027-11-01", "Tomorrow"),
+        ((2027, 11, 8, 0, 0), "2027-11-06", "2d ago"),
+        ((2027, 1, 1, 0, 0), "2028-01-01", "365d"),
+    ] {
+        let out = countdown_at(now, json!({ "date": date })).await;
+        assert_eq!(texts(&out)[0].0, text, "{now:?} to {date}");
+    }
+}
+
+#[tokio::test]
+async fn countdown_repeats_every_year() {
+    for (today, date, text) in [
+        // Born long ago: the next birthday, also across new year.
+        ((2027, 7, 14), "1990-07-15", "Ann tomorrow"),
+        ((2027, 7, 15), "1990-07-15", "Ann today"),
+        ((2027, 7, 16), "1990-07-15", "Ann 365d"),
+        ((2027, 12, 31), "1990-01-01", "Ann tomorrow"),
+        ((2027, 12, 30), "2027-01-02", "Ann 3d"),
+        // A first time that is still to come counts to that year.
+        ((2027, 1, 1), "2029-01-01", "Ann 731d"),
+    ] {
+        let s = json!({"name": "Ann", "date": date, "repeat": true});
+        assert_eq!(countdown(today, s).await, text, "{today:?} to {date}");
+    }
+}
+
+#[tokio::test]
+async fn countdown_repeats_29_february_on_the_28th_in_other_years() {
+    let s = json!({"date": "2024-02-29", "repeat": true});
+    for (today, text, day) in [
+        ((2027, 2, 27), "Tomorrow", "Sunday 28 February 2027"),
+        ((2027, 2, 28), "Today", "Sunday 28 February 2027"),
+        ((2027, 3, 1), "365d", "Tuesday 29 February 2028"),
+        ((2028, 2, 28), "Tomorrow", "Tuesday 29 February 2028"),
+        ((2028, 2, 29), "Today", "Tuesday 29 February 2028"),
+        ((2028, 3, 1), "364d", "Wednesday 28 February 2029"),
+        ((2100, 2, 28), "Today", "Sunday 28 February 2100"),
+    ] {
+        let out = countdown_at((today.0, today.1, today.2, 12, 0), s.clone()).await;
+        assert_eq!(texts(&out)[0].0, text, "{today:?}");
+        assert_eq!(tooltip(&out, 0), day, "{today:?}");
+    }
+}
+
+#[tokio::test]
+async fn countdown_hides_only_when_asked_and_the_date_has_passed() {
+    let hidden = |day: u32, repeat: bool| async move {
+        let s = json!({"name": "Trip", "date": "2027-07-15", "hide": true, "repeat": repeat});
+        countdown_at((2027, 7, day, 0, 0), s).await.hide
+    };
+    assert_eq!(hidden(14, false).await, None);
+    assert_eq!(hidden(15, false).await, None);
+    assert_eq!(
+        hidden(16, false).await.as_deref(),
+        Some("The date has passed")
+    );
+    // One that repeats never passes.
+    assert_eq!(hidden(16, true).await, None);
+    let off = json!({"name": "Trip", "date": "2027-07-15", "hide": false});
+    assert_eq!(countdown((2027, 7, 16), off).await, "Trip 1d ago");
+}
+
+#[tokio::test]
+async fn countdown_keeps_the_days_next_to_a_long_name() {
+    let name = "Ünal's \u{1f382} ".repeat(150);
+    let s = json!({"name": name, "date": "2027-07-15"});
+    let out = countdown_at((2027, 1, 2, 12, 0), s).await;
+    let text = &texts(&out)[0].0;
+    assert!(text.ends_with("\u{2026} 194d"), "{text}");
+    assert!(tooltip(&out, 0).ends_with("\nThursday 15 July 2027"));
+}
+
+#[tokio::test]
+async fn countdown_tooltip_and_the_real_clock() {
+    let s = json!({"name": "Summer holiday", "date": "2027-07-15"});
+    let out = countdown_at((2027, 1, 2, 12, 0), s).await;
+    assert_eq!(tooltip(&out, 0), "Summer holiday\nThursday 15 July 2027");
+    // Without the fixed clock: a day long ago.
+    let w = Installed::new();
+    let s = json!({"date": "2000-01-01"});
+    let out = w.run("countdown", s, FakeHttp::with(&[])).await.unwrap();
+    assert!(texts(&out)[0].0.ends_with("d ago"), "{out:?}");
 }

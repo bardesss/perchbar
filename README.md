@@ -46,7 +46,7 @@ Windows already puts weather and stock prices on your taskbar. Perchbar lets you
 | Device battery | Battery of your Bluetooth headset, mouse, keyboard or controller, for one device or several, in another color when it is low. Only for devices that tell Windows their level |
 | PC load | How busy your processor and memory are and how fast your network is, every 2 seconds. Also your graphics, their temperature and your disk if you like, as bars or as lines of the last minute. In another color from 90%, or the percentage you set |
 | Rain soon | When rain or snow starts or stops in a place you choose, up to 4 hours ahead. A forecast in steps of 15 minutes, not radar. [Weather data by Open-Meteo.com](https://open-meteo.com/) |
-| Countdown | How many days are left until a date you choose *(coming soon)* |
+| Countdown | How many days are left until a date you choose, once or every year |
 | Focus timer | Time to work and time for a break, in turn *(coming soon)* |
 | GitHub | Builds that failed and reviews that wait for you *(coming soon)* |
 
@@ -93,10 +93,10 @@ When a new version brings a widget with the same `id` as one you loaded from a f
 
 ## Status
 
-Perchbar is in early development. The taskbar strip, the sandbox, the settings window and eight widgets work today: Bitcoin price, World clock, Rotating prices, Weather, Now playing, Device battery, PC load and Rain soon. Next up:
+Perchbar is in early development. The taskbar strip, the sandbox, the settings window and nine widgets work today: Bitcoin price, World clock, Rotating prices, Weather, Now playing, Device battery, PC load, Rain soon and Countdown. Next up:
 
 1. A [catalog](https://github.com/bardesss/perchbar/issues/43) of widgets made by others, which you browse and install from the app. A button to share your own widget comes with it or later.
-2. The widgets marked *coming soon* in the table above: Countdown, Focus timer and GitHub.
+2. The widgets marked *coming soon* in the table above: Focus timer and GitHub.
 
 ## Install
 

@@ -13,7 +13,8 @@ export type SettingKind =
   | "list"
   | "secret"
   | "location"
-  | "color";
+  | "color"
+  | "date";
 
 export interface SettingField {
   key: string;
