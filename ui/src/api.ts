@@ -22,6 +22,8 @@ export interface SettingField {
   default: unknown;
   options: string[];
   required: boolean;
+  /** For a list: what to offer to add to it. */
+  suggest?: "battery-devices";
 }
 
 export interface Permissions {
@@ -197,6 +199,20 @@ export interface LogLine {
   text: string;
 }
 
+/** A connected Bluetooth device. The name can be any text. */
+export interface BatteryDevice {
+  name: string;
+  kind: "headset" | "mouse" | "keyboard" | "controller" | "other";
+  /** 0 to 100. */
+  level: number;
+}
+
+export interface BatteryDevices {
+  /** False while no widget on the taskbar has them read. */
+  reading: boolean;
+  devices: BatteryDevice[];
+}
+
 export interface FieldError {
   key: string;
   message: string;
@@ -247,6 +263,8 @@ export const updateGroup = (id: string, members: string[], interval: number) =>
 export const ungroup = (id: string) => call<void>("ungroup", { id });
 export const refreshNow = (id: string) => call<void>("refresh_now", { id });
 export const getLogs = (id: string) => call<LogLine[]>("get_logs", { id });
+/** Refused for a widget that may not see them. */
+export const getBatteryDevices = (id: string) => call<BatteryDevices>("get_battery_devices", { id });
 export const setAutostart = (on: boolean) => call<void>("set_autostart", { on });
 export const setSide = (side: Side) => call<void>("set_side", { side });
 export const setEdgeOffset = (dip: number) => call<void>("set_edge_offset", { dip });

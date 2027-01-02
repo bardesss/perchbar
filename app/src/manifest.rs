@@ -48,6 +48,14 @@ pub enum SettingKind {
     Color,
 }
 
+/// What the settings window offers to add to a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Suggest {
+    /// The names of the connected Bluetooth devices that tell their level.
+    BatteryDevices,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingField {
@@ -61,6 +69,9 @@ pub struct SettingField {
     pub options: Vec<String>,
     #[serde(default)]
     pub required: bool,
+    /// For `List` fields. Perchbar 0.7.0 and older refuse a file with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest: Option<Suggest>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -260,6 +271,19 @@ fn validate(m: &mut Manifest) -> Result<(), ManifestError> {
         // user had saved it.
         if s.kind == SettingKind::Secret && s.default.is_some() {
             return invalid(format!("secret setting {:?} cannot have a default", s.key));
+        }
+        if s.suggest.is_some() && s.kind != SettingKind::List {
+            return invalid(format!(
+                "setting {:?} has suggest, which only a list can have",
+                s.key
+            ));
+        }
+        // Without it there would never be anything to suggest.
+        if s.suggest == Some(Suggest::BatteryDevices) && !m.permissions.battery {
+            return invalid(format!(
+                "setting {:?} suggests battery-devices, which needs the battery permission",
+                s.key
+            ));
         }
     }
     Ok(())
@@ -524,5 +548,61 @@ mod tests {
         j["settings"] = json!([{"key": "apiKey", "label": "API key", "kind": "secret"}]);
         let dir = fixture(j, true);
         assert!(load(dir.path()).is_ok());
+    }
+
+    /// The error of a manifest with `setting` and `permissions`, if any.
+    fn suggest_error(setting: serde_json::Value, permissions: serde_json::Value) -> Option<String> {
+        let mut j = base();
+        j["settings"] = json!([setting]);
+        j["permissions"] = permissions;
+        load(fixture(j, true).path()).err().map(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_list_can_suggest_devices() {
+        let list = json!({
+            "key": "devices", "label": "Devices", "kind": "list", "suggest": "battery-devices"
+        });
+        assert_eq!(suggest_error(list, json!({"battery": true})), None);
+    }
+
+    #[test]
+    fn only_a_list_can_suggest() {
+        for kind in [
+            "text", "number", "select", "toggle", "secret", "location", "color",
+        ] {
+            let setting = json!({
+                "key": "device", "label": "Device", "kind": kind, "options": ["a"],
+                "suggest": "battery-devices"
+            });
+            assert_eq!(
+                suggest_error(setting, json!({"battery": true})).unwrap(),
+                "invalid manifest: setting \"device\" has suggest, which only a list can have",
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn suggesting_devices_needs_the_battery_permission() {
+        let list = json!({
+            "key": "devices", "label": "Devices", "kind": "list", "suggest": "battery-devices"
+        });
+        assert_eq!(
+            suggest_error(list, json!({"media": true})).unwrap(),
+            "invalid manifest: setting \"devices\" suggests battery-devices, which needs the battery permission"
+        );
+    }
+
+    #[test]
+    fn an_unknown_suggest_names_the_one_there_is() {
+        let list = json!({
+            "key": "devices", "label": "Devices", "kind": "list", "suggest": "printers"
+        });
+        let e = suggest_error(list, json!({"battery": true})).unwrap();
+        assert!(
+            e.contains("printers") && e.contains("battery-devices"),
+            "{e}"
+        );
     }
 }
